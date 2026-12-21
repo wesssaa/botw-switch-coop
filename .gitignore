@@ -1,0 +1,17 @@
+# Build output
+build/
+tools/launcher/bin/
+tools/launcher/obj/
+__pycache__/
+
+# Never commit game files, keys or saves
+*.nso
+*.nsp
+*.xci
+*.nca
+*.keys
+*.elf
+*.sav
+
+# Game icon used by the launcher build (extracted locally, not distributed)
+tools/launcher/botw.ico

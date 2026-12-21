@@ -1,0 +1,424 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+/*
+ * Acces aux donnees du jeu. Tout ce qui depend d'une adresse propre a une
+ * version de BOTW passe par ici, et n'est actif que si le build ID du module
+ * main correspond a une version dont les adresses ont ete verifiees.
+ */
+namespace coop::game {
+
+    /* Lit le build ID de main, le journalise, et decide si la version est connue. */
+    void Init();
+
+    /*
+     * A appeler au debut de chaque image (fil du jeu) : renouvelle periodiquement le
+     * cache des plages memoire lisibles utilise par les lectures protegees.
+     */
+    void OnFrameStart();
+
+    /* true si [addr, addr+size) est mappe en lecture (avec cache, voir game.cpp). */
+    bool CanReadMemory(std::uintptr_t addr, std::size_t size);
+
+    /* Nombre de lectures refusees parce que l'adresse n'etait pas mappee en lecture. */
+    std::uint64_t RefusedReads();
+
+    /* Nombre total d'appels a svcQueryMemory faits par les lectures protegees (mesure). */
+    std::uint64_t MemoryQueries();
+
+    /* true si le build ID correspond a une version dont on connait les adresses. */
+    bool IsSupported();
+
+    struct PlayerState {
+        std::uintptr_t m_PlayerInfo = 0;  /* uking::act::PlayerInfo* (0 si pas encore cree) */
+        std::uintptr_t m_PlayerActor = 0; /* PlayerInfo::mPlayerActor (0 hors jeu) */
+        float m_Pos[3] = { 0, 0, 0 };     /* PlayerInfo::mPlayerPos */
+    };
+
+    /* false si la version n'est pas supportee ou si PlayerInfo n'existe pas encore. */
+    bool ReadPlayer(PlayerState& out);
+
+    /*
+     * « Monde pret » : le joueur est en jeu et son acteur est actif dans la liste des
+     * acteurs depuis ~1 s. Faux a l'ecran-titre et pendant tout chargement (y compris
+     * apres un Game Over). Calcule par le fil du jeu, lisible de tout fil.
+     */
+    bool IsWorldReady();
+
+    /* Scene chargee (MainField ou type/nom), lisible de tout fil. False et chaine
+       vide si le monde n'est pas pret ou si la scene n'est pas encore stable. */
+    bool ReadStageKey(char (&out)[64]);
+
+    struct LoadedStage {
+        char m_Key[64] = {};
+        std::uint64_t m_Revision = 0; /* 0 hors jeu, change aussi au rechargement de la meme carte */
+    };
+    LoadedStage ReadLoadedStage();
+
+    /* Matrice du joueur et scene, publiees ensemble le meme tour du fil du jeu. */
+    bool ReadStagePose(float (&mtx)[12], LoadedStage& stage);
+
+    /* ---- Monde : heure, jours, meteo ---- */
+
+    struct WorldState {
+        std::uintptr_t m_WorldMgr = 0;   /* ksys::world::Manager* */
+        std::uintptr_t m_TimeMgr = 0;    /* ksys::world::TimeMgr* (mMgrs[0]) */
+        int   m_NumMgrs = 0;             /* taille de Manager::mMgrs, pour controle */
+        float m_Time = 0;                /* TimeMgr::mTime : 0..360, 15 par heure */
+        float m_TimeStep = 0;            /* TimeMgr::mTimeStep : avance par image */
+        float m_BloodMoonTimer = 0;      /* TimeMgr::mBloodMoonTimer */
+        int   m_NumberOfDays = 0;        /* TimeMgr::mNumberOfDays */
+        int   m_Weather = -1;            /* WeatherMgr::mWeather (octet) */
+        int   m_Climate = -1;            /* Manager+0x780 : climat courant (-1 si illisible) */
+    };
+
+    /* false si la version n'est pas supportee ou si le gestionnaire du monde n'existe pas. */
+    bool ReadWorld(WorldState& out);
+
+    /*
+     * Demande au jeu de regler l'heure : ecrit TimeMgr::mNewTime, que le jeu
+     * applique lui-meme a l'image suivante (worldTimeMgr.cpp, calc). 0 <= time < 360.
+     */
+    bool RequestWorldTime(float time);
+
+    /* Demande de meteo en cours dans ksys::world::Manager (mWeatherType, mWeatherTypeTimer, mWeatherSetForDemo). */
+    bool ReadWeatherRequest(int& type, int& timer, int& forDemo);
+    /* Demande une meteo (0 Bluesky ... 8 BlueskyRain), a renouveler : le jeu l'oublie en 4 images. */
+    bool RequestWeather(int type);
+
+    /*
+     * OUTIL DE TEST UNIQUEMENT : force TimeMgr::mPlayedDemo103Or997 a vrai en
+     * memoire, pour que l'heure s'ecoule avant la sortie du sanctuaire de depart
+     * (sinon le jeu la remet a 5 h 15 a chaque image). Ne touche pas aux flags de
+     * sauvegarde. Jamais dans un build destine a jouer.
+     */
+    bool DebugUnfreezeTime();
+
+    /* ---- Acteurs ---- */
+
+    /*
+     * Poignee de creation d'acteur : meme disposition que ksys::act::BaseProcHandle
+     * (decomp 1.5.0, actBaseProcHandle.h) : pointeur vers l'unite + drapeau d'echec.
+     * Doit rester en memoire statique tant que l'acteur existe.
+     */
+    struct ActorHandle {
+        std::uintptr_t m_Unit   = 0;
+        bool           m_Failed = false;
+    };
+    static_assert(sizeof(ActorHandle) == 0x10);
+
+    /*
+     * Demande au jeu de creer un acteur (asynchrone), a la position donnee.
+     * A appeler depuis le fil principal du jeu. false si refuse ou non supporte.
+     */
+    bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle);
+
+    /*
+     * Meme demande, sans poignee. Avec une poignee, le jeu laisse l'acteur endormi
+     * apres son initialisation (decomp actBaseProc.cpp, finalizeInit_ : sleep si
+     * mProcUnit, sinon wakeUp) ; sans poignee il est reveille, donc anime et dessine.
+     * L'acteur se retrouve ensuite avec FindActor().
+     */
+    bool RequestCreateActorAwake(const char* name, const float pos[3]);
+
+    /*
+     * Cherche dans la liste d'ActorCreator un acteur de ce nom a moins de `radius`
+     * metres de `pos`, different de `exclude`. 0 si aucun.
+     */
+    std::uintptr_t FindActor(const char* name, const float pos[3], float radius, std::uintptr_t exclude = 0);
+    /* Acteur le plus proche de pos dont le nom commence par prefix (outils d'essai), 0 si aucun. */
+    std::uintptr_t FindActorByPrefix(const char* prefix, const float pos[3], float radius);
+
+    /* Un acteur de la liste d'ActorCreator, tel que vu par ForEachListedActor. */
+    struct ActorInfo {
+        std::uintptr_t m_Actor;
+        std::uint32_t  m_HashId;   /* Actor::mHashId : identifiant d'objet de carte, 0 si cree en jeu */
+        const char*    m_Name;     /* BaseProc::mName */
+        float          m_Pos[3];
+    };
+
+    /* Parcourt la liste d'ActorCreator (fil du jeu). Le rappel renvoie true pour arreter. */
+    void ForEachListedActor(bool (*fn)(const ActorInfo& info, void* user), void* user);
+
+    /*
+     * Indice (dans la table des drapeaux booleens du jeu) du drapeau de reapparition de l'objet de carte
+     * de l'acteur, celui que le jeu met a 1 quand l'ennemi est vaincu ou l'objet pris : c'est le vrai
+     * drapeau, quel que soit le nom actuel de l'acteur (rang monte). Negatif : pas d'objet de carte (-1),
+     * objet incoherent (-2, mHashId different), pas de drapeau (-3). Fil du jeu.
+     */
+    int GetActorRevivalFlagIndex(std::uintptr_t actor);
+
+    /*
+     * Demande au jeu de detruire un acteur (BaseProc::deleteLater, raison 0).
+     * false si la version n'est pas supportee ou si le jeu refuse (deja en destruction).
+     */
+    bool DeleteActor(std::uintptr_t actor);
+
+    /* true si ce pointeur figure encore dans la liste d'ActorCreator (acteur vivant). */
+    bool IsActorListed(std::uintptr_t actor);
+
+    /* Nombre d'acteurs de la liste d'ActorCreator (mesure). */
+    int ListedActorCount();
+
+    /* BaseProc::mState (0 Init, 1 Calc, 2 Sleep, 3 Delete), -1 si inconnu. */
+    int GetActorState(std::uintptr_t actor);
+
+    /* Acteur associe a la poignee une fois sa creation terminee, sinon 0. */
+    std::uintptr_t GetReadyActor(const ActorHandle& handle);
+
+    /* Etat de l'unite de creation (ksys::act::BaseProcUnit::Status), -1 si pas d'unite. */
+    int GetHandleStatus(const ActorHandle& handle);
+
+    /*
+     * Acteur cree avec une poignee et pret (etat 2) : le jeu le detache de la poignee et le
+     * reveille (BaseProcHandle::releaseAndWakeProc). Renvoie l'acteur, 0 si pas pret. Ensuite la
+     * poignee est vide (m_Unit = 0) et l'acteur vit comme un acteur cree sans poignee. Fil du jeu.
+     */
+    std::uintptr_t ReleaseAndWakeActor(ActorHandle& handle);
+
+    /* Prépare la matrice native du pilier avant que son IA démarre. Fil du jeu. */
+    std::uintptr_t ReleaseAndWakeIceBlock(ActorHandle& handle, const float mtx[12]);
+
+    /* Annule une creation ou retire son acteur encore associe a la poignee. Fil du jeu. */
+    void CancelActorRequest(ActorHandle& handle);
+
+    /* Lecture / ecriture de la translation de la matrice d'un acteur (Actor::mMtx). */
+    void GetActorPos(std::uintptr_t actor, float out[3]);
+    void SetActorPos(std::uintptr_t actor, const float pos[3]);
+
+    /* Matrice complete (sead::Matrix34f : 3 lignes de 4 floats, rotation + translation). */
+    void GetActorMtx(std::uintptr_t actor, float out[12]);
+    void SetActorMtx(std::uintptr_t actor, const float mtx[12]);
+
+    /*
+     * Place le corps physique principal de l'acteur (teleportation par le moteur
+     * physique du jeu). 0 si fait, negatif si l'acteur n'a pas de corps exploitable
+     * (-1 pas de corps, -2 pas d'accesseur, -3/-4/-5 controle de coherence echoue).
+     */
+    int SetActorBodyTransform(std::uintptr_t actor, const float mtx[12]);
+    /* Premier corps dynamique de l'acteur autre que le principal (ex. le bouton d'un interrupteur), 0 sinon (NOTES 6.27). */
+    std::uintptr_t FindActorDynamicBody(std::uintptr_t actor);
+    /* Corps physiques de l'acteur avec leur nom Havok (ex. WeakPoint00 de la Bete du Fleau ; nom vide s'il ne se lit
+       pas). fn(corps, nom, user) ; arret si fn renvoie true. Renvoie le nombre de corps vus. Fil du jeu. */
+    int ForEachActorBody(std::uintptr_t actor, bool (*fn)(std::uintptr_t body, const char* name, void* user), void* user);
+    /* Mot de drapeaux d'un ksys::phys::RigidBody (mFlags, +0x68 d'apres physRigidBody.h), -1 s'il ne se lit pas. */
+    std::int64_t GetBodyFlags(std::uintptr_t body);
+    /* Etat du SwitchStep dans l'IA du jeu : 1 enfonce, 0 relache, -1 si l'IA n'est pas disponible. */
+    int GetSwitchStepPressed(std::uintptr_t actor);
+    /* Matrice monde d'un corps / placement d'un corps (MotionAccessor). false si le corps n'est pas valide. Fil du jeu. */
+    bool GetBodyTransform(std::uintptr_t body, float out[12]);
+    /* Position monde d'un corps par le chemin du jeu (RigidBody::getPosition). Fil du jeu. */
+    bool GetBodyPosition(std::uintptr_t body, float out[3]);
+    bool SetBodyTransform(std::uintptr_t body, const float mtx[12]);
+    /* Type de mouvement du corps principal : 0 Dynamic, 1 Fixed, 2 Keyframed, 3 Unknown ; -1 sans corps (NOTES 6.23). */
+    int GetActorMotionType(std::uintptr_t actor);
+    /* Fait exploser une bombe de la tablette (RemoteBomb::changeToExplodeChild, main 1.9.0). 0 si fait. Fil du jeu. */
+    int ExplodeRemoteBomb(std::uintptr_t actor);
+    /* Demande l'explosion comme la tablette (octet de detonation de l'IA, NOTES 6.22) : le jeu allume la forme chimique,
+       la bombe explose avec sa sphere. 0 si fait. Fil du jeu. */
+    int DetonateRemoteBomb(std::uintptr_t actor);
+    /* Torche d'enigme (IA SwitchTorch, NOTES 6.29) : 1 allumee, 0 eteinte, <0 inconnu (pas l'IA attendue). Fil du jeu.
+       *childIdx (si non nul) recoit l'index de l'action courante de l'IA SwitchTorch (outil d'essai). */
+    int GetSwitchTorchLit(std::uintptr_t actor, int* childIdx = nullptr);
+    /* Interrupteur a IA On/Off (cristal SwitchHit, cible, minuterie... NOTES 6.35) : 1 actif, 0 inactif, <0 inconnu.
+       *outAi recoit l'IA qui porte les actions On et Off, *onIdx / *offIdx leurs index d'enfant. Fil du jeu. */
+    int GetOnOffSwitch(std::uintptr_t actor, std::uintptr_t* outAi, int* onIdx, int* offIdx);
+    /* Passe cette IA a son enfant idx (action On ou Off verifiee), comme le jeu (Ai::changeChild). Fil du jeu. */
+    bool SetOnOffSwitch(std::uintptr_t ai, int idx);
+    /* Allumage ou extinction de la forme chimique d'une torche d'enigme, sur le fil du jeu. */
+    bool SetSwitchTorchFire(std::uintptr_t actor, bool lit);
+    /* Labyrinthe gyroscopique (acteur DungeonRotateTagGyro, NOTES 6.31) : action DungeonRotateGyro de l'acteur, 0 si
+       introuvable ; *active = l'action est l'enfant courant (le joueur local tient le terminal). Fil du jeu. */
+    std::uintptr_t FindGyroAction(std::uintptr_t actor, bool* active);
+    /* Rotation courante du plateau (9 floats, lignes, action+0x74). */
+    bool GetGyroRotation(std::uintptr_t action, float out[9]);
+    /* Impose une rotation au plateau comme le fait DungeonRotateGyro::calc_ (setExtraTransform du groupe physique de
+       l'acteur), et la range dans l'action. false si refuse. Fil du jeu. */
+    bool ApplyGyroRotation(std::uintptr_t actor, std::uintptr_t action, const float rot[9]);
+#ifdef COOP_TEST_REMOVE_EQUIPPED
+    void DebugRemoveEquippedWeapon();
+#endif
+    /* Vrai si la bombe de la tablette a commence son explosion (acteur+0x518, bit 0x20). */
+    bool IsRemoteBombExploding(std::uintptr_t actor);
+    /* Mot entier a acteur+0x518 (0xffffffff si illisible) : journal d'essai de la reutilisation des bombes. */
+    std::uint32_t RemoteBombFlags(std::uintptr_t actor);
+
+    /* Place un acteur a controleur de personnage (PNJ). 0 si fait, negatif sinon. */
+    /* Renvoie le nombre de corps physiques du controleur deplaces (0 = aucun trouve). */
+    /* Ecrit TimeMgr::mBloodMoonTimer (+0xc8). Seul, sans effet quand le jeu est en pause
+       (essai k8) ; a utiliser avec l'ecriture du drapeau WM_BloodyMoonTimer. Fil du jeu. */
+    bool SetBloodMoonTimerField(float value);
+
+    /* Correction native d'un ennemi suivi. 2 = appel effectue, 0 = ragdoll actif,
+       -2 = pas de controleur, autre valeur negative = donnees invalides. Fil du jeu. */
+    int SetEnemyCharacterTransform(std::uintptr_t actor, const float mtx[12]);
+    int SetActorCharacterPos(std::uintptr_t actor, const float mtx[12], bool log);
+
+    /* Diagnostic : journalise ou la position courante de l'acteur est stockee (acteur et objets pointes). */
+    void LogPositionSites(std::uintptr_t actor);
+
+    /* Diagnostic : journalise l'objet Actor::mAttention de l'acteur et les codes d'action qu'il reference. */
+    void LogAttention(std::uintptr_t actor);
+
+    /*
+     * Coupe les interactions proposees par un acteur (invite « Parler », verrouillage...).
+     * Renvoie le nombre d'entrees retirees (0 si deja fait), negatif si l'acteur n'a pas
+     * d'objet d'attention ou si sa forme n'est pas celle attendue (rien n'est ecrit).
+     */
+    int DisableActorAttention(std::uintptr_t actor);
+
+    /* Vie du joueur local en quarts de cœur (et maximum), lifePtr : ou elle est rangee. Fil du jeu. */
+    bool GetPlayerLife(int& life, int& maxLife, std::uintptr_t& lifePtr);
+
+    /* Valeur de getLife (case 87) d'un acteur ; pour une arme, sa durabilite. Fil du jeu. */
+    bool GetActorLifeValue(std::uintptr_t actor, int& value);
+    /* Ecrit cette meme valeur (meme pointeur rendu par getLife). value > 0. Fil du jeu. */
+    bool SetActorLifeValue(std::uintptr_t actor, int value);
+
+    /* Bonus d'une arme (WeaponModifierInfo du jeu) : bits WeaponModifier, valeur. flags = 0 : aucun. */
+    struct WeaponBonus {
+        std::uint32_t m_Flags = 0;
+        std::int32_t  m_Value = 0;
+    };
+
+    /* Ajoute un objet a l'inventaire du joueur (itemGet ; pour une arme, value = durabilite, bonus
+       facultatif). before / after : nombre d'entrees de la liste d'objets avant et apres. Fil du jeu. */
+    bool AddInventoryItem(const char* name, int value, int& before, int& after, const WeaponBonus* bonus = nullptr);
+
+    /* Hartcontainers (kwarten) en staminamaximum (1000 = een wiel) direct zetten zoals een Godinnenbeeld doet, en
+       leven en stamina vullen. Fil du jeu ; false als PlayerInfo of Link er (nog) niet is. */
+    bool SetPlayerVitals(int maxHeartQuarters, float staminaMax);
+
+    /* Un objet de l'inventaire (PouchItem du jeu). Type : 0 epee, 1 arc, 2 fleche, 3 bouclier,
+       4-6 armure, 7 materiau, 8 plat, 9 objet cle. */
+    struct PouchEntry {
+        char          m_Name[48] = {};
+        int           m_Type = -1;
+        int           m_Value = 0;   /* durabilite pour une arme, nombre pour une pile */
+        bool          m_Equipped = false;
+        WeaponBonus   m_Bonus;
+    };
+
+    /* Lit l'inventaire (au plus max objets, filtre facultatif par types : bit 1 << type).
+       Renvoie le nombre d'objets lus, -1 si l'inventaire est illisible. Fil du jeu. */
+    int ReadPouch(PouchEntry* out, int max, std::uint32_t typeMask = 0xffffffffu);
+
+    /* Recopie l'inventaire dans les drapeaux de sauvegarde (PauseMenuDataMgr::saveToGameData), comme le jeu
+       apres chaque ajout. A appeler apres avoir modifie un objet de l'inventaire. Fil du jeu. */
+    bool SavePouchToGameData();
+
+    /* Retire un exemplaire de l'objet `name` de l'inventaire (PauseMenuDataMgr::removeItem : un de moins pour
+       une pile, sinon l'objet). target != 0 (arme) : c'est cet objet-la qui part ; false s'il est equipe ou
+       introuvable. before / after : nombre d'entrees de la liste. Fil du jeu. */
+    bool RemoveInventoryItem(const char* name, std::uintptr_t target, int& before, int& after, std::uintptr_t* removed = nullptr);
+
+    /* Adresses des armes, arcs et boucliers de l'inventaire portant ce nom (au plus max), -1 si illisible. Fil du jeu. */
+    int ListPouchWeapons(const char* name, std::uintptr_t* out, int max);
+
+    /* Une arme, un arc ou un bouclier non equipe de ce nom, de cette durabilite et de ce bonus ; 0 si aucun. Fil du jeu. */
+    std::uintptr_t FindPouchWeapon(const char* name, int value, const WeaponBonus& bonus);
+
+    /* La seule arme de ce nom absente de `before` (relevee avant un ramassage), 0 si aucune ou plusieurs. */
+    std::uintptr_t FindNewPouchWeapon(const char* name, const std::uintptr_t* before, int beforeN);
+
+    /* La seule arme de ce nom absente de `before` (relevee avant un ramassage) recoit cette durabilite
+       (value > 0) et ce bonus (si bits != 0). oldValue : sa durabilite avant. false si aucune ou plusieurs. */
+    bool PatchPouchWeapon(const char* name, const std::uintptr_t* before, int beforeN, int value, const WeaponBonus& bonus,
+                          int& oldValue);
+
+    /* Voyage du jeu (changement de lieu avec chargement) : carte "MainField/A-1", point "StartPos_CDungeon118".
+       Le jeu peut l'ignorer pendant les ~20 s qui suivent un chargement. Fil du jeu. */
+    bool ChangeStage(const char* map, const char* startPos);
+
+    /* Etat de l'ecran de carte. Peut rester actif quand la simulation a repris. */
+    bool IsMapScreenActive();
+
+    /* Actualise une tour (1 a 15) dans le gestionnaire de carte apres sa mise a jour GameData. */
+    void RevealMapTower(int number);
+
+    /* ---- Carte : tampons (marqueurs poses sur la carte) ---- */
+
+    struct MapStamp {
+        std::uintptr_t m_Object = 0;
+        int            m_Icon = -1;
+        float          m_Pos[3] = {};
+        std::uint32_t  m_Flags = 0;   /* 0x10 actif, 0x8 pose, 0x200 visible */
+    };
+
+    /* Nombre de tampons du gestionnaire de carte (reserve du jeu), -1 si illisible. Fil du jeu. */
+    int MapStampCount();
+    /* Tampon n.index de la reserve ; false si illisible. */
+    bool ReadMapStamp(int index, MapStamp& out);
+    /* Pose un tampon (fonction du jeu qui prend un tampon libre de la reserve). Fil du jeu. */
+    bool AddMapStamp(int icon, const float pos[3]);
+    /* Deplace / retire (desactive) un tampon de la reserve. Fil du jeu. */
+    bool SetMapStampPos(std::uintptr_t stamp, const float pos[3]);
+    bool SetMapStampActive(std::uintptr_t stamp, bool active);
+    /* Ander icoon voor een tampon (veld +0x1c). Fil du jeu. */
+    bool SetMapStampIcon(std::uintptr_t stamp, int icon);
+
+    /* ---- Carte : les 5 punaises (une par couleur : 0 rouge, 1 bleue, 2 jaune, 3 verte, 4 violette ; icones 37 a 41).
+       Tableau du gestionnaire (nombre +0x658, tableau +0x660), objets de vtable main+0x1cdd438 (NOTES 5.43 bis). ---- */
+    constexpr int MapPinIconBase = 37;
+    int MapPinCount();
+    bool ReadMapPin(int index, MapStamp& out);
+    /* Pose (ou deplace) la punaise de cette couleur, comme le jeu (main+0xd8abd8) sans l'effet visuel. Fil du jeu. */
+    bool PlaceMapPin(int index, const float pos[3]);
+    bool RemoveMapPin(int index);
+
+    /* Nom d'un acteur (BaseProc::mName), ou "" si le pointeur de chaine est invalide. */
+    const char* GetActorName(std::uintptr_t actor);
+
+    /*
+     * Demarre une sequence d'animation (nom de l'ASList de l'acteur) sur un creneau (0 par defaut), banque 0.
+     * Le jeu ne dit pas si elle a demarre : false seulement si l'appel n'a pas pu etre fait.
+     * Fil du jeu.
+     */
+    bool PlayActorSequence(std::uintptr_t actor, const char* name, int slot = 0);
+
+    /*
+     * Diagnostic : cherche dans l'objet acteur du joueur ou se trouvent sa position
+     * et son nom, et journalise les decalages trouves. Sert a verifier sur la
+     * version courante les decalages tires de la decompilation 1.5.0.
+     */
+    void LogPlayerActorLayout();
+
+    /*
+     * Outil d'analyse : journalise le nom et la position des acteurs situes a
+     * moins de `radius` metres du joueur (liste d'ActorCreator). A appeler depuis
+     * le fil du jeu. Sert a cartographier les objets interactifs sans voir l'image.
+     */
+    void LogNearbyActors(float radius, float farRadius = 0.0f);
+
+    /* Outil de test : place le Bokoblin de carte le plus proche au-dessus du joueur (essai chute, NOTES 5.11). */
+    int DropNearestEnemy(float height, float ahead);
+    /* Liste de sequences d'animation de l'acteur (ksys::as::ASList*, Actor+0x560, NOTES 5.27), 0 si illisible. */
+    std::uintptr_t GetActorASList(std::uintptr_t actor);
+    /* Outil de test : position du Bokoblin de carte le plus proche du joueur (false s'il n'y en a pas). */
+    bool NearestBokoblinPos(float out[3]);
+    /*
+     * Points de vie d'un ennemi actif (Actor::getLife / getMaxLife, cases 87 et 30 de la
+     * vtable, mesurees a l'essai kw). lifePtr : ou ecrire. false si ce n'est pas un ennemi
+     * actif ou si une valeur n'est pas plausible. Fil du jeu.
+     */
+    bool GetEnemyLife(std::uintptr_t actor, int& life, int& maxLife, std::uintptr_t& lifePtr);
+    /* Outil de test : journalise les points de vie des ennemis a moins de `radius` metres. */
+    void LogEnemyLife(float radius);
+    void DropHoldOnFrame();
+
+    /* ---- Gebeurtenissen ---- */
+
+    /*
+     * Vraagt het spel een gebeurtenis te starten (flowchart + startpunt, zonder acteur), zoals
+     * TimeMgr::callBloodMoonDemo : evt::Metadata(flow, entry, "") en evt::Manager::callEvent(mgr, &meta, 0, 0)
+     * (zelfde adressen als cutscene.cpp, NOTES 5.58). De aanvraag wordt later uitgevoerd : of de gebeurtenis echt
+     * loopt, zie coop::cutscene::IsEventActive. true = aanvaard. Fil du jeu, BOTW 1.9.0.
+     */
+    bool CallEvent(const char* flow, const char* entry);
+
+    /* Bestaat dit bestand in de RomFS van het spel en de mod (bv. "content:/Event/CoopRune.sbeventpack") ? */
+    bool ContentFileExists(const char* path);
+
+}

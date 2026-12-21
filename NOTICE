@@ -1,0 +1,35 @@
+NOTICE
+======
+
+This repository is licensed under the MIT License (see LICENSE), with the
+following exceptions.
+
+exlaunch
+--------
+The plugin is built on exlaunch (https://github.com/shadowninja108/exlaunch),
+licensed under the GNU General Public License v2.0. A copy of exlaunch is
+included in third_party/exlaunch (upstream commit f9f4b0d) together with its
+own LICENSE file; it stays under GPL-2.0. Two unused deployment settings in
+third_party/exlaunch/config.mk (FTP_IP and RYU_PATH) were replaced with
+placeholders; config.mk is replaced by plugin/overlay/config.mk at build time.
+
+The following files replace exlaunch files at build time and are adapted from
+them; they remain under GPL-2.0:
+  - plugin/overlay/config.mk
+  - plugin/overlay/source/lib/log/svc_logger.cpp
+
+Compiled plugin binaries (subsdk9) statically include exlaunch and are
+therefore distributed under the terms of GPL-2.0.
+
+Origin
+------
+This project is a fork of BOTW-COOP-mod by dorianskyfr
+(https://github.com/dorianskyfr/BOTW-COOP-mod), MIT License.
+
+Game content
+------------
+This repository contains no game assets, game files or keys. All files the
+mod needs from the game are generated on the player's own PC from the
+player's own legally dumped copy of the game.
+The Legend of Zelda: Breath of the Wild is a trademark of Nintendo; this
+project is not affiliated with or endorsed by Nintendo.

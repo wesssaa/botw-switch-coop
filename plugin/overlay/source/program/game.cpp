@@ -1,0 +1,2980 @@
+#include "game.hpp"
+#include "dynsym.hpp"
+#include "seqvalue.hpp"
+
+#include "lib.hpp"
+#include <lib/log/logger_mgr.hpp>
+#include <lib/util/sys/modules.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace coop::game {
+
+    namespace {
+
+        void InstallMapTileRefresh();
+
+        /* En-tete d'une note ELF (format standard, cf. elf(5) : Elf64_Nhdr). */
+        struct ElfNoteHeader {
+            std::uint32_t m_NameSize;
+            std::uint32_t m_DescSize;
+            std::uint32_t m_Type;
+        };
+
+        constexpr std::uint32_t NoteTypeGnuBuildId = 3; /* NT_GNU_BUILD_ID */
+
+        /*
+         * Adresses par version, relatives au debut du module main.
+         * Chaque valeur doit avoir une source ou un test consigne dans NOTES.md.
+         */
+        struct Offsets {
+            const char*    m_Name;
+            std::uint8_t   m_BuildId[16];
+            /* Variable globale : pointeur vers l'instance de uking::act::PlayerInfo.
+               1.9.0 : site "player_info" de SavageWindRecomp (tools/game_sites.py),
+               retrouve par motif sur notre propre dump (tools/analysis/sites.py). */
+            std::uintptr_t m_PlayerInfoInstancePtr;
+            /*
+             * Creation d'acteur. 1.9.0 : adresses lues dans le code qui cree
+             * "FldObj_ShootingStar" (ksys::world::ShootingStarMgr, decomp
+             * worldShootingStarMgr.cpp), retrouve dans notre dump par la reference a
+             * cette chaine (tools/analysis/xref.py, main+0x141bef0). Voir NOTES.md.
+             */
+            std::uintptr_t m_ActorCreatorInstancePtr;   /* ksys::act::ActorCreator::sInstance */
+            std::uintptr_t m_BaseProcHeapMgrInstancePtr; /* ksys::act::BaseProcHeapMgr::sInstance */
+            std::uintptr_t m_BaseProcHeapMgr_GetHeap;    /* sead::Heap* getHeap() */
+            std::uintptr_t m_ActorCreator_RequestCreateActor;
+            /* ksys::world::Manager::sInstance. 1.9.0 : site "world_mgr" de SavageWindRecomp,
+               retrouve par motif sur notre dump (tools/analysis/sites.py). */
+            std::uintptr_t m_WorldMgrInstancePtr;
+            /*
+             * ksys::act::BaseProc::deleteLater(DeleteReason). 1.9.0 : trouve par signature
+             * (tools/analysis/find_baseproc.py : test de mState a +0x64, appel virtuel a
+             * l'indice 11 de la vtable), candidat unique avec 127 appelants ; le debut de
+             * la fonction concorde avec la decompilation (etat, drapeau RequestDelete a
+             * +0x78, deux appels a mName.cstr(), puis BaseProcMgr).
+             */
+            std::uintptr_t m_BaseProc_DeleteLater;
+            /*
+             * ksys::act::BaseProcHandle::releaseAndWakeProc(). 1.9.0 (NOTES 5.55) : les chaines de
+             * debogage de BaseProcUnit::setProc / cleanUp / reset (actBaseProcHandle.cpp) sont
+             * referencees vers main+0x1516cf8..0x1516f7c ; juste avant, deux fonctions identiques
+             * testent mUnit->mStatus == 2 (isProcReady) puis appellent une routine commune avec
+             * 0 ou 1 ; celle-ci echange la poignee contre gDummyProcHandle, prend le BaseProc
+             * (+0x10) puis, avec 1, appelle une fonction (proc, 0) = wakeUp(SleepWakeReason::_0),
+             * et met mUnit a 0 au retour. Avec 1 : main+0x1516b74. L'unite y appelle aussi
+             * deleteLater (main+0x1514bac) depuis BaseProcUnit::deleteProc, comme la decomp.
+             */
+            std::uintptr_t m_BaseProcHandle_ReleaseAndWakeProc;
+        };
+
+        constexpr Offsets s_Known[] = {
+            {
+                "1.9.0",
+                { 0xcd, 0x57, 0xb2, 0x3f, 0xa4, 0xbb, 0xad, 0x65, 0x80, 0x3d, 0x97, 0x88, 0xc0, 0x18, 0x21, 0xee },
+                0x1e13ed0,
+                0x1e95430,
+                0x1e93868,
+                0x151cf94,
+                0x1535b10,
+                0x1e57580,
+                0x1514bac,
+                0x1516b74,
+            },
+        };
+
+        /*
+         * Dispositions tirees de la decompilation 1.5.0 ; a verifier sur la version
+         * courante avec LogPlayerActorLayout().
+         */
+        constexpr std::size_t Actor_Mtx          = 0x398; /* sead::Matrix34f mMtx (actActor.h) */
+        constexpr std::size_t Unit_Status        = 0x0;   /* BaseProcUnit::mStatus */
+        constexpr std::size_t Unit_Proc          = 0x10;  /* BaseProcUnit::mProc */
+        constexpr int         UnitStatus_Ready   = 2;
+
+        /* Decalage du tampon de BaseProc::mName, mesure a l'execution (0 = inconnu). */
+        std::size_t s_ActorNameOffset = 0;
+
+        /* ksys::act::InstParamPack (actInstParamPack.h) : vtable, mProc, puis Buffer. */
+        struct InstParamPack {
+            std::uintptr_t m_Vtable   = 0;
+            std::uintptr_t m_Proc     = 0;
+            std::uint16_t  m_NumItems = 0;
+            std::int16_t   m_Position = 0;
+            std::uint8_t   m_Data[0xc0] = {};
+        };
+        static_assert(sizeof(InstParamPack) == 0xd8);
+
+        constexpr std::uint8_t ParamType_Vec3 = 4; /* InstParamPack::EntryType::Vec3 */
+
+        /* Ajoute une entree (cle, type, donnees) au format de InstParamPack::Buffer::add. */
+        bool PackAdd(InstParamPack& pack, const char* key, std::uint8_t type, const void* data, std::size_t size) {
+            if (pack.m_Position + sizeof(key) + 1 + size > sizeof(pack.m_Data))
+                return false;
+            std::memcpy(pack.m_Data + pack.m_Position, &key, sizeof(key));
+            pack.m_Position += sizeof(key);
+            pack.m_Data[pack.m_Position++] = type;
+            std::memcpy(pack.m_Data + pack.m_Position, data, size);
+            pack.m_Position += static_cast<std::int16_t>(size);
+            pack.m_NumItems++;
+            return true;
+        }
+
+        std::uintptr_t MainBase() {
+            return exl::util::GetMainModuleInfo().m_Total.m_Start;
+        }
+
+        /*
+         * Disposition de uking::act::PlayerInfo, d'apres la decompilation 1.5.0
+         * (src/Game/Actor/Player/actPlayerInfo.h) : vtable, disposer (0x20), sept
+         * objets Info (8 octets chacun), puis mPlayerActor, deux BaseProcLink (0x10),
+         * mPlayerPos. Recoupement 1.9.0 : SavageWindRecomp ecrit l'endurance a +0xa4,
+         * ce qui correspond a mStaminaCurrentMax dans cette meme disposition.
+         */
+        constexpr std::size_t PlayerInfo_PlayerActor = 0x60;
+        constexpr std::size_t PlayerInfo_PlayerPos   = 0x88;
+
+        const Offsets* s_Offsets = nullptr;
+
+        /*
+         * Lit la note GNU build-id de main. `skip` : nombre de notes a passer (Eden : la premiere note
+         * trouvee n'est pas celle de main 1.9.0, essai e2 du 2026-11-16 ; on essaie donc les suivantes).
+         * `atOff` recoit la position de la note dans la zone lue.
+         */
+        bool ReadMainBuildId(std::uint8_t out[16], std::uint32_t& outSize, int skip = 0, std::size_t* atOff = nullptr) {
+            const auto& info = exl::util::GetMainModuleInfo();
+            const auto start = info.m_Rodata.m_Start;
+            const auto size = info.m_Rodata.m_Size;
+            if (size < sizeof(ElfNoteHeader) + 4)
+                return false;
+
+            const auto* base = reinterpret_cast<const std::uint8_t*>(start);
+            const std::size_t last = size - (sizeof(ElfNoteHeader) + 4);
+
+            for (std::size_t off = 0; off <= last; off += 4) {
+                ElfNoteHeader hdr;
+                std::memcpy(&hdr, base + off, sizeof(hdr));
+
+                if (hdr.m_Type != NoteTypeGnuBuildId || hdr.m_NameSize != 4)
+                    continue;
+                if (hdr.m_DescSize == 0 || hdr.m_DescSize > 0x40)
+                    continue;
+                if (std::memcmp(base + off + sizeof(hdr), "GNU\0", 4) != 0)
+                    continue;
+
+                const std::size_t descOff = off + sizeof(hdr) + 4;
+                if (descOff + hdr.m_DescSize > size)
+                    continue;
+                if (skip-- > 0)
+                    continue;
+
+                if (atOff != nullptr)
+                    *atOff = off;
+                std::memset(out, 0, 16);
+                std::memcpy(out, base + descOff, hdr.m_DescSize < 16 ? hdr.m_DescSize : 16);
+                outSize = hdr.m_DescSize;
+                return true;
+            }
+            return false;
+        }
+
+    }
+
+    void Init() {
+        std::uint8_t id[16] = {};
+        std::uint32_t idSize = 0;
+        if (!ReadMainBuildId(id, idSize)) {
+            Logging.Log("[botw-coop] build id van main niet gevonden : spelfuncties uitgeschakeld");
+            return;
+        }
+
+        char hex[33];
+        for (int i = 0; i < 16; i++)
+            std::snprintf(hex + i * 2, 3, "%02x", id[i]);
+
+        /* Notes suivantes essayees si la premiere n'est pas connue (Eden, voir ReadMainBuildId). */
+        for (int note = 0; note < 16 && s_Offsets == nullptr; note++) {
+            std::uint8_t other[16] = {};
+            std::uint32_t otherSize = 0;
+            std::size_t at = 0;
+            if (note > 0 && !ReadMainBuildId(other, otherSize, note, &at))
+                break;
+            const std::uint8_t* cand = note == 0 ? id : other;
+            for (const auto& known : s_Known) {
+                if (std::memcmp(known.m_BuildId, cand, 16) == 0) {
+                    s_Offsets = &known;
+                    if (note > 0) {
+                        std::memcpy(id, cand, 16);
+                        idSize = otherSize;
+                        for (int i = 0; i < 16; i++)
+                            std::snprintf(hex + i * 2, 3, "%02x", id[i]);
+                        Logging.Log("[botw-coop] build id : note %d van main (op +0x%lx van zijn alleen-lezen zone)", note, at);
+                    }
+                    break;
+                }
+            }
+        }
+        if (s_Offsets == nullptr) {
+            const auto& m = exl::util::GetMainModuleInfo();
+            Logging.Log("[botw-coop] main : tekst %016lx +0x%lx, alleen-lezen %016lx +0x%lx, data %016lx +0x%lx",
+                m.m_Text.m_Start, m.m_Text.m_Size, m.m_Rodata.m_Start, m.m_Rodata.m_Size, m.m_Data.m_Start, m.m_Data.m_Size);
+        }
+
+        Logging.Log("[botw-coop] build id main : %s (%u bytes) -> %s",
+            hex, idSize, s_Offsets ? s_Offsets->m_Name : "VERSION INCONNUE, fonctions de jeu desactivees");
+        if (s_Offsets != nullptr)
+            InstallMapTileRefresh();
+    }
+
+    bool IsSupported() {
+        return s_Offsets != nullptr;
+    }
+
+    namespace {
+        /*
+         * Lectures protegees. Les pointeurs lus dans la memoire du jeu peuvent etre
+         * perimes (acteur detruit, changement de zone). Avant de dereferencer, on
+         * verifie que la plage est mappee en lecture (svcQueryMemory), avec un petit
+         * cache des plages deja validees, vide toutes les 600 images.
+         */
+        struct Range { std::uintptr_t m_Start, m_End; };
+        /* La derniere plage trouvee est essayee en premier. 64 plages n'evitaient pas les ~250
+           appels systeme par image du releve des acteurs (mesure du 2026-11-14, regle autrement :
+           WasListed) et ralentissaient la relecture des drapeaux : on garde 8. */
+        constexpr int RangeCount = 8;
+        Range s_Ranges[RangeCount] = {};
+        int s_NextRange = 0;
+        int s_LastHit = 0;
+        std::uint64_t s_Refused = 0;
+        std::uint64_t s_Queries = 0; /* appels a svcQueryMemory (mesure) */
+        std::uint32_t s_FramesSinceFlush = 0;
+
+        bool CanRead(std::uintptr_t addr, std::size_t size) {
+            if (addr < 0x10000 || addr + size < addr)
+                return false;
+            const Range& last = s_Ranges[s_LastHit];
+            if (addr >= last.m_Start && addr + size <= last.m_End)
+                return true;
+            for (int i = 0; i < RangeCount; i++)
+                if (addr >= s_Ranges[i].m_Start && addr + size <= s_Ranges[i].m_End) {
+                    s_LastHit = i;
+                    return true;
+                }
+            /* Une plage peut chevaucher deux regions lisibles voisines (tas decoupe en blocs sous
+               Eden) : on suit les regions tant qu'elles se touchent et restent lisibles. Avant le
+               2026-12-19, un acteur a cheval sur deux regions etait refuse et TakeSnapshot arretait
+               son releve sur lui : les acteurs suivants manquaient (reacteurs-torches et coque de
+               Rudania absents de `actors`). */
+            const std::uintptr_t end = addr + size;
+            std::uintptr_t cur = addr;
+            for (int step = 0; step < 8; step++) {
+                MemoryInfo mi;
+                u32 pageInfo;
+                s_Queries++;
+                if (R_FAILED(svcQueryMemory(&mi, &pageInfo, cur)) || (mi.perm & Perm_R) == 0) {
+                    s_Refused++;
+                    return false;
+                }
+                const std::uintptr_t regionEnd = mi.addr + mi.size;
+                s_Ranges[s_NextRange] = { mi.addr, regionEnd };
+                s_LastHit = s_NextRange;
+                s_NextRange = (s_NextRange + 1) % RangeCount;
+                if (end <= regionEnd)
+                    return true;
+                if (regionEnd <= cur)
+                    break;
+                cur = regionEnd;
+            }
+            s_Refused++;
+            return false;
+        }
+    }
+
+    namespace {
+        std::atomic<bool> s_WorldReady { false };
+        std::uint32_t s_ReadyFrames = 0;
+        std::uint64_t s_Frame = 0; /* images vues par OnFrameStart (releve des acteurs, plus bas) */
+        bool ComputeWorldReadyNow(PlayerState& player);
+
+        struct StageKey {
+            char m_Value[64] = {};
+        };
+
+        struct StagePose {
+            StageKey m_Stage;
+            float m_Mtx[12] = {};
+            std::uint64_t m_Revision = 0;
+        };
+
+        SeqValue<StagePose> s_StagePose;
+        StageKey s_PreviousStageCandidate;
+        bool s_StageWasKnown = false;
+        std::uint64_t s_StageRevision = 0;
+
+        bool ReadStagePart(std::uintptr_t offset, char (&out)[32]) {
+            /* ksys::StageInfo : FixedSafeString<32>, pointeur texte a +8 vers le
+               tampon interne a +0x14. Disposition confirmee dans le dump 1.9.0. */
+            constexpr std::size_t TextPointer = 0x08;
+            constexpr std::size_t TextBuffer = 0x14;
+            const auto part = MainBase() + offset;
+            if (!CanRead(part, TextBuffer + sizeof(out)))
+                return false;
+
+            std::uintptr_t text = 0;
+            std::memcpy(&text, reinterpret_cast<const void*>(part + TextPointer), sizeof(text));
+            if (text != part + TextBuffer)
+                return false;
+
+            std::memcpy(out, reinterpret_cast<const void*>(text), sizeof(out));
+            for (const char c : out) {
+                if (c == '\0')
+                    return out[0] != '\0';
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                        || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+                    return false;
+            }
+            return false;
+        }
+
+        StageKey CurrentStageKey() {
+            if (s_Offsets == nullptr)
+                return {};
+            /* Getters de StageInfo dans main 1.9.0 : type 0x1208304, nom 0x12082f8. */
+            constexpr std::uintptr_t MapType = 0x1dae3a0;
+            constexpr std::uintptr_t MapName = 0x1dae3d8;
+            char type[32], name[32];
+            if (!ReadStagePart(MapType, type) || !ReadStagePart(MapName, name))
+                return {};
+
+            StageKey stage;
+            if (std::strcmp(type, "MainField") == 0)
+                std::memcpy(stage.m_Value, type, sizeof("MainField"));
+            else
+                std::snprintf(stage.m_Value, sizeof(stage.m_Value), "%s/%s", type, name);
+            return stage;
+        }
+
+        void UpdateStagePose(bool ready, const PlayerState& player) {
+            /* Le jeu ecrit le nom puis le type. Attendre deux images identiques
+               avant de publier une nouvelle scene, et retirer l'ancienne tout de suite. */
+            const StageKey candidate = ready ? CurrentStageKey() : StageKey {};
+            const StageKey stage = std::strcmp(candidate.m_Value, s_PreviousStageCandidate.m_Value) == 0
+                ? candidate : StageKey {};
+            s_PreviousStageCandidate = candidate;
+            const bool known = stage.m_Value[0] != '\0';
+            if (!known && !s_StageWasKnown)
+                return;
+            StagePose pose { stage };
+            if (known) {
+                if (!s_StageWasKnown)
+                    ++s_StageRevision;
+                pose.m_Revision = s_StageRevision;
+                GetActorMtx(player.m_PlayerActor, pose.m_Mtx);
+            }
+            s_StagePose.Store(pose);
+            s_StageWasKnown = known;
+        }
+    }
+
+    void OnFrameStart() {
+        s_Frame++; /* nouveau releve de la liste des acteurs a la premiere demande */
+        if (++s_FramesSinceFlush >= 600) {
+            s_FramesSinceFlush = 0;
+            for (auto& r : s_Ranges)
+                r = {};
+        }
+        /* Pret apres 30 images consecutives (~1 s) ; plus pret des la premiere image contraire. */
+        PlayerState player;
+        s_ReadyFrames = ComputeWorldReadyNow(player) ? s_ReadyFrames + 1 : 0;
+        const bool ready = s_ReadyFrames >= 30;
+        UpdateStagePose(ready, player);
+        if (ready != s_WorldReady.load(std::memory_order_relaxed)) {
+            s_WorldReady.store(ready, std::memory_order_release);
+            Logging.Log("[botw-coop] wereld : %s", ready ? "klaar (speleractor actief)" : "niet meer klaar (laden of titelscherm)");
+        }
+    }
+
+    bool IsWorldReady() {
+        return s_WorldReady.load(std::memory_order_acquire);
+    }
+
+    bool ReadStageKey(char (&out)[64]) {
+        StagePose pose;
+        const bool known = s_StagePose.TryLoad(pose) && pose.m_Stage.m_Value[0] != '\0';
+        std::memcpy(out, pose.m_Stage.m_Value, sizeof(out));
+        return known;
+    }
+
+    LoadedStage ReadLoadedStage() {
+        LoadedStage stage;
+        StagePose pose;
+        if (s_StagePose.TryLoad(pose) && pose.m_Revision != 0) {
+            std::memcpy(stage.m_Key, pose.m_Stage.m_Value, sizeof(stage.m_Key));
+            stage.m_Revision = pose.m_Revision;
+        }
+        return stage;
+    }
+
+    bool ReadStagePose(float (&mtx)[12], LoadedStage& stage) {
+        stage = {};
+        StagePose pose;
+        if (!s_StagePose.TryLoad(pose) || pose.m_Revision == 0)
+            return false;
+        std::memcpy(mtx, pose.m_Mtx, sizeof(mtx));
+        std::memcpy(stage.m_Key, pose.m_Stage.m_Value, sizeof(stage.m_Key));
+        stage.m_Revision = pose.m_Revision;
+        return true;
+    }
+
+    bool CanReadMemory(std::uintptr_t addr, std::size_t size) {
+        return CanRead(addr, size);
+    }
+
+    std::uint64_t RefusedReads() {
+        return s_Refused;
+    }
+
+    std::uint64_t MemoryQueries() {
+        return s_Queries;
+    }
+
+    bool ReadPlayer(PlayerState& out) {
+        out = {};
+        if (s_Offsets == nullptr)
+            return false;
+
+        const auto mainBase = exl::util::GetMainModuleInfo().m_Total.m_Start;
+        const auto info = *reinterpret_cast<const std::uintptr_t*>(mainBase + s_Offsets->m_PlayerInfoInstancePtr);
+        if (info == 0 || !CanRead(info, PlayerInfo_PlayerPos + 12))
+            return false;
+
+        out.m_PlayerInfo = info;
+        out.m_PlayerActor = *reinterpret_cast<const std::uintptr_t*>(info + PlayerInfo_PlayerActor);
+        std::memcpy(out.m_Pos, reinterpret_cast<const void*>(info + PlayerInfo_PlayerPos), sizeof(out.m_Pos));
+        return true;
+    }
+
+    namespace {
+        /*
+         * Dispositions tirees de la decompilation 1.5.0 (worldManager.h, worldTimeMgr.h,
+         * worldWeatherMgr.h) ; a confirmer sur la version courante par les valeurs lues
+         * (nombre de gestionnaires plausible, heure entre 0 et 360 qui avance).
+         */
+        constexpr std::size_t World_MgrsCount   = 0x5c0; /* sead::PtrArray<Job> mMgrs : nombre */
+        constexpr std::size_t World_MgrsBuffer  = 0x5c8; /* ... et tableau de pointeurs */
+        constexpr int         World_MgrIdxTime    = 0;   /* Manager::getTimeMgr() */
+        constexpr int         World_MgrIdxWeather = 3;   /* Manager::getWeatherMgr() */
+        constexpr std::size_t Time_Time           = 0xb8;
+        constexpr std::size_t Time_NewTime        = 0xc0;
+        constexpr std::size_t Time_TimeStep       = 0xc4;
+        constexpr std::size_t Time_BloodMoonTimer = 0xc8;
+        constexpr std::size_t Time_NumberOfDays   = 0x13c;
+        constexpr std::size_t Weather_Weather     = 0x28;
+
+        template<typename T>
+        T Peek(std::uintptr_t addr) {
+            T value;
+            std::memcpy(&value, reinterpret_cast<const void*>(addr), sizeof(T));
+            return value;
+        }
+
+        /* Pointeur plausible vers le tas du jeu (evite de dereferencer n'importe quoi). */
+        bool LooksLikeHeapPtr(std::uintptr_t p) {
+            return p > 0x10000000ull && p < 0x8000000000ull && (p & 7) == 0;
+        }
+    }
+
+    bool ReadWorld(WorldState& out) {
+        out = {};
+        if (s_Offsets == nullptr || s_Offsets->m_WorldMgrInstancePtr == 0)
+            return false;
+
+        const auto mgr = Peek<std::uintptr_t>(MainBase() + s_Offsets->m_WorldMgrInstancePtr);
+        if (!LooksLikeHeapPtr(mgr) || !CanRead(mgr, World_MgrsBuffer + 8))
+            return false;
+        out.m_WorldMgr = mgr;
+
+        out.m_NumMgrs = Peek<std::int32_t>(mgr + World_MgrsCount);
+        const auto buffer = Peek<std::uintptr_t>(mgr + World_MgrsBuffer);
+        if (out.m_NumMgrs <= World_MgrIdxWeather || out.m_NumMgrs > 32 || !LooksLikeHeapPtr(buffer)
+            || !CanRead(buffer, sizeof(std::uintptr_t) * (World_MgrIdxWeather + 1)))
+            return false;
+
+        const auto timeMgr = Peek<std::uintptr_t>(buffer + sizeof(std::uintptr_t) * World_MgrIdxTime);
+        const auto weatherMgr = Peek<std::uintptr_t>(buffer + sizeof(std::uintptr_t) * World_MgrIdxWeather);
+        if (!LooksLikeHeapPtr(timeMgr) || !CanRead(timeMgr, 0x150))
+            return false;
+
+        out.m_TimeMgr = timeMgr;
+        out.m_Time = Peek<float>(timeMgr + Time_Time);
+        out.m_TimeStep = Peek<float>(timeMgr + Time_TimeStep);
+        out.m_BloodMoonTimer = Peek<float>(timeMgr + Time_BloodMoonTimer);
+        out.m_NumberOfDays = Peek<std::int32_t>(timeMgr + Time_NumberOfDays);
+        if (LooksLikeHeapPtr(weatherMgr) && CanRead(weatherMgr, Weather_Weather + 1))
+            out.m_Weather = Peek<std::uint8_t>(weatherMgr + Weather_Weather);
+        /* Climat courant : Manager+0x784. botw-coop (reverse-engineering.md « Weather ») le place a +0x780 ;
+           mesure chez nous (essai cl3, NOTES 5.45) : sur le plateau +0x780 = +0x784 = 0, apres un voyage de
+           2,5 km vers l'ouest seul +0x784 passe a 6 (+0x780 reste 0). Accesseurs voisins sur notre image :
+           main+0x14318f0 rend +0x780, main+0x14318f8 rend +0x784. */
+        constexpr std::size_t World_Climate = 0x784;
+        if (CanRead(mgr, World_Climate + 4)) {
+            const int climate = Peek<std::int32_t>(mgr + World_Climate);
+            out.m_Climate = climate >= 0 && climate < 64 ? climate : -1;
+        }
+        return true;
+    }
+
+    bool RequestWorldTime(float time) {
+        WorldState st;
+        if (!ReadWorld(st))
+            return false;
+        if (!(time >= 0.0f && time < 360.0f))
+            return false;
+        std::memcpy(reinterpret_cast<void*>(st.m_TimeMgr + Time_NewTime), &time, sizeof(time));
+        return true;
+    }
+
+    bool SetBloodMoonTimerField(float value) {
+        WorldState st;
+        if (!ReadWorld(st) || !(value >= 0.0f && value < 100000.0f))
+            return false;
+        std::memcpy(reinterpret_cast<void*>(st.m_TimeMgr + Time_BloodMoonTimer), &value, sizeof(value));
+        return true;
+    }
+
+    /*
+     * Demande de meteo. Source : decomp 1.5.0, worldManager.h / .cpp. Les noms des champs
+     * voisins (_79c, _7b8, _7d5) donnent les decalages : mWeatherTypeTimer (int) +0x794,
+     * mWeatherType (octet) +0x7d1, _7d5, mWeatherSetForDemo +0x7d6. setWeatherType() ecrit
+     * mWeatherType et remet mWeatherTypeTimer a 4 : la demande doit donc etre renouvelee.
+     * A confirmer en 1.9.0 par les valeurs lues (essai kt).
+     */
+    constexpr std::size_t World_WeatherTypeTimer = 0x794;
+    constexpr std::size_t World_WeatherType      = 0x7d1;
+    constexpr std::size_t World_WeatherForDemo   = 0x7d6;
+
+    bool ReadWeatherRequest(int& type, int& timer, int& forDemo) {
+        WorldState st;
+        if (!ReadWorld(st) || !CanRead(st.m_WorldMgr, 0x7e0))
+            return false;
+        type = Peek<std::uint8_t>(st.m_WorldMgr + World_WeatherType);
+        timer = Peek<std::int32_t>(st.m_WorldMgr + World_WeatherTypeTimer);
+        forDemo = Peek<std::uint8_t>(st.m_WorldMgr + World_WeatherForDemo);
+        return true;
+    }
+
+    bool RequestWeather(int type) {
+        int cur = 0, timer = 0, forDemo = 0;
+        if (type < 0 || type > 8 || !ReadWeatherRequest(cur, timer, forDemo))
+            return false;
+        /* Garde-fous : rien pendant une cinematique qui regle la meteo, et rien si le
+           minuteur n'a pas une valeur plausible (decalage faux sur cette version). */
+        if (forDemo != 0 || timer < 0 || timer > 4)
+            return false;
+        WorldState st;
+        ReadWorld(st);
+        *reinterpret_cast<std::uint8_t*>(st.m_WorldMgr + World_WeatherType) = static_cast<std::uint8_t>(type);
+        const std::int32_t four = 4;
+        std::memcpy(reinterpret_cast<void*>(st.m_WorldMgr + World_WeatherTypeTimer), &four, sizeof(four));
+        return true;
+    }
+
+    bool DebugUnfreezeTime() {
+        /* worldTimeMgr.h : ... mMoonType (0x14c), mPlayedDemo103Or997 (0x14d). Le champ
+           voisin "_14b" de la decomp confirme la numerotation. */
+        constexpr std::size_t Time_PlayedDemo103Or997 = 0x14d;
+        WorldState st;
+        if (!ReadWorld(st))
+            return false;
+        *reinterpret_cast<std::uint8_t*>(st.m_TimeMgr + Time_PlayedDemo103Or997) = 1;
+        /* mFindDungeonActivated, le champ suivant (worldTimeMgr.h) : tant qu'il est faux,
+           calc_ bloque l'heure a 11 h (`if (!mFindDungeonActivated && mTime >= 11_h)`). */
+        *reinterpret_cast<std::uint8_t*>(st.m_TimeMgr + Time_PlayedDemo103Or997 + 1) = 1;
+        return true;
+    }
+
+    namespace {
+        bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle);
+
+        /*
+         * Releve de ActorCreator::mActorList (voir LogNearbyActors), fait une seule fois par image.
+         * Mesure du 2026-11-14 (essais vi1, vd1) : armure, armes, pantin et monde pret parcouraient
+         * chacun la liste plusieurs fois par image, et le plugin montait de 0,2 a 1-3 ms par image.
+         * Tous les appelants tournent dans le fil du jeu, entre deux images : la liste ne change pas
+         * pendant ce temps (les creations et destructions demandees par le plugin sont differees).
+         */
+        constexpr int MaxSnapshot = 8192;
+        std::uintptr_t s_Snapshot[MaxSnapshot];
+        int s_SnapshotCount = 0;
+        std::uint64_t s_SnapshotFrame = ~0ull;
+
+        /* Releve precedent, trie : un acteur qui y figurait et qui est encore chaine dans la liste
+           est vivant (le jeu le retire de la liste avant de le liberer, et le releve se fait dans
+           son fil, entre deux images) ; inutile de redemander si sa memoire est lisible. Mesure du
+           2026-11-14 : ~250 appels a svcQueryMemory par image sans cela, cache de plages ou non. */
+        std::uintptr_t s_Previous[MaxSnapshot];
+        int s_PreviousCount = 0;
+
+        bool WasListed(std::uintptr_t actor) {
+            int lo = 0, hi = s_PreviousCount;
+            while (lo < hi) {
+                const int mid = (lo + hi) / 2;
+                if (s_Previous[mid] < actor)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            return lo < s_PreviousCount && s_Previous[lo] == actor;
+        }
+
+        void TakeSnapshot() {
+            /* Releve de l'image precedente garde (trie) ; un releve fait dans la meme image (mesure
+               COOP_PERF_OLDWALK) ne le remplace pas. */
+            if (s_SnapshotFrame != s_Frame) {
+                std::memcpy(s_Previous, s_Snapshot, sizeof(std::uintptr_t) * s_SnapshotCount);
+                s_PreviousCount = s_SnapshotCount;
+                std::sort(s_Previous, s_Previous + s_PreviousCount);
+            }
+            s_SnapshotFrame = s_Frame;
+            s_SnapshotCount = 0;
+            if (s_Offsets == nullptr)
+                return;
+            const auto creator = Peek<std::uintptr_t>(MainBase() + s_Offsets->m_ActorCreatorInstancePtr);
+            if (!LooksLikeHeapPtr(creator) || !CanRead(creator, 0x60))
+                return;
+            const auto sentinel = creator + 0x38;
+            const auto count = Peek<std::int32_t>(sentinel + 0x10);
+            const auto nodeOffset = Peek<std::int32_t>(sentinel + 0x14);
+            if (count <= 0 || count > 20000 || nodeOffset < 0 || nodeOffset > 0x2000)
+                return;
+            auto node = Peek<std::uintptr_t>(sentinel + 0x8);
+            for (int i = 0; i < count && s_SnapshotCount < MaxSnapshot && node != sentinel && LooksLikeHeapPtr(node); i++) {
+                const auto actor = node - static_cast<std::uintptr_t>(nodeOffset);
+                /* Tout l'acteur jusqu'a son noeud de liste doit etre lisible (deja verifie s'il
+                   etait dans le releve precedent). */
+                if (!WasListed(actor) && !CanRead(actor, static_cast<std::size_t>(nodeOffset) + 0x10)) {
+                    static int s_TruncLogs = 0;
+                    if (s_TruncLogs < 5) {
+                        s_TruncLogs++;
+                        Logging.Log("[botw-coop] acteurs : releve arrete a %d/%d (acteur %lx illisible)",
+                            s_SnapshotCount, count, static_cast<unsigned long>(actor));
+                    }
+                    return;
+                }
+                s_Snapshot[s_SnapshotCount++] = actor;
+                node = Peek<std::uintptr_t>(node + 0x8);
+            }
+        }
+
+        /* Appelle fn(actor) pour chaque acteur du releve de l'image ; arret si fn renvoie true. */
+        template<typename Fn>
+        void ForEachActor(Fn fn) {
+#ifdef COOP_PERF_OLDWALK
+            /* Mesure de comparaison : ancien comportement, un parcours complet a chaque appel. */
+            TakeSnapshot();
+#else
+            if (s_SnapshotFrame != s_Frame)
+                TakeSnapshot();
+#endif
+            for (int i = 0; i < s_SnapshotCount; i++)
+                if (fn(s_Snapshot[i]))
+                    return;
+        }
+    }
+
+    bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle) {
+        return RequestCreateActorImpl(name, pos, &handle);
+    }
+
+    bool RequestCreateActorAwake(const char* name, const float pos[3]) {
+        return RequestCreateActorImpl(name, pos, nullptr);
+    }
+
+    std::uintptr_t FindActor(const char* name, const float pos[3], float radius, std::uintptr_t exclude) {
+        if (s_ActorNameOffset == 0)
+            return 0;
+        std::uintptr_t found = 0;
+        float best = radius * radius;
+        ForEachActor([&](std::uintptr_t actor) {
+            if (actor == exclude)
+                return false;
+            if (std::strncmp(reinterpret_cast<const char*>(actor + s_ActorNameOffset), name, 63) != 0)
+                return false;
+            float p[3];
+            GetActorPos(actor, p);
+            const float dx = p[0] - pos[0], dy = p[1] - pos[1], dz = p[2] - pos[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best) {
+                best = d2;
+                found = actor;
+            }
+            return false;
+        });
+        return found;
+    }
+
+    std::uintptr_t FindActorByPrefix(const char* prefix, const float pos[3], float radius) {
+        if (s_ActorNameOffset == 0 || prefix == nullptr)
+            return 0;
+        const std::size_t n = std::strlen(prefix);
+        std::uintptr_t found = 0;
+        float best = radius * radius;
+        ForEachActor([&](std::uintptr_t actor) {
+            if (std::strncmp(reinterpret_cast<const char*>(actor + s_ActorNameOffset), prefix, n) != 0)
+                return false;
+            float p[3];
+            GetActorPos(actor, p);
+            const float dx = p[0] - pos[0], dy = p[1] - pos[1], dz = p[2] - pos[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best) {
+                best = d2;
+                found = actor;
+            }
+            return false;
+        });
+        return found;
+    }
+
+    void ForEachListedActor(bool (*fn)(const ActorInfo& info, void* user), void* user) {
+        if (s_ActorNameOffset == 0)
+            return;
+        ForEachActor([&](std::uintptr_t actor) {
+            ActorInfo info {};
+            info.m_Actor = actor;
+            info.m_HashId = Peek<std::uint32_t>(actor + 0x640);
+            info.m_Name = reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+            GetActorPos(actor, info.m_Pos);
+            return fn(info, user);
+        });
+    }
+
+    int GetActorRevivalFlagIndex(std::uintptr_t actor) {
+        /*
+         * Decompilation zeldaret/botw 1.5.0 (third_party/botw) :
+         * - actActor.h : Actor::mHashId +0x640 (verifie en 1.9.0, NOTES 5.6), Actor::mMapObject +0x7c8 ;
+         * - mapObject.h : ksys::map::Object (0x70 octets, KSYS_CHECK_SIZE_NX150) : mRevivalGameDataFlagHash
+         *   (gdt::FlagHandle) +0x48, mHashId +0x58 (champs ranges a la suite, MubinIter de 0x10 octets) ;
+         * - gdtManager.h : FlagHandle = indice du drapeau booleen | prefixe << 24 (makeFlagHandle).
+         * +0x7c8 n'est pas verifie en 1.9.0 : on ne garde l'objet que si son mHashId est celui de l'acteur.
+         */
+        constexpr std::uintptr_t Actor_HashId = 0x640, Actor_MapObject = 0x7c8;
+        constexpr std::uintptr_t MapObject_Size = 0x70, MapObject_Revival = 0x48, MapObject_HashId = 0x58;
+        if (actor == 0 || !CanRead(actor + Actor_MapObject, 8) || !CanRead(actor + Actor_HashId, 4))
+            return -1;
+        const auto hashId = Peek<std::uint32_t>(actor + Actor_HashId);
+        const auto obj = Peek<std::uintptr_t>(actor + Actor_MapObject);
+        if (hashId == 0 || !LooksLikeHeapPtr(obj) || !CanRead(obj, MapObject_Size))
+            return -1;
+        if (Peek<std::uint32_t>(obj + MapObject_HashId) != hashId)
+            return -2;
+        const auto handle = Peek<std::uint32_t>(obj + MapObject_Revival);
+        if (handle == 0xffffffffu)
+            return -3;
+        return static_cast<int>(handle & 0xffffffu);
+    }
+
+    bool DeleteActor(std::uintptr_t actor) {
+        if (s_Offsets == nullptr || s_Offsets->m_BaseProc_DeleteLater == 0 || actor == 0)
+            return false;
+        using DeleteLaterFn = bool (*)(std::uintptr_t proc, int reason);
+        return reinterpret_cast<DeleteLaterFn>(MainBase() + s_Offsets->m_BaseProc_DeleteLater)(actor, 0);
+    }
+
+    int ListedActorCount() {
+        int n = 0;
+        ForEachActor([&](std::uintptr_t) {
+            n++;
+            return false;
+        });
+        return n;
+    }
+
+    bool IsActorListed(std::uintptr_t actor) {
+        bool listed = false;
+        ForEachActor([&](std::uintptr_t a) {
+            listed = (a == actor);
+            return listed;
+        });
+        return listed;
+    }
+
+    namespace {
+        bool ComputeWorldReadyNow(PlayerState& st) {
+            if (!ReadPlayer(st) || st.m_PlayerActor == 0
+                || (st.m_Pos[0] == 0.0f && st.m_Pos[1] == 0.0f && st.m_Pos[2] == 0.0f))
+                return false;
+            /* L'acteur du joueur doit figurer dans la liste d'ActorCreator (mesure : il y
+               est en jeu, « GameROMPlayer », et la liste est vide pendant un chargement)
+               et etre a l'etat Calc (BaseProc::mState a +0x64 = 1). */
+            if (!IsActorListed(st.m_PlayerActor))
+                return false;
+            return Peek<std::uint8_t>(st.m_PlayerActor + 0x64) == 1;
+        }
+    }
+
+    int GetActorState(std::uintptr_t actor) {
+        /* BaseProc (actBaseProc.h) : mName (FixedSafeString<64>, +0x08..+0x60), mId (+0x60), mState (+0x64).
+           Coherent avec le tampon du nom mesure a +0x1c. */
+        if (actor == 0 || s_ActorNameOffset != 0x1c)
+            return -1;
+        return Peek<std::uint8_t>(actor + 0x64);
+    }
+
+    namespace {
+    bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle) {
+        if (s_Offsets == nullptr)
+            return false;
+
+        const auto base = MainBase();
+        const auto creator = *reinterpret_cast<const std::uintptr_t*>(base + s_Offsets->m_ActorCreatorInstancePtr);
+        const auto heapMgr = *reinterpret_cast<const std::uintptr_t*>(base + s_Offsets->m_BaseProcHeapMgrInstancePtr);
+        if (creator == 0 || heapMgr == 0)
+            return false;
+
+        using GetHeapFn = void* (*)(std::uintptr_t heapMgr);
+        using RequestFn = bool (*)(std::uintptr_t creator, const char* name, void* heap, ActorHandle* handle,
+                                   InstParamPack* params, void* mapObject, int taskLaneId);
+
+        void* heap = reinterpret_cast<GetHeapFn>(base + s_Offsets->m_BaseProcHeapMgr_GetHeap)(heapMgr);
+        if (heap == nullptr)
+            return false;
+
+        /* Parametre "@P" : position de creation (InstParamPack::Buffer::addPosition). */
+        static const char keyPosition[] = "@P";
+        InstParamPack pack {};
+        if (!PackAdd(pack, keyPosition, ParamType_Vec3, pos, sizeof(float) * 3))
+            return false;
+
+        /* Memes arguments que la creation de FldObj_ShootingStar par le jeu :
+           pas d'objet de carte, file de taches 1. */
+        return reinterpret_cast<RequestFn>(base + s_Offsets->m_ActorCreator_RequestCreateActor)(
+            creator, name, heap, handle, &pack, nullptr, 1);
+    }
+    }
+
+    int GetHandleStatus(const ActorHandle& handle) {
+        if (handle.m_Unit == 0)
+            return -1;
+        return static_cast<int>(*reinterpret_cast<const std::uint32_t*>(handle.m_Unit + Unit_Status));
+    }
+
+    std::uintptr_t ReleaseAndWakeActor(ActorHandle& handle) {
+        if (s_Offsets == nullptr || handle.m_Unit == 0 || GetHandleStatus(handle) != UnitStatus_Ready)
+            return 0;
+        /* BaseProcHandle {mUnit, mFailed} = ActorHandle (NOTES 1 septies). Fil du jeu. */
+        using ReleaseFn = std::uintptr_t (*)(ActorHandle* handle);
+        return reinterpret_cast<ReleaseFn>(MainBase() + s_Offsets->m_BaseProcHandle_ReleaseAndWakeProc)(&handle);
+    }
+
+    std::uintptr_t ReleaseAndWakeIceBlock(ActorHandle& handle, const float mtx[12]) {
+        if (s_Offsets == nullptr)
+            return 0;
+        const auto actor = GetReadyActor(handle);
+        if (actor == 0)
+            return 0;
+        // En 1.9.0, IceMakerMgr appelle cette routine juste avant releaseAndWakeProc
+        // (main+0xb2e4ac). Elle initialise les matrices courante et de placement.
+        constexpr std::uintptr_t SetInitialTransform = 0x152261c;
+        using SetTransformFn = void (*)(std::uintptr_t actor, const float* mtx, const float* scale);
+        reinterpret_cast<SetTransformFn>(MainBase() + SetInitialTransform)(actor, mtx, nullptr);
+        return ReleaseAndWakeActor(handle);
+    }
+
+    void CancelActorRequest(ActorHandle& handle) {
+        if (s_Offsets == nullptr || handle.m_Unit == 0)
+            return;
+        /* BaseProcHandle::deleteProc : main 1.9.0, transmet l'unite et la poignee a
+           0x1516940 (meme verrou et deleteLater que la decompilation), puis efface la poignee. */
+        constexpr std::uintptr_t DeleteProc = 0x1516908;
+        using DeleteProcFn = void (*)(ActorHandle*);
+        reinterpret_cast<DeleteProcFn>(MainBase() + DeleteProc)(&handle);
+    }
+
+    std::uintptr_t GetReadyActor(const ActorHandle& handle) {
+        if (handle.m_Unit == 0 || GetHandleStatus(handle) != UnitStatus_Ready)
+            return 0;
+        return *reinterpret_cast<const std::uintptr_t*>(handle.m_Unit + Unit_Proc);
+    }
+
+    void GetActorPos(std::uintptr_t actor, float out[3]) {
+        const auto* m = reinterpret_cast<const float*>(actor + Actor_Mtx);
+        out[0] = m[3];
+        out[1] = m[7];
+        out[2] = m[11];
+    }
+
+    void SetActorPos(std::uintptr_t actor, const float pos[3]) {
+        auto* m = reinterpret_cast<float*>(actor + Actor_Mtx);
+        m[3] = pos[0];
+        m[7] = pos[1];
+        m[11] = pos[2];
+    }
+
+    void GetActorMtx(std::uintptr_t actor, float out[12]) {
+        std::memcpy(out, reinterpret_cast<const void*>(actor + Actor_Mtx), sizeof(float) * 12);
+    }
+
+    void SetActorMtx(std::uintptr_t actor, const float mtx[12]) {
+        std::memcpy(reinterpret_cast<void*>(actor + Actor_Mtx), mtx, sizeof(float) * 12);
+    }
+
+    /*
+     * Deplacement par la physique. Actor::mMainBody (+0x190, actActor.h) est un
+     * ksys::phys::RigidBody ; son MotionAccessor (physRigidBody.h : +0xb8 d'apres
+     * la taille 0xD0 de la classe) a des methodes virtuelles setTransform (indice 2)
+     * et setPosition (indice 3) apres les deux de SEAD_RTTI_BASE (physMotionAccessor.h).
+     * Controle avant appel : MotionAccessor::mBody (+0x8) doit pointer sur le corps,
+     * et la vtable doit etre dans le module main.
+     */
+    int SetActorBodyTransform(std::uintptr_t actor, const float mtx[12]) {
+        constexpr std::size_t Actor_MainBody = 0x190;
+        constexpr std::size_t Body_MotionAccessor = 0xb8;
+        const auto body = Peek<std::uintptr_t>(actor + Actor_MainBody);
+        if (!LooksLikeHeapPtr(body))
+            return -1;
+        const auto accessor = Peek<std::uintptr_t>(body + Body_MotionAccessor);
+        if (!LooksLikeHeapPtr(accessor))
+            return -2;
+        if (Peek<std::uintptr_t>(accessor + 0x8) != body)
+            return -3;
+        const auto vtable = Peek<std::uintptr_t>(accessor);
+        const auto& info = exl::util::GetMainModuleInfo();
+        if (vtable < info.m_Total.m_Start || vtable >= info.m_Total.m_Start + info.m_Total.m_Size)
+            return -4;
+        const auto fn = Peek<std::uintptr_t>(vtable + 2 * sizeof(std::uintptr_t));
+        if (fn < info.m_Text.m_Start || fn >= info.m_Text.m_Start + info.m_Text.m_Size)
+            return -5;
+        using SetTransformFn = void (*)(std::uintptr_t self, const float* mtx, bool propagate);
+        reinterpret_cast<SetTransformFn>(fn)(accessor, mtx, true);
+        return 0;
+    }
+
+    /*
+     * NOTES 6.23 : type de mouvement du corps principal (0 Dynamic, 1 Fixed, 2 Keyframed, 3 Unknown ; physDefines.h).
+     * main+0x12d2830 est RigidBody::getMotionType en 1.9.0 : meme code que la decomp (physRigidBody.cpp), drapeaux
+     * mMotionFlags a +0x6c (bits Dynamic 1<<2, Keyframed 1<<3, Fixed 1<<4), sinon mRigidBodyAccessor (+0xa0).
+     * RemoteBomb::calc_ (main+0xa20860) l'appelle sur Actor::mMainBody (+0x190) et compare a 2. -1 sans corps.
+     */
+    int GetActorMotionType(std::uintptr_t actor) {
+        constexpr std::size_t Actor_MainBody = 0x190;
+        constexpr std::uintptr_t GetMotionType = 0x12d2830;
+        if (actor == 0 || !CanReadMemory(actor + Actor_MainBody, 8))
+            return -1;
+        const auto body = Peek<std::uintptr_t>(actor + Actor_MainBody);
+        if (!LooksLikeHeapPtr(body) || !CanReadMemory(body, 0xc0))
+            return -1;
+        /* Meme controle que SetActorBodyTransform : MotionAccessor (+0xb8) dont mBody revient sur le corps. */
+        const auto accessor = Peek<std::uintptr_t>(body + 0xb8);
+        if (!LooksLikeHeapPtr(accessor) || !CanReadMemory(accessor, 0x10) || Peek<std::uintptr_t>(accessor + 0x8) != body)
+            return -1;
+        return reinterpret_cast<int (*)(std::uintptr_t)>(MainBase() + GetMotionType)(body);
+    }
+
+    /*
+     * Fait exploser une bombe de la tablette (acteur RemoteBomb*) comme le jeu (NOTES 6.04).
+     * Trouve dans main 1.9.0 (capstone, image build/dumps/main_1.9.0.bin) :
+     * - fabrique d'IA « RemoteBomb » : entree {crc32("RemoteBomb") = be97cd51, fonction} a main+0x1cb8ab0, fonction
+     *   main+0xb7eee8 (new 0x1a8 octets, puis constructeur main+0xa202fc) ; le constructeur pose la table virtuelle
+     *   main+0x1c875f0 (uking::ai::RemoteBomb) ;
+     * - main+0xa20ab4, 144 octets comme uking::ai::RemoteBomb::changeToExplodeChild en 1.5.0 (decomp botw,
+     *   data/uking_functions.csv) : finit par Ai::changeChild(this, "爆発", nullptr) apres avoir prepare l'acteur.
+     * Decomp : Actor::mRootAi a +0x558 ; ActionBase::getCurrentChild est la 26e virtuelle. L'IA courante de la racine
+     * d'une bombe est son IA « Root » (classe RemoteBomb, RemoteBomb.baiprog) ; sa table virtuelle est verifiee avant
+     * l'appel. Retour : 0 fait, <0 refus. Fil du jeu.
+     */
+    /*
+     * Bombe en train d'exploser : bit 0x20 du mot a acteur+0x518, pose par RemoteBomb::changeToExplodeChild
+     * (main+0xa20ab4) et par BombExplode::enter_ (main+0x60af30), desassembles en 1.9.0 (NOTES 6.05). La bombe ne
+     * disparait qu'a la fin de sa sequence d'explosion (~51 images), ce bit la voit des le debut.
+     */
+    bool IsRemoteBombExploding(std::uintptr_t actor) {
+        if (actor == 0 || !CanReadMemory(actor + 0x518, 4))
+            return false;
+        return (Peek<std::uint32_t>(actor + 0x518) & 0x20u) != 0;
+    }
+
+    std::uint32_t RemoteBombFlags(std::uintptr_t actor) {
+        if (actor == 0 || !CanReadMemory(actor + 0x518, 4))
+            return 0xffffffffu;
+        return Peek<std::uint32_t>(actor + 0x518);
+    }
+
+    namespace {
+        /* IA « Root » (classe RemoteBomb) d'une bombe, table virtuelle verifiee (voir ExplodeRemoteBomb). 0 sinon, *rc
+           dit pourquoi. */
+        std::uintptr_t RemoteBombAi(std::uintptr_t actor, int* rc) {
+            constexpr std::size_t Actor_RootAi = 0x558;
+            constexpr int Slot_GetCurrentChild = 26;
+            constexpr std::uintptr_t RemoteBombAiVtable = 0x1c875f0;
+            *rc = -1;
+            if (s_Offsets == nullptr || actor == 0)
+                return 0;
+            const auto& info = exl::util::GetMainModuleInfo();
+            const auto inMain = [&](std::uintptr_t p) { return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size; };
+            const auto inText = [&](std::uintptr_t p) { return p >= info.m_Text.m_Start && p < info.m_Text.m_Start + info.m_Text.m_Size; };
+            *rc = -2;
+            const auto root = Peek<std::uintptr_t>(actor + Actor_RootAi);
+            if (!LooksLikeHeapPtr(root))
+                return 0;
+            *rc = -3;
+            const auto rootVt = Peek<std::uintptr_t>(root);
+            if (!inMain(rootVt))
+                return 0;
+            *rc = -4;
+            const auto getChild = Peek<std::uintptr_t>(rootVt + Slot_GetCurrentChild * sizeof(std::uintptr_t));
+            if (!inText(getChild))
+                return 0;
+            *rc = -5;
+            const auto ai = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChild)(root);
+            if (!LooksLikeHeapPtr(ai))
+                return 0;
+            *rc = -6; /* pas l'IA RemoteBomb (autre etat de l'IA racine) : on ne touche a rien */
+            if (Peek<std::uintptr_t>(ai) != MainBase() + RemoteBombAiVtable)
+                return 0;
+            *rc = 0;
+            return ai;
+        }
+    }
+
+    /*
+     * NOTES 6.22 : explosion « par la tablette ». Desassemblage de RemoteBomb::calc_ (main+0xa20860) en 1.9.0 : si
+     * l'octet AI+0xc8 est pose (ou main+0xaae620(acteur)), il cherche la forme chimique « bomb » de l'acteur
+     * (acteur+0x6a8, Actor::mChemical dans la decomp ; main+0x117e3d8), l'allume (main+0xba6d60/0xba6e40, puis
+     * main+0x10f1c98 qui pose 4 en forme+0xc1), puis passe a « 爆発予約 » (changeToExplosionReserved, main+0xa20748) ;
+     * quand l'octet forme+0xc0 vaut 4, il appelle changeToExplodeChild. AI+0xc8 est mis a zero par le constructeur
+     * (main+0xa203a0) et se trouve dans le recepteur de messages a AI+0x98 que handleMessage_ (main+0xa20ba8) consulte
+     * pour la detonation (message 0x0800000a envoye par main+0xb3b66c, detonateRemoteBomb de la tablette). La sphere
+     * visible de loin est l'effet chimique (cle ELink "Chemical_Explosion", NOTES 6.21). Retour : 0 fait, <0 refus.
+     */
+    int DetonateRemoteBomb(std::uintptr_t actor) {
+        constexpr std::size_t Ai_DetonateRequested = 0xc8;
+        int rc = 0;
+        const std::uintptr_t ai = RemoteBombAi(actor, &rc);
+        if (ai == 0)
+            return rc;
+        if (!CanReadMemory(ai + Ai_DetonateRequested, 1))
+            return -7;
+        *reinterpret_cast<volatile std::uint8_t*>(ai + Ai_DetonateRequested) = 1;
+        return 0;
+    }
+
+    /*
+     * NOTES 6.29. Trouve dans main 1.9.0 (fabriques d'IA et d'actions, entrees {crc32(nom), fonction}) :
+     * - IA « SwitchTorch » : entree a main+0x1cb97f0, fabrique main+0xb81d48, constructeur main+0xa89030, table virtuelle
+     *   main+0x1c95238 ;
+     * - actions « Off » (main+0x1caed30 -> main+0xb5ca30 -> constructeur main+0x70559c, table main+0x1c1a5c8) et « On »
+     *   (main+0x1cb2850 -> main+0xb69728 -> constructeur main+0x705a58, table main+0x1c1a800) ;
+     * - Ai::getCurrentChild (26e virtuelle, main+0x15377d0) : index de l'enfant courant (u16) a +0x1c (0xffff aucun),
+     *   nombre d'enfants (u32) a +0x28, tableau d'enfants a +0x30.
+     * SwitchTorch.baiprog (SwitchCandlestick.sbactorpack) : enfants « オフ » (Off), « オフ待機 » (DummyAction), « オン » (On),
+     * « オン待機 » (DummyAction), indices 2 a 5 du programme, dans cet ordre. On verifie que l'enfant 0 est bien Off et
+     * l'enfant 2 bien On ; la torche est allumee quand l'enfant courant est 2 ou 3.
+     */
+    /*
+     * NOTES 6.35. Interrupteurs a IA On/Off. Programmes d'IA (RomFS 1.9.0) : SwitchHit, SwitchHitOnce, SwitchTimer (et
+     * DgnObj_SwitchTarget_A, SwitchTilt) : racine BasicStatusRoot -> « 通常 » avec quatre enfants オフ (Off), オフ待機,
+     * オン (On), オン待機 ; SwitchTimeLimited : racine a deux enfants オフ (Off), オン (On). Tables virtuelles des actions
+     * Off main+0x1c1a5c8 et On main+0x1c1a800 (6.29). Ai::changeChild(nom) main+0x15375d4 cherche l'index du nom
+     * (main+0x1537158) puis appelle main+0x1537200(ai, index, params) ; RemoteBomb::changeToExplodeChild l'appelle avec
+     * params nul (main+0xa20b20..0xa20b40).
+     */
+    namespace {
+        constexpr std::uintptr_t OnOff_OffVtable = 0x1c1a5c8, OnOff_OnVtable = 0x1c1a800, Ai_ChangeChildIdx = 0x1537200;
+    }
+
+    int GetOnOffSwitch(std::uintptr_t actor, std::uintptr_t* outAi, int* onIdx, int* offIdx) {
+        constexpr std::size_t Actor_RootAi = 0x558;
+        constexpr int Slot_GetCurrentChild = 26;
+        constexpr std::size_t Ai_ChildIdx = 0x1c, Ai_ChildCount = 0x28, Ai_Children = 0x30;
+        *outAi = 0;
+        *onIdx = *offIdx = -1;
+        if (s_Offsets == nullptr || actor == 0 || !CanReadMemory(actor + Actor_RootAi, 8))
+            return -1;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) { return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size; };
+        const auto inText = [&](std::uintptr_t p) { return p >= info.m_Text.m_Start && p < info.m_Text.m_Start + info.m_Text.m_Size; };
+        std::uintptr_t ai = Peek<std::uintptr_t>(actor + Actor_RootAi);
+        for (int depth = 0; depth < 4; depth++) {
+            if (!LooksLikeHeapPtr(ai) || !CanReadMemory(ai, 0x38))
+                return -2;
+            const auto vt = Peek<std::uintptr_t>(ai);
+            if (!inMain(vt))
+                return -3;
+            const auto count = Peek<std::uint32_t>(ai + Ai_ChildCount);
+            const auto children = Peek<std::uintptr_t>(ai + Ai_Children);
+            if (count >= 2 && count <= 16 && LooksLikeHeapPtr(children) && CanReadMemory(children, count * sizeof(std::uintptr_t))) {
+                int on = -1, off = -1;
+                for (std::uint32_t i = 0; i < count; i++) {
+                    const auto c = Peek<std::uintptr_t>(children + i * sizeof(std::uintptr_t));
+                    if (!LooksLikeHeapPtr(c) || !CanReadMemory(c, 8))
+                        continue;
+                    const auto cvt = Peek<std::uintptr_t>(c);
+                    if (cvt == MainBase() + OnOff_OnVtable && on < 0)
+                        on = static_cast<int>(i);
+                    else if (cvt == MainBase() + OnOff_OffVtable && off < 0)
+                        off = static_cast<int>(i);
+                }
+                if (on >= 0 && off >= 0) {
+                    const auto idx = Peek<std::uint16_t>(ai + Ai_ChildIdx);
+                    *outAi = ai;
+                    *onIdx = on;
+                    *offIdx = off;
+                    if (idx >= count)
+                        return -9; /* pas encore d'enfant */
+                    /* Disposition a quatre enfants (Off, attente Off, On, attente On) ou a deux (Off, On). */
+                    if (count == 4 && off == 0 && on == 2)
+                        return idx >= 2 ? 1 : 0;
+                    if (count == 2)
+                        return idx == static_cast<std::uint16_t>(on) ? 1 : 0;
+                    return -10; /* disposition inconnue : on ne devine pas */
+                }
+            }
+            const auto getChild = Peek<std::uintptr_t>(vt + Slot_GetCurrentChild * sizeof(std::uintptr_t));
+            if (!inText(getChild))
+                return -4;
+            ai = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChild)(ai);
+        }
+        return -5;
+    }
+
+    bool SetOnOffSwitch(std::uintptr_t ai, int idx) {
+        constexpr std::size_t Ai_ChildCount = 0x28, Ai_Children = 0x30;
+        if (s_Offsets == nullptr || ai == 0 || idx < 0 || !CanReadMemory(ai, 0x38))
+            return false;
+        const auto count = Peek<std::uint32_t>(ai + Ai_ChildCount);
+        const auto children = Peek<std::uintptr_t>(ai + Ai_Children);
+        if (static_cast<std::uint32_t>(idx) >= count || count > 16 || !LooksLikeHeapPtr(children)
+            || !CanReadMemory(children, count * sizeof(std::uintptr_t)))
+            return false;
+        const auto c = Peek<std::uintptr_t>(children + static_cast<std::size_t>(idx) * sizeof(std::uintptr_t));
+        if (!LooksLikeHeapPtr(c) || !CanReadMemory(c, 8))
+            return false;
+        const auto cvt = Peek<std::uintptr_t>(c);
+        if (cvt != MainBase() + OnOff_OnVtable && cvt != MainBase() + OnOff_OffVtable)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint32_t, void*)>(MainBase() + Ai_ChangeChildIdx)(ai,
+            static_cast<std::uint32_t>(idx), nullptr);
+        return true;
+    }
+
+    int GetSwitchTorchLit(std::uintptr_t actor, int* childIdx) {
+        constexpr std::size_t Actor_RootAi = 0x558;
+        constexpr int Slot_GetCurrentChild = 26;
+        constexpr std::size_t Ai_ChildIdx = 0x1c, Ai_ChildCount = 0x28, Ai_Children = 0x30;
+        constexpr std::uintptr_t SwitchTorchVtable = 0x1c95238, OffVtable = 0x1c1a5c8, OnVtable = 0x1c1a800;
+        if (childIdx != nullptr)
+            *childIdx = -1;
+        if (s_Offsets == nullptr || actor == 0 || !CanReadMemory(actor + Actor_RootAi, 8))
+            return -1;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) { return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size; };
+        const auto inText = [&](std::uintptr_t p) { return p >= info.m_Text.m_Start && p < info.m_Text.m_Start + info.m_Text.m_Size; };
+        /* Essai tc2 : l'enfant courant de mRootAi n'est pas l'IA SwitchTorch (-5 sur les 5 torches du sanctuaire 016) ;
+           comme pour la bombe, il est l'IA « Root » du programme (BasicStatusRoot), dont l'enfant « 通常 » est l'IA
+           SwitchTorch. On descend donc d'au plus 3 niveaux, chaque table virtuelle et fonction verifiees. */
+        std::uintptr_t ai = Peek<std::uintptr_t>(actor + Actor_RootAi);
+        if (!LooksLikeHeapPtr(ai))
+            return -2;
+        for (int depth = 0; depth < 3 && Peek<std::uintptr_t>(ai) != MainBase() + SwitchTorchVtable; depth++) {
+            const auto vt = Peek<std::uintptr_t>(ai);
+            if (!inMain(vt))
+                return -3;
+            const auto getChild = Peek<std::uintptr_t>(vt + Slot_GetCurrentChild * sizeof(std::uintptr_t));
+            if (!inText(getChild))
+                return -4;
+            ai = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChild)(ai);
+            if (!LooksLikeHeapPtr(ai))
+                return -5; /* pas d'enfant courant (action sans enfant, ou etat sans IA) */
+        }
+        if (Peek<std::uintptr_t>(ai) != MainBase() + SwitchTorchVtable)
+            return -5; /* autre etat de la racine (gelee, dans un coffre...) */
+        if (!CanReadMemory(ai, 0x38))
+            return -6;
+        const auto count = Peek<std::uint32_t>(ai + Ai_ChildCount);
+        const auto children = Peek<std::uintptr_t>(ai + Ai_Children);
+        const auto idx = Peek<std::uint16_t>(ai + Ai_ChildIdx);
+        if (count != 4 || !LooksLikeHeapPtr(children) || !CanReadMemory(children, 4 * sizeof(std::uintptr_t)))
+            return -7;
+        const auto off = Peek<std::uintptr_t>(children);
+        const auto on = Peek<std::uintptr_t>(children + 2 * sizeof(std::uintptr_t));
+        if (!LooksLikeHeapPtr(off) || !LooksLikeHeapPtr(on) || Peek<std::uintptr_t>(off) != MainBase() + OffVtable
+            || Peek<std::uintptr_t>(on) != MainBase() + OnVtable)
+            return -8;
+        if (idx >= count)
+            return -9; /* pas encore d'enfant */
+        if (childIdx != nullptr)
+            *childIdx = idx;
+        return idx >= 2 ? 1 : 0;
+    }
+
+    bool SetSwitchTorchFire(std::uintptr_t actor, bool lit) {
+        /* BOTW 1.9.0 : SwitchTorch (main+0xa89090) obtient la forme via la virtuelle acteur+0x308
+           dans la vtable. L'allumage reprend ses arguments, dont la couleur tiree du materiau.
+           L'extinction reprend l'appel de SwitchTorch et d'EventFireControl (main+0x6499c0). */
+        constexpr std::size_t GetChemicalSlot = 0x308;
+        constexpr std::uintptr_t Ignite = 0x10f1ab4, Extinguish = 0x10f1f44;
+        if (s_Offsets == nullptr || actor == 0 || !IsWorldReady() || !CanReadMemory(actor, sizeof(std::uintptr_t)))
+            return false;
+        const auto& module = exl::util::GetMainModuleInfo();
+        const auto vtable = Peek<std::uintptr_t>(actor);
+        const auto end = module.m_Total.m_Start + module.m_Total.m_Size;
+        if (vtable < module.m_Total.m_Start || vtable > end - GetChemicalSlot - sizeof(std::uintptr_t))
+            return false;
+        const auto getChemical = Peek<std::uintptr_t>(vtable + GetChemicalSlot);
+        if (getChemical < module.m_Text.m_Start || getChemical >= module.m_Text.m_Start + module.m_Text.m_Size)
+            return false;
+        const auto chemical = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChemical)(actor);
+        if (!LooksLikeHeapPtr(chemical) || !CanReadMemory(chemical, 0x20 + sizeof(std::uintptr_t)))
+            return false;
+        if (!lit) {
+            reinterpret_cast<void (*)(std::uintptr_t)>(MainBase() + Extinguish)(chemical);
+            return true;
+        }
+        const auto material = Peek<std::uintptr_t>(chemical + 0x20);
+        if (material == 0 || !CanReadMemory(material + 0x1f0, sizeof(std::uint32_t)))
+            return false;
+        const unsigned blue = (Peek<std::uint32_t>(material + 0x1f0) >> 21) & 1u;
+        reinterpret_cast<void (*)(std::uintptr_t, unsigned, unsigned, unsigned, unsigned, unsigned)>(
+            MainBase() + Ignite)(chemical, blue, 2, 0, 1, 0);
+        return true;
+    }
+
+    /*
+     * SwitchStepSliderConstraint (main 1.9.0) : fabrique 0xb5d478, constructeur 0x7672cc,
+     * vtable 0x1c31470. La transition du jeu a 0x767b38 efface l'octet +0xe0 au relachement
+     * et le pose a 1 quand l'interrupteur s'active. Le bouton peut deja etre enfonce au premier releve.
+     */
+    int GetSwitchStepPressed(std::uintptr_t actor) {
+        constexpr std::size_t Actor_RootAi = 0x558;
+        constexpr std::size_t Ai_Pressed = 0xe0;
+        constexpr int Slot_GetCurrentChild = 26;
+        constexpr std::uintptr_t SwitchStepVtable = 0x1c31470;
+        if (s_Offsets == nullptr || actor == 0 || !CanReadMemory(actor + Actor_RootAi, sizeof(std::uintptr_t)))
+            return -1;
+
+        const auto& module = exl::util::GetMainModuleInfo();
+        const auto stepVtable = MainBase() + SwitchStepVtable;
+        auto ai = Peek<std::uintptr_t>(actor + Actor_RootAi);
+        for (int depth = 0; depth < 4; depth++) {
+            if (!LooksLikeHeapPtr(ai) || !CanReadMemory(ai, sizeof(std::uintptr_t)))
+                return -1;
+            const auto vtable = Peek<std::uintptr_t>(ai);
+            if (vtable == stepVtable) {
+                if (!CanReadMemory(ai, Ai_Pressed + 1) || Peek<std::uintptr_t>(ai + 8) != actor)
+                    return -1;
+                return Peek<std::uint8_t>(ai + Ai_Pressed) != 0;
+            }
+
+            const auto slot = vtable + Slot_GetCurrentChild * sizeof(std::uintptr_t);
+            if (vtable < module.m_Total.m_Start || slot >= module.m_Total.m_Start + module.m_Total.m_Size)
+                return -1;
+            const auto getChild = Peek<std::uintptr_t>(slot);
+            if (getChild < module.m_Text.m_Start || getChild >= module.m_Text.m_Start + module.m_Text.m_Size)
+                return -1;
+            ai = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChild)(ai);
+        }
+        return -1;
+    }
+
+    /*
+     * NOTES 6.31 (analyse Codex relue, adresses verifiees ici) :
+     * - action « DungeonRotateGyro » : fabrique main+0x1caf520 -> main+0xb5e588 -> constructeur main+0x634144, table
+     *   virtuelle main+0x1be50a8. Enfant « 回転 » de l'IA racine DungeonRotateTag, choisi seulement quand le terminal est
+     *   tenu (main+0x837cf4) ; sinon « 待機 ».
+     * - +0x74 : rotation courante du plateau, Matrix33f par lignes ; +0x50/+0x5c/+0x68 : ses trois colonnes gardees
+     *   (calc_ reconstruit +0x74 depuis elles, main+0x6344f4..0x634504).
+     * - application (calc_, main+0x634508..0x634660) : E = [R | p - R.p], p = translation de la matrice de l'acteur
+     *   (acteur+0x3dc/+0x3ec/+0x3fc), puis main+0x130bd60(mgr, &groupe, &E, priorite) avec mgr = (*(*(main+0x1d66ab0)))
+     *   +0x158 (main+0x6345ac..0x6345b8, saute si nul), groupe = *(acteur+0x5a8) et priorite = *(int*)*(action+0x30)
+     *   (enter_, main+0x6342a4..0x6342b4). main+0x130bd60 cherche le groupe dans la liste du gestionnaire, sous verrou
+     *   (main+0x130bbf0), avant main+0x130d19c (StaticCompoundRigidBodyGroup::setExtraTransform).
+     */
+    namespace {
+        constexpr std::uintptr_t GyroVtable = 0x1be50a8;
+        constexpr std::size_t Gyro_Rot = 0x74, Gyro_Params = 0x30;
+    }
+
+    std::uintptr_t FindGyroAction(std::uintptr_t actor, bool* active) {
+        constexpr std::size_t Actor_RootAi = 0x558;
+        constexpr int Slot_GetCurrentChild = 26;
+        constexpr std::size_t Ai_ChildIdx = 0x1c, Ai_ChildCount = 0x28, Ai_Children = 0x30;
+        *active = false;
+        if (s_Offsets == nullptr || actor == 0 || !CanReadMemory(actor + Actor_RootAi, 8))
+            return 0;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) { return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size; };
+        const auto inText = [&](std::uintptr_t p) { return p >= info.m_Text.m_Start && p < info.m_Text.m_Start + info.m_Text.m_Size; };
+        std::uintptr_t ai = Peek<std::uintptr_t>(actor + Actor_RootAi);
+        for (int depth = 0; depth < 3; depth++) {
+            if (!LooksLikeHeapPtr(ai) || !CanReadMemory(ai, 0x38))
+                return 0;
+            const auto vt = Peek<std::uintptr_t>(ai);
+            if (!inMain(vt))
+                return 0;
+            /* Enfants de cette IA : l'action gyroscopique est-elle parmi eux ? */
+            const auto count = Peek<std::uint32_t>(ai + Ai_ChildCount);
+            const auto children = Peek<std::uintptr_t>(ai + Ai_Children);
+            if (count > 0 && count <= 16 && LooksLikeHeapPtr(children) && CanReadMemory(children, count * sizeof(std::uintptr_t))) {
+                for (std::uint32_t i = 0; i < count; i++) {
+                    const auto c = Peek<std::uintptr_t>(children + i * sizeof(std::uintptr_t));
+                    if (LooksLikeHeapPtr(c) && CanReadMemory(c, 0x130) && Peek<std::uintptr_t>(c) == MainBase() + GyroVtable) {
+                        *active = Peek<std::uint16_t>(ai + Ai_ChildIdx) == i;
+                        return c;
+                    }
+                }
+            }
+            const auto getChild = Peek<std::uintptr_t>(vt + Slot_GetCurrentChild * sizeof(std::uintptr_t));
+            if (!inText(getChild))
+                return 0;
+            ai = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChild)(ai);
+        }
+        return 0;
+    }
+
+    bool GetGyroRotation(std::uintptr_t action, float out[9]) {
+        if (action == 0 || !CanReadMemory(action + Gyro_Rot, 9 * sizeof(float)))
+            return false;
+        for (int i = 0; i < 9; i++)
+            out[i] = Peek<float>(action + Gyro_Rot + i * sizeof(float));
+        return true;
+    }
+
+    bool ApplyGyroRotation(std::uintptr_t actor, std::uintptr_t action, const float rot[9]) {
+        constexpr std::uintptr_t MgrGot = 0x1d66ab0, SetExtraTransform = 0x130bd60;
+        constexpr std::size_t Mgr_Offset = 0x158, Actor_Group = 0x5a8;
+        if (s_Offsets == nullptr || actor == 0 || action == 0 || Peek<std::uintptr_t>(action) != MainBase() + GyroVtable)
+            return false;
+        if (!CanReadMemory(actor + 0x3d0, 0x30) || !CanReadMemory(actor + Actor_Group, 8) || !CanReadMemory(action, 0x130))
+            return false;
+        const auto params = Peek<std::uintptr_t>(action + Gyro_Params);
+        if (params == 0 || !CanReadMemory(params, 4))
+            return false;
+        const auto got = Peek<std::uintptr_t>(MainBase() + MgrGot);
+        if (got == 0 || !CanReadMemory(got, 8))
+            return false;
+        const auto inst = Peek<std::uintptr_t>(got);
+        if (!LooksLikeHeapPtr(inst) || !CanReadMemory(inst + Mgr_Offset, 8))
+            return false;
+        const auto mgr = Peek<std::uintptr_t>(inst + Mgr_Offset);
+        if (!LooksLikeHeapPtr(mgr))
+            return false;
+        std::uintptr_t group = Peek<std::uintptr_t>(actor + Actor_Group);
+        if (group == 0)
+            return false;
+        const int priority = Peek<int>(params);
+        const float p[3] = { Peek<float>(actor + 0x3dc), Peek<float>(actor + 0x3ec), Peek<float>(actor + 0x3fc) };
+        alignas(16) float e[12];
+        for (int r = 0; r < 3; r++) {
+            const float* row = rot + r * 3;
+            e[r * 4 + 0] = row[0];
+            e[r * 4 + 1] = row[1];
+            e[r * 4 + 2] = row[2];
+            e[r * 4 + 3] = p[r] - (row[0] * p[0] + row[1] * p[1] + row[2] * p[2]);
+        }
+        /* Rangee aussi dans l'action (+0x74) : si ce joueur prend ensuite le terminal, il repart d'ici. Les colonnes gardees
+           (+0x50/+0x5c/+0x68) ne sont pas touchees : leur ordre n'est pas prouve. */
+        auto* a = reinterpret_cast<volatile float*>(action + Gyro_Rot);
+        for (int i = 0; i < 9; i++)
+            a[i] = rot[i];
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t*, const float*, int)>(MainBase() + SetExtraTransform)(mgr, &group, e,
+            priority);
+        return true;
+    }
+
+    int ExplodeRemoteBomb(std::uintptr_t actor) {
+        constexpr std::size_t Actor_RootAi = 0x558;
+        constexpr int Slot_GetCurrentChild = 26;
+        constexpr std::uintptr_t RemoteBombAiVtable = 0x1c875f0, ChangeToExplodeChild = 0xa20ab4;
+        if (s_Offsets == nullptr || actor == 0)
+            return -1;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) { return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size; };
+        const auto inText = [&](std::uintptr_t p) { return p >= info.m_Text.m_Start && p < info.m_Text.m_Start + info.m_Text.m_Size; };
+        const auto root = Peek<std::uintptr_t>(actor + Actor_RootAi);
+        if (!LooksLikeHeapPtr(root))
+            return -2;
+        const auto rootVt = Peek<std::uintptr_t>(root);
+        if (!inMain(rootVt))
+            return -3;
+        const auto getChild = Peek<std::uintptr_t>(rootVt + Slot_GetCurrentChild * sizeof(std::uintptr_t));
+        if (!inText(getChild))
+            return -4;
+        const auto ai = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChild)(root);
+        if (!LooksLikeHeapPtr(ai))
+            return -5;
+        if (Peek<std::uintptr_t>(ai) != MainBase() + RemoteBombAiVtable)
+            return -6; /* pas l'IA RemoteBomb (autre etat de l'IA racine) : on ne touche a rien */
+        /* NOTES 6.14 : RemoteBomb::changeToExplosionReserved (main+0xa20748) essayee a la place (bt8) : la copie
+           n'explose pas du tout (reste jusqu'au retrait de secours). On garde l'explosion directe. */
+        reinterpret_cast<void (*)(std::uintptr_t)>(MainBase() + ChangeToExplodeChild)(ai);
+        return 0;
+    }
+
+    namespace {
+        bool Near(float a, float b) { const float d = a - b; return d > -0.05f && d < 0.05f; }
+
+        /* Cherche la position `pos` dans [base, base+size) : triplet contigu ou colonne de Matrix34f. */
+        void ScanForPos(const char* label, std::uintptr_t base, std::size_t size, const float pos[3]) {
+            for (std::size_t off = 0; off + 0x30 <= size; off += 4) {
+                const float a = Peek<float>(base + off);
+                if (!Near(a, pos[0]))
+                    continue;
+                if (Near(Peek<float>(base + off + 4), pos[1]) && Near(Peek<float>(base + off + 8), pos[2]))
+                    Logging.Log("[botw-coop] positieplek : %s +0x%lx (vector)", label, off);
+                if (Near(Peek<float>(base + off + 0x10), pos[1]) && Near(Peek<float>(base + off + 0x20), pos[2]))
+                    Logging.Log("[botw-coop] positieplek : %s +0x%lx (matrixkolom, matrix op +0x%lx)", label, off, off - 0xc);
+            }
+        }
+    }
+
+    void LogPositionSites(std::uintptr_t actor) {
+        float pos[3];
+        GetActorPos(actor, pos);
+        Logging.Log("[botw-coop] positieplekken : acteur=%lx pos=(%.2f, %.2f, %.2f) mMainBody=%lx mTgtBody=%lx mPhysicsMtx=%lx mPhysics=%lx",
+            actor, static_cast<double>(pos[0]), static_cast<double>(pos[1]), static_cast<double>(pos[2]),
+            Peek<std::uintptr_t>(actor + 0x190), Peek<std::uintptr_t>(actor + 0x198),
+            Peek<std::uintptr_t>(actor + 0x3c8), Peek<std::uintptr_t>(actor + 0x578));
+        ScanForPos("acteur", actor, 0xa00, pos);
+        char label[48];
+        for (std::size_t off = 0x68; off < 0xa00; off += 8) {
+            const auto p = Peek<std::uintptr_t>(actor + off);
+            if (!LooksLikeHeapPtr(p) || (p >= actor && p < actor + 0xa00))
+                continue;
+            /* On reste dans la zone du tas ou vit l'acteur (meme giga-octet), pour ne lire que de la memoire mappee. */
+            if ((p >> 32) != (actor >> 32))
+                continue;
+            std::snprintf(label, sizeof(label), "*(acteur+0x%lx)", off);
+            ScanForPos(label, p, 0x300, pos);
+            if (off == 0x578) {
+                for (std::size_t o2 = 0; o2 < 0x198; o2 += 8) {
+                    const auto q = Peek<std::uintptr_t>(p + o2);
+                    if (!LooksLikeHeapPtr(q) || (q >> 32) != (actor >> 32))
+                        continue;
+                    std::snprintf(label, sizeof(label), "*(*(acteur+0x578)+0x%lx)", o2);
+                    ScanForPos(label, q, 0x400, pos);
+                }
+            }
+        }
+        Logging.Log("[botw-coop] positieplekken : einde");
+    }
+
+    /*
+     * Deplacement d'un acteur a controleur de personnage (PNJ : pas de mMainBody).
+     * Actor::mPhysics (+0x578, InstanceSet) -> mCharacterController (+0x80 d'apres
+     * physInstanceSet.h ; +0xf8 est mNavMeshCharacter, dont la position n'est qu'une
+     * copie : y ecrire n'a aucun effet, essai ex1). On cherche dans le controleur
+     * les pointeurs vers des ksys::phys::RigidBody et on les place par setTransform.
+     */
+    namespace {
+        /* p est-il un ksys::phys::RigidBody ? (MotionAccessor a +0xb8 dont mBody revient sur p, vtable dans main) */
+        /* La plage [addr, addr+size) est-elle mappee et lisible ? (svcQueryMemory) */
+        bool IsReadable(std::uintptr_t addr, std::size_t size) {
+            MemoryInfo mi;
+            u32 pageInfo;
+            if (R_FAILED(svcQueryMemory(&mi, &pageInfo, addr)))
+                return false;
+            return (mi.perm & Perm_R) != 0 && addr + size <= mi.addr + mi.size;
+        }
+
+        std::uintptr_t BodyAccessor(std::uintptr_t p, bool probe) {
+            if (!LooksLikeHeapPtr(p) || (probe && !IsReadable(p, 0xc0)))
+                return 0;
+            const auto accessor = Peek<std::uintptr_t>(p + 0xb8);
+            if (!LooksLikeHeapPtr(accessor) || (probe && !IsReadable(accessor, 0x10)) || Peek<std::uintptr_t>(accessor + 0x8) != p)
+                return 0;
+            const auto vtable = Peek<std::uintptr_t>(accessor);
+            const auto& info = exl::util::GetMainModuleInfo();
+            if (vtable < info.m_Total.m_Start || vtable >= info.m_Total.m_Start + info.m_Total.m_Size)
+                return 0;
+            const auto fn = Peek<std::uintptr_t>(vtable + 2 * sizeof(std::uintptr_t));
+            if (fn < info.m_Text.m_Start || fn >= info.m_Text.m_Start + info.m_Text.m_Size)
+                return 0;
+            return accessor;
+        }
+    }
+
+    /*
+     * NOTES 6.27 : corps physiques d'un acteur autres que le principal. Actor::mPhysics (+0x578, InstanceSet) a sa
+     * liste de RigidBodySet en +0x40 (nombre) / +0x48 (tableau) : meme lecture que ExplodeReserved::leave_ (main+0x655674)
+     * en 1.9.0 (sead::PtrArray, physInstanceSet.h : mRigidBodySets). Dans chaque RigidBodySet, la liste de ses corps
+     * (sead::PtrArray<RigidBody> mRigidBodies, physRigidBodySet.h) est cherchee dans les 0x80 premiers octets : un
+     * {nombre 1..32, capacite >= nombre, tableau} dont chaque element est un ksys::phys::RigidBody (BodyAccessor).
+     * Renvoie le premier corps dynamique (getMotionType == 0) different de Actor::mMainBody, 0 sinon.
+     */
+    std::uintptr_t FindActorDynamicBody(std::uintptr_t actor) {
+        constexpr std::uintptr_t GetMotionType = 0x12d2830;
+        if (actor == 0 || !CanReadMemory(actor + 0x578, 8))
+            return 0;
+        const auto physics = Peek<std::uintptr_t>(actor + 0x578);
+        const auto mainBody = Peek<std::uintptr_t>(actor + 0x190);
+        if (!LooksLikeHeapPtr(physics) || !IsReadable(physics, 0x50))
+            return 0;
+        const int sets = Peek<std::int32_t>(physics + 0x40);
+        const auto setArray = Peek<std::uintptr_t>(physics + 0x48);
+        if (sets <= 0 || sets > 16 || !LooksLikeHeapPtr(setArray) || !IsReadable(setArray, 8ull * sets))
+            return 0;
+        for (int i = 0; i < sets; i++) {
+            const auto set = Peek<std::uintptr_t>(setArray + 8ull * i);
+            if (!LooksLikeHeapPtr(set) || !IsReadable(set, 0x90))
+                continue;
+            for (std::size_t off = 0; off + 0x10 <= 0x80; off += 8) {
+                const int n = Peek<std::int32_t>(set + off), cap = Peek<std::int32_t>(set + off + 4);
+                const auto arr = Peek<std::uintptr_t>(set + off + 8);
+                if (n <= 0 || n > 32 || cap < n || cap > 256 || !LooksLikeHeapPtr(arr) || !IsReadable(arr, 8ull * n))
+                    continue;
+                bool all = true;
+                for (int k = 0; k < n && all; k++)
+                    all = BodyAccessor(Peek<std::uintptr_t>(arr + 8ull * k), true) != 0;
+                if (!all)
+                    continue;
+                for (int k = 0; k < n; k++) {
+                    const auto body = Peek<std::uintptr_t>(arr + 8ull * k);
+                    if (body != mainBody && IsReadable(body, 0x70)
+                        && reinterpret_cast<int (*)(std::uintptr_t)>(MainBase() + GetMotionType)(body) == 0)
+                        return body;
+                }
+                break; /* liste trouvee pour ce RigidBodySet */
+            }
+        }
+        return 0;
+    }
+
+    /*
+     * Nom Havok d'un corps : RigidBody::mHkBody (+0x78 : IDisposer 0x20, vtable RigidBase, sead::CriticalSection 0x40,
+     * mFlags, mMotionFlags, mContactMask ; coherent avec mMotionAccessor a +0xb8 deja utilise) -> hkpWorldObject::m_name
+     * (hkStringPtr : pointeur dont le bit 0 marque la possession). L'offset de m_name dans hkpWorldObject depend de la
+     * taille de hkpLinkedCollidable : il est cherche une fois, sur un nom qui commence par « WeakPoint » (corps de la
+     * Bete du Fleau, Physics/GanonBeast.bphysics), puis garde. Avant cela, chaque corps est cherche (outil de dev).
+     */
+    namespace {
+        std::uintptr_t s_HkNameOffset = 0;
+
+        bool IsBodyNameAt(std::uintptr_t p) {
+            if (p < 0x10000 || (p & 0xffff000000000000ull) != 0)
+                return false;
+            /* Une seule requete memoire : 64 octets lisibles, sinon 16 (fin de region). */
+            const int limit = IsReadable(p, 64) ? 63 : (IsReadable(p, 16) ? 15 : 0);
+            if (limit == 0)
+                return false;
+            const auto* s = reinterpret_cast<const char*>(p);
+            int n = 0;
+            for (; n < limit; n++) {
+                const char c = s[n];
+                if (c == '\0')
+                    break;
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+                    return false;
+            }
+            return n >= 3 && n < limit;
+        }
+
+        const char* BodyHavokName(std::uintptr_t body) {
+            const auto hk = Peek<std::uintptr_t>(body + 0x78);
+            if (!LooksLikeHeapPtr(hk) || !IsReadable(hk, 0x180))
+                return nullptr;
+            if (s_HkNameOffset != 0) {
+                const auto p = Peek<std::uintptr_t>(hk + s_HkNameOffset) & ~std::uintptr_t { 1 };
+                return IsBodyNameAt(p) ? reinterpret_cast<const char*>(p) : nullptr;
+            }
+            for (std::uintptr_t off = 0x20; off < 0x180; off += 8) {
+                const auto p = Peek<std::uintptr_t>(hk + off) & ~std::uintptr_t { 1 };
+                if (!IsBodyNameAt(p))
+                    continue;
+                const auto* name = reinterpret_cast<const char*>(p);
+                if (std::strncmp(name, "WeakPoint", 9) == 0) {
+                    s_HkNameOffset = off;
+                    Logging.Log("[botw-coop] fysica : Havok-naam van de lichamen op hkpRigidBody+0x%lx (\"%s\")",
+                        static_cast<unsigned long>(off), name);
+                }
+                return name;
+            }
+            return nullptr;
+        }
+    }
+
+    int ForEachActorBody(std::uintptr_t actor, bool (*fn)(std::uintptr_t body, const char* name, void* user), void* user) {
+        if (actor == 0 || fn == nullptr || !CanReadMemory(actor + 0x578, 8))
+            return 0;
+        const auto physics = Peek<std::uintptr_t>(actor + 0x578);
+        if (!LooksLikeHeapPtr(physics) || !IsReadable(physics, 0x50))
+            return 0;
+        const int sets = Peek<std::int32_t>(physics + 0x40);
+        const auto setArray = Peek<std::uintptr_t>(physics + 0x48);
+        if (sets <= 0 || sets > 16 || !LooksLikeHeapPtr(setArray) || !IsReadable(setArray, 8ull * sets))
+            return 0;
+        int seen = 0;
+        for (int i = 0; i < sets; i++) {
+            const auto set = Peek<std::uintptr_t>(setArray + 8ull * i);
+            if (!LooksLikeHeapPtr(set) || !IsReadable(set, 0x90))
+                continue;
+            /* RigidBodySet::mRigidBodies (sead::PtrArray) : cherche comme dans FindActorDynamicBody, jusqu'a 128 corps. */
+            for (std::size_t off = 0; off + 0x10 <= 0x80; off += 8) {
+                const int n = Peek<std::int32_t>(set + off), cap = Peek<std::int32_t>(set + off + 4);
+                const auto arr = Peek<std::uintptr_t>(set + off + 8);
+                if (n <= 0 || n > 128 || cap < n || cap > 512 || !LooksLikeHeapPtr(arr) || !IsReadable(arr, 8ull * n))
+                    continue;
+                bool all = true;
+                for (int k = 0; k < n && all; k++)
+                    all = BodyAccessor(Peek<std::uintptr_t>(arr + 8ull * k), true) != 0;
+                if (!all)
+                    continue;
+                for (int k = 0; k < n; k++) {
+                    const auto body = Peek<std::uintptr_t>(arr + 8ull * k);
+                    const char* name = BodyHavokName(body);
+                    seen++;
+                    if (fn(body, name != nullptr ? name : "", user))
+                        return seen;
+                }
+                break;
+            }
+        }
+        return seen;
+    }
+
+    std::int64_t GetBodyFlags(std::uintptr_t body) {
+        if (BodyAccessor(body, true) == 0)
+            return -1;
+        return Peek<std::uint32_t>(body + 0x68);
+    }
+
+    /* Matrice monde d'un corps (MotionAccessor::getTransform, 7e virtuelle apres les 2 de SEAD_RTTI_BASE :
+       physMotionAccessor.h). false si le corps n'est pas valide. */
+    bool GetBodyTransform(std::uintptr_t body, float out[12]) {
+        const auto accessor = BodyAccessor(body, true);
+        if (accessor == 0)
+            return false;
+        const auto vtable = Peek<std::uintptr_t>(accessor);
+        const auto fn = Peek<std::uintptr_t>(vtable + 6 * sizeof(std::uintptr_t));
+        const auto& info = exl::util::GetMainModuleInfo();
+        if (fn < info.m_Text.m_Start || fn >= info.m_Text.m_Start + info.m_Text.m_Size)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, float*)>(fn)(accessor, out);
+        return true;
+    }
+
+    /* Position monde d'un corps (MotionAccessor, 5e virtuelle : c'est le chemin de RigidBody::getPosition,
+       main+0x12d3e88 en 1.9.0, qu'appelle getGanonBeastWeakPointPos, main+0xbb17e0). false si le corps n'est pas valide. */
+    bool GetBodyPosition(std::uintptr_t body, float out[3]) {
+        const auto accessor = BodyAccessor(body, true);
+        if (accessor == 0)
+            return false;
+        const auto vtable = Peek<std::uintptr_t>(accessor);
+        const auto fn = Peek<std::uintptr_t>(vtable + 4 * sizeof(std::uintptr_t));
+        const auto& info = exl::util::GetMainModuleInfo();
+        if (fn < info.m_Text.m_Start || fn >= info.m_Text.m_Start + info.m_Text.m_Size)
+            return false;
+        /* Tampon de 16 octets aligne : sead::Vector3f attendu, mais un hkVector4 (4 flottants) ne deborderait pas. */
+        alignas(16) float tmp[4] = {};
+        reinterpret_cast<void (*)(std::uintptr_t, float*)>(fn)(accessor, tmp);
+        out[0] = tmp[0];
+        out[1] = tmp[1];
+        out[2] = tmp[2];
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    }
+
+    /* Place un corps (MotionAccessor::setTransform, comme SetActorBodyTransform). false si le corps n'est pas valide. */
+    bool SetBodyTransform(std::uintptr_t body, const float mtx[12]) {
+        const auto accessor = BodyAccessor(body, true);
+        if (accessor == 0)
+            return false;
+        const auto fn = Peek<std::uintptr_t>(Peek<std::uintptr_t>(accessor) + 2 * sizeof(std::uintptr_t));
+        reinterpret_cast<void (*)(std::uintptr_t, const float*, bool)>(fn)(accessor, mtx, true);
+        return true;
+    }
+
+    int SetEnemyCharacterTransform(std::uintptr_t actor, const float mtx[12]) {
+        /* BOTW 1.9.0. Actor::setMtx choisit le corps actif du controleur
+           (main+0x12a8e64), actualise mMtx et previent le modele. */
+        constexpr std::uintptr_t ActorSetMtx = 0x15337ac;
+        if (s_Offsets == nullptr || !CanRead(actor, 0x580))
+            return -1;
+        const auto physics = Peek<std::uintptr_t>(actor + 0x578);
+        if (!LooksLikeHeapPtr(physics) || !CanRead(physics, 0x98))
+            return -1;
+
+        /* InstanceSet::mRagdollInstance et RagdollInstance::getWorldState
+           (main+0x157d7c4) dans l'image 1.9.0. */
+        const auto ragdoll = Peek<std::uintptr_t>(physics + 0x90);
+        if (ragdoll != 0) {
+            if (!LooksLikeHeapPtr(ragdoll) || !CanRead(ragdoll, 0xc4))
+                return -3;
+            if ((Peek<std::uint32_t>(ragdoll + 0xc0) & 0x10u) != 0)
+                return 0;
+        }
+
+        const auto cc = Peek<std::uintptr_t>(physics + 0x80);
+        if (cc == 0)
+            return -2;
+        if (!LooksLikeHeapPtr(cc) || !CanRead(cc, 0x2a8))
+            return -3;
+        const bool alternateBody = (Peek<std::uint8_t>(cc + 0x122) & 1u) != 0;
+        const auto body = Peek<std::uintptr_t>(cc + (alternateBody ? 0x2a0 : 0x8));
+        if (!LooksLikeHeapPtr(body) || !CanRead(body, 0xc0))
+            return -3;
+        const auto accessor = Peek<std::uintptr_t>(body + 0xb8);
+        if (!CanRead(accessor, 0x10) || BodyAccessor(body, false) == 0)
+            return -3;
+
+        using SetMtxFn = void (*)(std::uintptr_t, const float*, bool, bool);
+        reinterpret_cast<SetMtxFn>(MainBase() + ActorSetMtx)(actor, mtx, true, false);
+        return 2;
+    }
+
+    int SetActorCharacterPos(std::uintptr_t actor, const float mtx[12], bool log) {
+        const auto physics = Peek<std::uintptr_t>(actor + 0x578);
+        if (!LooksLikeHeapPtr(physics))
+            return -1;
+        if (!CanRead(physics, 0x88))
+            return -1;
+        const auto cc = Peek<std::uintptr_t>(physics + 0x80);
+        if (!LooksLikeHeapPtr(cc))
+            return -2;
+        /* Recherche des corps une seule fois par controleur (lectures sondees), puis reutilisation. */
+        /* Plusieurs acteurs sont deplaces a tour de role (personnage distant, ennemis suivis) :
+           petit cache de controleurs, recycle a tour de role. */
+        struct CcCache {
+            std::uintptr_t m_Cc = 0;
+            std::uintptr_t m_Bodies[8] = {};
+            int m_NumBodies = 0;
+        };
+        static CcCache s_Cache[16];
+        static int s_CacheNext = 0;
+        static int s_Scans = 0;
+        CcCache* entry = nullptr;
+        for (auto& c : s_Cache)
+            if (c.m_Cc == cc)
+                entry = &c;
+        if (entry == nullptr) {
+            if (!IsReadable(cc, 0x400))
+                return -3;
+            entry = &s_Cache[s_CacheNext];
+            s_CacheNext = (s_CacheNext + 1) % 16;
+            *entry = {};
+            entry->m_Cc = cc;
+            s_Scans++;
+            const bool verbose = s_Scans <= 6;
+            if (verbose) {
+                float apos[3];
+                GetActorPos(actor, apos);
+                ScanForPos("controleur", cc, 0x400, apos);
+            }
+            for (std::size_t off = 0; off < 0x400 && entry->m_NumBodies < 8; off += 8) {
+                const auto p = Peek<std::uintptr_t>(cc + off);
+                if (BodyAccessor(p, true) == 0)
+                    continue;
+                bool dup = false;
+                for (int i = 0; i < entry->m_NumBodies; i++)
+                    dup = dup || entry->m_Bodies[i] == p;
+                if (dup)
+                    continue;
+                entry->m_Bodies[entry->m_NumBodies++] = p;
+                if (verbose)
+                    Logging.Log("[botw-coop] personagecontroller %lx : lichaam %lx op +0x%lx", cc, p, off);
+            }
+            if (verbose || s_Scans % 50 == 0)
+                Logging.Log("[botw-coop] personagecontroller %lx : %d lichamen (zoektocht nr.%d)", cc, entry->m_NumBodies, s_Scans);
+        }
+        (void)log;
+        std::uintptr_t* const s_Bodies = entry->m_Bodies;
+        const int s_NumBodies = entry->m_NumBodies;
+        int moved = 0;
+        for (int i = 0; i < s_NumBodies; i++) {
+            if (!CanRead(s_Bodies[i], 0xc0))
+                continue;
+            const auto accessor = BodyAccessor(s_Bodies[i], false);
+            if (accessor == 0 || !CanRead(accessor, 0x10))
+                continue;
+            using SetTransformFn = void (*)(std::uintptr_t self, const float* mtx, bool propagate);
+            const auto fn = Peek<std::uintptr_t>(Peek<std::uintptr_t>(accessor) + 2 * sizeof(std::uintptr_t));
+            reinterpret_cast<SetTransformFn>(fn)(accessor, mtx, true);
+            moved++;
+        }
+        return moved;
+    }
+    namespace {
+        /* Outil de test (essai chute) : acteur maintenu en l'air quelques images. */
+        std::uintptr_t s_DropActor = 0;
+        float s_DropMtx[12];
+        int s_DropFrames = 0;
+    }
+
+    void DropHoldOnFrame() {
+        if (s_DropFrames <= 0)
+            return;
+        s_DropFrames--;
+        if (!IsActorListed(s_DropActor)) {
+            Logging.Log("[botw-coop] test val : de acteur heeft de lijst verlaten");
+            s_DropFrames = 0;
+            return;
+        }
+        if (s_DropFrames > 0) {
+            SetActorCharacterPos(s_DropActor, s_DropMtx, false);
+            return;
+        }
+        float p[3];
+        GetActorPos(s_DropActor, p);
+        Logging.Log("[botw-coop] test val : einde van het vasthouden, de acteur staat op (%.2f, %.2f, %.2f)",
+            static_cast<double>(p[0]), static_cast<double>(p[1]), static_cast<double>(p[2]));
+    }
+
+    /*
+     * Outil de test : points de vie des ennemis de carte proches. Source : decomp 1.5.0,
+     * actActor.h : les methodes virtuelles voisines s'appellent m31 et m86/m88, donc
+     * getMaxLife() est a la case 30 de la vtable et getLife() (renvoie s32*) a la case 87.
+     * A confirmer en 1.9.0 par les valeurs lues (un Bokoblin rouge a 13 points de vie).
+     */
+    bool GetEnemyLife(std::uintptr_t actor, int& life, int& maxLife, std::uintptr_t& lifePtr) {
+        if (s_ActorNameOffset == 0 || !CanRead(actor, 0x850) || Peek<std::uint8_t>(actor + 0x64) != 1)
+            return false;
+        if (std::strncmp(reinterpret_cast<const char*>(actor + s_ActorNameOffset), "Enemy_", 6) != 0)
+            return false;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) {
+            return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size;
+        };
+        const auto vtable = Peek<std::uintptr_t>(actor);
+        if (!inMain(vtable) || !CanRead(vtable, 88 * 8))
+            return false;
+        const auto fnMax = Peek<std::uintptr_t>(vtable + 30 * 8);
+        const auto fnLife = Peek<std::uintptr_t>(vtable + 87 * 8);
+        if (!inMain(fnMax) || !inMain(fnLife))
+            return false;
+        lifePtr = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor);
+        /* Mesure (essai kw) : le pointeur rendu est dans l'acteur (+0x848 pour les ennemis vus). */
+        if (lifePtr < actor || lifePtr >= actor + 0x4000 || !CanRead(lifePtr, 4))
+            return false;
+        maxLife = reinterpret_cast<int (*)(std::uintptr_t)>(fnMax)(actor);
+        life = Peek<std::int32_t>(lifePtr);
+        return maxLife > 0 && maxLife < 1000000 && life <= maxLife;
+    }
+
+    bool GetActorLifeValue(std::uintptr_t actor, int& value) {
+        /* Case 87 (getLife), comme GetEnemyLife, sans controle du nom. Pour une arme, d'apres
+           botw-coop (reverse-engineering.md, « Trading » et paragraphe sur getLife) : sa durabilite
+           dans les unites de l'inventaire. */
+        if (actor == 0 || !CanRead(actor, 0x850) || Peek<std::uint8_t>(actor + 0x64) != 1)
+            return false;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) {
+            return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size;
+        };
+        const auto vtable = Peek<std::uintptr_t>(actor);
+        if (!inMain(vtable) || !CanRead(vtable, 88 * 8))
+            return false;
+        const auto fnLife = Peek<std::uintptr_t>(vtable + 87 * 8);
+        if (!inMain(fnLife))
+            return false;
+        const auto ptr = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor);
+        if (ptr < actor || ptr >= actor + 0x4000 || !CanRead(ptr, 4))
+            return false;
+        value = Peek<std::int32_t>(ptr);
+        return true;
+    }
+
+    bool SetActorLifeValue(std::uintptr_t actor, int value) {
+        /* Meme pointeur que GetActorLifeValue (getLife renvoie s32*, decomp actActor.h) ; la vie des
+           ennemis s'ecrit deja ainsi (enemy_life.cpp). Pour une arme : sa durabilite (a verifier par
+           relecture apres ramassage, essai gd1). */
+        int old = 0;
+        if (value <= 0 || !GetActorLifeValue(actor, old))
+            return false;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto vtable = Peek<std::uintptr_t>(actor);
+        const auto fnLife = Peek<std::uintptr_t>(vtable + 87 * 8);
+        if (fnLife < info.m_Total.m_Start || fnLife >= info.m_Total.m_Start + info.m_Total.m_Size)
+            return false;
+        const auto ptr = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor);
+        if (ptr < actor || ptr >= actor + 0x4000 || !CanRead(ptr, 4))
+            return false;
+        *reinterpret_cast<std::int32_t*>(ptr) = value;
+        return true;
+    }
+
+    namespace {
+        constexpr std::uintptr_t PauseMenuDataMgrSlot = 0x1d67af0;
+        constexpr std::uintptr_t ItemList = 0x68;              /* sead::OffsetList : noeud debut/fin, compte +0x10, decalage +0x14 */
+        constexpr std::uintptr_t ItemListCount = ItemList + 0x10;
+
+        std::uintptr_t PauseMenuDataMgr() {
+            const auto slot = Peek<std::uintptr_t>(MainBase() + PauseMenuDataMgrSlot);
+            /* L'emplacement peut etre dans les donnees de main (pas dans le tas) : lisibilite seulement. */
+            const auto mgr = slot != 0 && CanRead(slot, 8) ? Peek<std::uintptr_t>(slot) : 0;
+            return mgr != 0 && CanRead(mgr, ItemListCount + 8) ? mgr : 0;
+        }
+    }
+
+    int ReadPouch(PouchEntry* out, int max, std::uint32_t typeMask) {
+        /*
+         * Liste des objets de PauseMenuDataMgr : sead::OffsetList a +0x68 (noeud de debut/fin : precedent,
+         * suivant ; compte a +0x78 ; decalage du noeud dans l'objet a +0x7c). Objet (PouchItem) : noeud a
+         * +0x08, type +0x18, valeur +0x20, equipe +0x24, pointeur du nom +0x30, valeur du bonus +0x80,
+         * bits du bonus +0x88. D'apres botw-coop (reverse-engineering.md, « PauseMenuDataMgr », mise en
+         * page de la decompilation 1.5.0) ; reecrit, a reverifier en jeu (essai wb1).
+         */
+        if (s_Offsets == nullptr || out == nullptr || max <= 0)
+            return -1;
+        const auto mgr = PauseMenuDataMgr();
+        if (mgr == 0)
+            return -1;
+        const std::uintptr_t head = mgr + ItemList;
+        const int count = Peek<std::int32_t>(mgr + ItemListCount);
+        const int offset = Peek<std::int32_t>(mgr + ItemListCount + 4);
+        if (count < 0 || count > 1000 || offset != 8)
+            return -1;
+        int n = 0;
+        std::uintptr_t node = Peek<std::uintptr_t>(head + 8);
+        for (int guard = 0; node != head && guard <= count; guard++) {
+            if (node == 0 || !CanRead(node - 8, 0x90))
+                return -1;
+            const std::uintptr_t item = node - 8;
+            const int type = Peek<std::int32_t>(item + 0x18);
+            if (type >= 0 && type < 32 && (typeMask & (1u << type)) != 0 && n < max) {
+                PouchEntry& e = out[n++];
+                e = PouchEntry {};
+                e.m_Type = type;
+                e.m_Value = Peek<std::int32_t>(item + 0x20);
+                e.m_Equipped = Peek<std::uint8_t>(item + 0x24) != 0;
+                e.m_Bonus.m_Value = Peek<std::int32_t>(item + 0x80);
+                e.m_Bonus.m_Flags = Peek<std::uint32_t>(item + 0x88);
+                const auto str = Peek<std::uintptr_t>(item + 0x30);
+                if (str != 0 && CanRead(str, sizeof(e.m_Name))) {
+                    std::memcpy(e.m_Name, reinterpret_cast<const void*>(str), sizeof(e.m_Name) - 1);
+                    e.m_Name[sizeof(e.m_Name) - 1] = '\0';
+                }
+            }
+            node = Peek<std::uintptr_t>(node + 8);
+        }
+        return n;
+    }
+
+    int ListPouchWeapons(const char* name, std::uintptr_t* out, int max) {
+        /* Meme liste que ReadPouch : adresses des objets (PouchItem) arme, arc ou bouclier (types 0, 1, 3)
+           de ce nom. Un objet ajoute prend une place libre de la reserve du jeu : son adresse n'est pas dans
+           une liste relevee avant. */
+        if (s_Offsets == nullptr || name == nullptr || out == nullptr)
+            return -1;
+        const auto mgr = PauseMenuDataMgr();
+        if (mgr == 0)
+            return -1;
+        const std::uintptr_t head = mgr + ItemList;
+        const int count = Peek<std::int32_t>(mgr + ItemListCount);
+        const int offset = Peek<std::int32_t>(mgr + ItemListCount + 4);
+        if (count < 0 || count > 1000 || offset != 8)
+            return -1;
+        int n = 0;
+        std::uintptr_t node = Peek<std::uintptr_t>(head + 8);
+        for (int guard = 0; node != head && guard <= count; guard++) {
+            if (node == 0 || !CanRead(node - 8, 0x90))
+                return -1;
+            const std::uintptr_t item = node - 8;
+            const int type = Peek<std::int32_t>(item + 0x18);
+            const auto str = Peek<std::uintptr_t>(item + 0x30);
+            if ((type == 0 || type == 1 || type == 3) && str != 0 && CanRead(str, 48)
+                && std::strncmp(reinterpret_cast<const char*>(str), name, 47) == 0 && n < max)
+                out[n++] = item;
+            node = Peek<std::uintptr_t>(node + 8);
+        }
+        return n;
+    }
+
+    std::uintptr_t FindPouchWeapon(const char* name, int value, const WeaponBonus& bonus) {
+        /* Meme parcours que ListPouchWeapons ; champs de ReadPouch (valeur +0x20, equipe +0x24, bonus +0x80/+0x88). */
+        std::uintptr_t items[64];
+        const int n = ListPouchWeapons(name, items, 64);
+        for (int i = 0; i < n; i++) {
+            const auto item = items[i];
+            if (Peek<std::int32_t>(item + 0x20) == value && Peek<std::uint8_t>(item + 0x24) == 0
+                    && Peek<std::int32_t>(item + 0x80) == bonus.m_Value && Peek<std::uint32_t>(item + 0x88) == bonus.m_Flags)
+                return item;
+        }
+        return 0;
+    }
+
+    std::uintptr_t FindNewPouchWeapon(const char* name, const std::uintptr_t* before, int beforeN) {
+        std::uintptr_t now[32];
+        const int n = ListPouchWeapons(name, now, 32);
+        std::uintptr_t target = 0;
+        int fresh = 0;
+        for (int i = 0; i < n; i++) {
+            bool known = false;
+            for (int k = 0; k < beforeN && !known; k++)
+                known = before[k] == now[i];
+            if (!known) {
+                target = now[i];
+                fresh++;
+            }
+        }
+        return fresh == 1 ? target : 0;
+    }
+
+    bool PatchPouchWeapon(const char* name, const std::uintptr_t* before, int beforeN, int value, const WeaponBonus& bonus,
+                          int& oldValue) {
+        /*
+         * L'arme de ce nom qui n'etait pas dans `before` (relevee avant le ramassage) : la copie tout juste
+         * ramassee (relecture Gemini : choisir par la durabilite pouvait viser une arme deja la). Champs de
+         * ReadPouch : durabilite +0x20, bonus valeur +0x80, bits +0x88. Exactement une nouvelle, sinon rien.
+         */
+        oldValue = -1;
+        const std::uintptr_t target = FindNewPouchWeapon(name, before, beforeN);
+        if (target == 0)
+            return false;
+        oldValue = Peek<std::int32_t>(target + 0x20);
+        if (value > 0)
+            *reinterpret_cast<std::int32_t*>(target + 0x20) = value;
+        if (bonus.m_Flags != 0) {
+            *reinterpret_cast<std::int32_t*>(target + 0x80) = bonus.m_Value;
+            *reinterpret_cast<std::uint32_t*>(target + 0x88) = bonus.m_Flags;
+        }
+        return true;
+    }
+
+    /*
+     * Tampons de la carte. D'apres botw-coop (reverse-engineering.md, « Map stamps ») ; reecrit et
+     * reverifie sur notre image 1.9.0 (capstone, NOTES 5.43) : gestionnaire = global main+0x1e17ef8 ;
+     * reserve PtrArray (nombre +0x610, tableau +0x618) ; tampon : icone +0x1c, position +0x28,
+     * bits +0x3c (0x10 actif) ; vtable main+0x1cdd340, +0xb8 setPos, +0xc8 setActive ; pose :
+     * main+0xd8aaa0(gestionnaire, icone, const Vec3f*, bool) prend le premier tampon inactif,
+     * appelle setPos, ecrit l'icone, setActive(true) puis setVisible(true).
+     */
+    namespace {
+        constexpr std::uintptr_t MapMgrGlobal = 0x1e17ef8;
+        constexpr std::uintptr_t MapAddStamp = 0xd8aaa0;
+        constexpr std::uintptr_t MapStampVtable = 0x1cdd340;
+        constexpr int TowerCount = 15;
+        constexpr std::uintptr_t MapTowerMask = 0x120;
+        std::atomic<std::uint32_t> s_PendingTowerRegions { 0 };
+
+        std::uintptr_t MapMgr() {
+            const auto mgr = Peek<std::uintptr_t>(MainBase() + MapMgrGlobal);
+            return mgr != 0 && CanRead(mgr, 0x660) ? mgr : 0;
+        }
+
+        bool IsMapStamp(std::uintptr_t stamp) {
+            return stamp != 0 && CanRead(stamp, 0x40) && Peek<std::uintptr_t>(stamp) == MainBase() + MapStampVtable;
+        }
+
+        constexpr std::uintptr_t MapPinVtable = 0x1cdd438;
+        constexpr std::uintptr_t MapIconSetVisible = 0xd7b8e4;
+
+        std::uintptr_t MapPinObject(int index) {
+            const auto mgr = s_Offsets != nullptr ? MapMgr() : 0;
+            if (mgr == 0 || !CanRead(mgr, 0x668))
+                return 0;
+            const int n = Peek<std::int32_t>(mgr + 0x658);
+            const auto arr = Peek<std::uintptr_t>(mgr + 0x660);
+            if (index < 0 || n <= index || n > 16 || arr == 0 || !CanRead(arr, static_cast<std::size_t>(n) * 8))
+                return 0;
+            const auto pin = Peek<std::uintptr_t>(arr + static_cast<std::uintptr_t>(index) * 8);
+            return pin != 0 && CanRead(pin, 0x80) && Peek<std::uintptr_t>(pin) == MainBase() + MapPinVtable ? pin : 0;
+        }
+
+        HOOK_DEFINE_TRAMPOLINE(RefreshSharedMapTiles) {
+            static void Callback(std::uintptr_t terrain) {
+                if (s_PendingTowerRegions.load() != 0) {
+                    const auto mgr = MapMgr();
+                    if (mgr != 0 && Peek<std::uintptr_t>(terrain + 8) == mgr) {
+                        const auto pending = s_PendingTowerRegions.exchange(0);
+                        const auto visible = Peek<std::uint32_t>(mgr + MapTowerMask);
+                        /* Invalide les tuiles du secteur et programme leur rafraichissement
+                           pendant le calcul normal de la carte du jeu. */
+                        constexpr std::uintptr_t RefreshRegionTiles = 0xdc0dac;
+                        using RefreshRegion = void (*)(std::uintptr_t, int, int);
+                        const auto refresh = reinterpret_cast<RefreshRegion>(MainBase() + RefreshRegionTiles);
+                        for (int region = 0; region < TowerCount; ++region) {
+                            if ((pending & visible & (1u << region)) == 0)
+                                continue;
+                            refresh(terrain, 0, region);
+                            refresh(terrain, 1, region);
+                            Logging.Log("[botw-coop] kaart : tegels van toren %d bijgewerkt", region + 1);
+                        }
+                    }
+                }
+                Orig(terrain);
+            }
+        };
+
+        void InstallMapTileRefresh() {
+            constexpr std::uintptr_t MapTileCalc = 0xdc0c6c;
+            RefreshSharedMapTiles::InstallAtOffset(MapTileCalc);
+        }
+    }
+
+    bool ChangeStage(const char* map, const char* startPos) {
+        /*
+         * main+0x12082e0 (const SafeString& carte, const SafeString& point, int, bool) : appelle le
+         * pointeur de fonction range a main+0x1e3f520 s'il existe. D'apres botw-coop
+         * (reverse-engineering.md, « The game's own stage change ») ; reverifie sur notre image
+         * (capstone, NOTES 5.44) : l'action d'evenement de voyage (main+0x616d44) y finit par un saut
+         * avec (this+0x58, this+0x68, [this+0x48], false).
+         */
+        constexpr std::uintptr_t StageChange = 0x12082e0;
+        constexpr std::uintptr_t StageChangeFnPtr = 0x1e3f520;
+        constexpr std::uintptr_t SafeStringVtableSlot = 0x1d66260;
+        if (s_Offsets == nullptr || map == nullptr || startPos == nullptr)
+            return false;
+        const std::uintptr_t base = MainBase();
+        const auto vtSlot = Peek<std::uintptr_t>(base + SafeStringVtableSlot);
+        if (vtSlot == 0 || Peek<std::uintptr_t>(base + StageChangeFnPtr) == 0)
+            return false;
+        struct SafeString {
+            std::uintptr_t m_Vtable;
+            const char* m_Str;
+        };
+        /* Chaines et objets statiques : l'evenement du jeu passe des objets qui lui survivent ; on ne
+           sait pas si le jeu garde une reference apres l'appel. */
+        /* 64 : "MainFieldDungeon/RemainsElectric" fait 32 caracteres ; avec 32 octets, le nom etait coupe en
+           "RemainsElectri" et le jeu restait en chargement (essais rn1 a rn4, trouve par Codex, NOTES 5.85).
+           Nom trop long : refuse plutot que coupe. */
+        static char s_Map[64], s_Pos[48];
+        static SafeString s_M, s_P;
+        if (std::strlen(map) >= sizeof(s_Map) || std::strlen(startPos) >= sizeof(s_Pos))
+            return false;
+        std::strncpy(s_Map, map, sizeof(s_Map) - 1);
+        std::strncpy(s_Pos, startPos, sizeof(s_Pos) - 1);
+        s_M = { vtSlot + 0x10, s_Map };
+        s_P = { vtSlot + 0x10, s_Pos };
+        Logging.Log("[botw-coop] scenewissel doorgegeven aan het spel : kaart \"%s\", punt \"%s\"", s_Map, s_Pos);
+        reinterpret_cast<void (*)(const SafeString&, const SafeString&, int, bool)>(base + StageChange)(s_M, s_P, 0, false);
+        return true;
+    }
+
+    bool IsMapScreenActive() {
+        if (s_Offsets == nullptr)
+            return false;
+        /* Ecran 0x2a consulte par MapMgr (main+0xd88108) et etat de transition
+           teste a main+0xf6dbfc. Cet etat peut persister apres la fermeture. */
+        constexpr std::uintptr_t ScreenManagerSlot = 0x1d66d58;
+        constexpr int MapScreenIndex = 0x2a;
+        const auto slot = Peek<std::uintptr_t>(MainBase() + ScreenManagerSlot);
+        if (slot == 0 || !CanRead(slot, sizeof(std::uintptr_t)))
+            return false;
+        const auto mgr = Peek<std::uintptr_t>(slot);
+        if (mgr == 0 || !CanRead(mgr, 0x38) || Peek<int>(mgr + 0x28) <= MapScreenIndex)
+            return false;
+        const auto screens = Peek<std::uintptr_t>(mgr + 0x30);
+        const auto entry = screens + sizeof(std::uintptr_t) * MapScreenIndex;
+        if (screens == 0 || !CanRead(entry, sizeof(std::uintptr_t)))
+            return false;
+        const auto map = Peek<std::uintptr_t>(entry);
+        if (map == 0 || !CanRead(map, 0xff))
+            return false;
+        return Peek<std::uint8_t>(map + 0xfe) != 0 || Peek<std::int8_t>(map + 0xfd) >= 1;
+    }
+
+    void RevealMapTower(int number) {
+        /*
+         * BOTW 1.9.0 : la boucle de MapMgr a main+0xd88048 demande a chaque tour si
+         * MapTower_NN a change (main+0xd8259c). Quand le jeu observe le changement,
+         * il appelle main+0xd82540 : celui-ci marque la tour a jour et pose son bit
+         * dans le masque de regions ouvertes de MapMgr (+0x120).
+         * Les 15 entrees sont initialisees a main+0xd84200.
+         */
+        constexpr std::uintptr_t SetTowerVisible = 0xd82540;
+        constexpr std::uintptr_t TowerStateVtable = 0x1cdd628;
+        if (s_Offsets == nullptr || number < 1 || number > TowerCount)
+            return;
+        const auto mgr = MapMgr();
+        if (mgr == 0)
+            return;
+        const auto entry = mgr + 0x30 + static_cast<std::uintptr_t>(number - 1) * 0x10;
+        if (Peek<std::uintptr_t>(entry) != MainBase() + TowerStateVtable || Peek<int>(entry + 8) != number)
+            return;
+
+        const auto bit = 1u << (number - 1);
+        if ((Peek<std::uint32_t>(mgr + MapTowerMask) & bit) == 0) {
+            reinterpret_cast<void (*)(std::uintptr_t, bool)>(MainBase() + SetTowerVisible)(entry, true);
+            Logging.Log("[botw-coop] kaart : toren %d bijgewerkt", number);
+        }
+        s_PendingTowerRegions.fetch_or(bit);
+    }
+
+    int MapStampCount() {
+        if (s_Offsets == nullptr)
+            return -1;
+        const auto mgr = MapMgr();
+        if (mgr == 0)
+            return -1;
+        const int n = Peek<std::int32_t>(mgr + 0x610);
+        const auto arr = Peek<std::uintptr_t>(mgr + 0x618);
+        return n >= 0 && n <= 1000 && (n == 0 || (arr != 0 && CanRead(arr, static_cast<std::size_t>(n) * 8))) ? n : -1;
+    }
+
+    bool ReadMapStamp(int index, MapStamp& out) {
+        out = MapStamp {};
+        const int n = MapStampCount();
+        if (index < 0 || index >= n)
+            return false;
+        const auto stamp = Peek<std::uintptr_t>(Peek<std::uintptr_t>(MapMgr() + 0x618) + static_cast<std::uintptr_t>(index) * 8);
+        if (!IsMapStamp(stamp))
+            return false;
+        out.m_Object = stamp;
+        out.m_Icon = Peek<std::int32_t>(stamp + 0x1c);
+        out.m_Pos[0] = Peek<float>(stamp + 0x28);
+        out.m_Pos[1] = Peek<float>(stamp + 0x2c);
+        out.m_Pos[2] = Peek<float>(stamp + 0x30);
+        out.m_Flags = Peek<std::uint32_t>(stamp + 0x3c);
+        return true;
+    }
+
+    bool AddMapStamp(int icon, const float pos[3]) {
+        const auto mgr = s_Offsets != nullptr ? MapMgr() : 0;
+        if (mgr == 0)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, int, const float*, bool)>(MainBase() + MapAddStamp)(mgr, icon, pos, false);
+        return true;
+    }
+
+    bool SetMapStampPos(std::uintptr_t stamp, const float pos[3]) {
+        if (s_Offsets == nullptr || !IsMapStamp(stamp))
+            return false;
+        const auto fn = Peek<std::uintptr_t>(Peek<std::uintptr_t>(stamp) + 0xb8);
+        reinterpret_cast<void (*)(std::uintptr_t, const float*)>(fn)(stamp, pos);
+        return true;
+    }
+
+    bool SetMapStampActive(std::uintptr_t stamp, bool active) {
+        if (s_Offsets == nullptr || !IsMapStamp(stamp))
+            return false;
+        const auto fn = Peek<std::uintptr_t>(Peek<std::uintptr_t>(stamp) + 0xc8);
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(fn)(stamp, active);
+        return true;
+    }
+
+    bool SetMapStampIcon(std::uintptr_t stamp, int icon) {
+        if (s_Offsets == nullptr || !IsMapStamp(stamp))
+            return false;
+        *reinterpret_cast<std::int32_t*>(stamp + 0x1c) = icon;
+        return true;
+    }
+
+    int MapPinCount() {
+        const auto mgr = s_Offsets != nullptr ? MapMgr() : 0;
+        if (mgr == 0 || !CanRead(mgr, 0x668))
+            return -1;
+        const int n = Peek<std::int32_t>(mgr + 0x658);
+        return n >= 0 && n <= 16 ? n : -1;
+    }
+
+    bool ReadMapPin(int index, MapStamp& out) {
+        out = MapStamp {};
+        const auto pin = MapPinObject(index);
+        if (pin == 0)
+            return false;
+        out.m_Object = pin;
+        out.m_Icon = Peek<std::int32_t>(pin + 0x1c);
+        out.m_Pos[0] = Peek<float>(pin + 0x28);
+        out.m_Pos[1] = Peek<float>(pin + 0x2c);
+        out.m_Pos[2] = Peek<float>(pin + 0x30);
+        out.m_Flags = Peek<std::uint32_t>(pin + 0x3c);
+        return true;
+    }
+
+    bool PlaceMapPin(int index, const float pos[3]) {
+        const auto pin = MapPinObject(index);
+        if (pin == 0)
+            return false;
+        /* Suite de main+0xd8abd8 : setPos, icone (+ bit 0x4000 si elle change), bit 0x8, setActive(true), setVisible(true). */
+        const auto vt = Peek<std::uintptr_t>(pin);
+        reinterpret_cast<void (*)(std::uintptr_t, const float*)>(Peek<std::uintptr_t>(vt + 0xb8))(pin, pos);
+        const int icon = MapPinIconBase + index;
+        if (Peek<std::int32_t>(pin + 0x1c) != icon) {
+            *reinterpret_cast<std::int32_t*>(pin + 0x1c) = icon;
+            *reinterpret_cast<std::uint32_t*>(pin + 0x3c) |= 0x4000;
+        }
+        *reinterpret_cast<std::uint32_t*>(pin + 0x3c) |= 0x8;
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(Peek<std::uintptr_t>(vt + 0xc8))(pin, true);
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(MainBase() + MapIconSetVisible)(pin, true);
+        return true;
+    }
+
+    bool RemoveMapPin(int index) {
+        const auto pin = MapPinObject(index);
+        if (pin == 0)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(Peek<std::uintptr_t>(Peek<std::uintptr_t>(pin) + 0xc8))(pin, false);
+        return true;
+    }
+
+    bool SavePouchToGameData() {
+        /*
+         * uking::ui::PauseMenuDataMgr::saveToGameData(this, const OffsetList<PouchItem>&) a main+0xd92954 : trouve
+         * dans itemGet (main+0xd921bc, ci-dessous) desassemble sur notre image 1.9.0 (essai du 2026-11-21) ; la
+         * sequence y suit la decomp (uiPauseMenuDataMgr.cpp, itemGet) : verrou mCritSection (this+0x28, main+0xeaff08),
+         * reportDebug("PouchGet"), addToPouch (main+0xd92488, liste this+0x68), puis saveToGameData(this, this+0x68),
+         * puis deverrouillage (main+0xeaff18). 23 appelants (decomp : ~17 sites). Recopie l'inventaire dans les
+         * drapeaux de sauvegarde (PorchSword_* ...) : sans cela, un bonus ecrit apres le ramassage etait perdu au
+         * rechargement d'une sauvegarde (essai gd9). Fil du jeu.
+         */
+        constexpr std::uintptr_t SaveToGameData = 0xd92954;
+        constexpr std::uintptr_t CritLock = 0xeaff08;
+        constexpr std::uintptr_t CritUnlock = 0xeaff18;
+        if (s_Offsets == nullptr)
+            return false;
+        const auto mgr = PauseMenuDataMgr();
+        if (mgr == 0)
+            return false;
+        const std::uintptr_t base = MainBase();
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + CritLock)(mgr + 0x28);
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(base + SaveToGameData)(mgr, mgr + ItemList);
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + CritUnlock)(mgr + 0x28);
+        return true;
+    }
+
+#ifdef COOP_TEST_REMOVE_EQUIPPED
+    /* Essai (NOTES 6.06) : retire l'arme equipee (type 0) par le meme chemin que le doublon d'un ramassage simultane. */
+    void DebugRemoveEquippedWeapon() {
+        const auto mgr = PauseMenuDataMgr();
+        if (mgr == 0)
+            return;
+        PouchEntry entries[64];
+        const int n = ReadPouch(entries, 64, 1u << 0);
+        for (int i = 0; i < n; i++) {
+            if (!entries[i].m_Equipped)
+                continue;
+            std::uintptr_t items[32];
+            const int k = ListPouchWeapons(entries[i].m_Name, items, 32);
+            for (int j = 0; j < k; j++) {
+                if (Peek<std::uint8_t>(items[j] + 0x24) == 0)
+                    continue;
+                int before = -1, after = -1;
+                const bool ok = RemoveInventoryItem(entries[i].m_Name, items[j], before, after);
+                Logging.Log("[botw-coop] test uitgerust wapen : %s weggehaald %s (objecten %d -> %d)", entries[i].m_Name, ok ? "JA" : "NEE",
+                    before, after);
+                return;
+            }
+        }
+        Logging.Log("[botw-coop] test uitgerust wapen : geen uitgerust wapen gevonden (%d wapens)", n);
+    }
+#endif
+
+    bool RemoveInventoryItem(const char* name, std::uintptr_t target, int& before, int& after, std::uintptr_t* removed) {
+        /*
+         * uking::ui::PauseMenuDataMgr::removeItem(this, const SafeString& nom) a main+0xd93320 : fonction qui cite
+         * "PouchDelete" et appelle saveToGameData, desassemblee sur notre image 1.9.0 (2026-11-21) ; sa sequence
+         * suit la decomp (uiPauseMenuDataMgr.cpp, removeItem) : verrou this+0x28, parcours de la liste this+0x68,
+         * premier objet de ce nom NON equipe (octet +0x24 nul), objet empilable (etiquette CanStack, hachage
+         * 0x9b44906f) de valeur >= 2 : valeur - 1, sinon objet detruit (main+0xd95d0c), reportDebug("PouchDelete"),
+         * saveToGameData, deverrouillage.
+         * target (arme, arc, bouclier) : l'objet precis a retirer. removeItem prenant le premier non equipe de ce
+         * nom, on echange d'abord sa durabilite (+0x20) et son bonus (+0x80, +0x88) avec ceux de target : c'est
+         * bien la copie en trop qui disparait. target equipe : removeWeaponIfEquipped (ci-dessous). Fil du jeu.
+         */
+        constexpr std::uintptr_t RemoveItem = 0xd93320;
+        constexpr std::uintptr_t SafeStringVtableSlot = 0x1d66260;
+        constexpr std::uintptr_t CritLock = 0xeaff08;    /* voir SavePouchToGameData */
+        constexpr std::uintptr_t CritUnlock = 0xeaff18;
+        before = after = -1;
+        if (removed != nullptr)
+            *removed = 0;
+        if (s_Offsets == nullptr || name == nullptr || name[0] == '\0')
+            return false;
+        const std::uintptr_t base = MainBase();
+        const auto mgr = PauseMenuDataMgr();
+        const auto vtSlot = Peek<std::uintptr_t>(base + SafeStringVtableSlot);
+        if (mgr == 0 || vtSlot == 0)
+            return false;
+        if (target != 0) {
+            std::uintptr_t items[32];
+            const int n = ListPouchWeapons(name, items, 32);
+            std::uintptr_t first = 0;
+            bool listed = false;
+            for (int i = 0; i < n; i++) {
+                listed |= items[i] == target;
+                if (first == 0 && Peek<std::uint8_t>(items[i] + 0x24) == 0)
+                    first = items[i];
+            }
+            if (!listed)
+                return false;
+            if (Peek<std::uint8_t>(target + 0x24) != 0) {
+                /*
+                 * target equipe (le jeu equipe d'office une arme ramassee les mains vides, NOTES 5.97) : removeItem ne
+                 * prend jamais un objet equipe. uking::ui::PauseMenuDataMgr::removeWeaponIfEquipped(this, const
+                 * SafeString&) a main+0xd93658 (NOTES 6.06) : en 1.5.0 elle suit removeItem (decomp
+                 * data/uking_functions.csv, 0x970a04 apres 0x9704bc) ; en 1.9.0, la fonction qui suit removeItem prend
+                 * le verrou this+0x28, verifie le joueur (main+0xcc6fd0), parcourt la liste this+0x68 et retient le
+                 * premier objet de ce nom dont l'octet +0x24 (equipe) est non nul, puis le detruit. Un seul objet est
+                 * equipe par type : c'est target.
+                 */
+                constexpr std::uintptr_t RemoveWeaponIfEquipped = 0xd93658;
+                struct SafeString {
+                    std::uintptr_t m_Vtable;
+                    const char* m_Str;
+                } eq { vtSlot + 0x10, name };
+                if (removed != nullptr)
+                    *removed = target;
+                before = Peek<std::int32_t>(mgr + ItemListCount);
+                reinterpret_cast<void (*)(std::uintptr_t, const SafeString&)>(base + RemoveWeaponIfEquipped)(mgr, eq);
+                after = Peek<std::int32_t>(mgr + ItemListCount);
+                if (after >= before)
+                    return false;
+                /* L'arme reste sinon dans la main de Link (essai ue1). On retire aussi l'acteur tenu (essai ue2 : retire,
+                   plus d'arme au menu, pas de plantage) : le plus proche de ce nom porte par Link, c'est-a-dire a moins de
+                   0,9 m de son axe et entre 0,3 et 2,2 m au-dessus de ses pieds, comme le releve des objets portes
+                   (weapons.cpp, MaxFlat/MinHeight/MaxHeight). Un objet de ce nom pose au sol n'est jamais pris
+                   (relecture Codex). */
+                PlayerState st;
+                if (ReadPlayer(st)) {
+                    std::uintptr_t held = 0;
+                    float best = 1e9f;
+                    ForEachActor([&](std::uintptr_t actor) {
+                        if (std::strncmp(reinterpret_cast<const char*>(actor + s_ActorNameOffset), name, 63) != 0)
+                            return false;
+                        float p[3];
+                        GetActorPos(actor, p);
+                        const float dx = p[0] - st.m_Pos[0], dz = p[2] - st.m_Pos[2], dy = p[1] - st.m_Pos[1];
+                        const float flat = dx * dx + dz * dz;
+                        if (flat > 0.9f * 0.9f || dy < 0.30f || dy > 2.2f)
+                            return false;
+                        if (flat < best) {
+                            best = flat;
+                            held = actor;
+                        }
+                        return false;
+                    });
+                    const bool gone = held != 0 && DeleteActor(held);
+                    Logging.Log("[botw-coop] object op de grond : uitgerust wapen %s uit de inventaris gehaald, vastgehouden acteur %s", name,
+                        held == 0 ? "niet gevonden" : gone ? "weggehaald" : "NIET weggehaald");
+                }
+                return true;
+            }
+            if (first == 0)
+                return false;
+            if (removed != nullptr)
+                *removed = first;  /* c'est cet objet que removeItem detruit (il prend les valeurs de target) */
+            if (first != target) {
+                /* Echange sous le verrou du jeu (relecture Gemini), relache avant removeItem qui le reprend. */
+                reinterpret_cast<void (*)(std::uintptr_t)>(base + CritLock)(mgr + 0x28);
+                const auto v = Peek<std::int32_t>(target + 0x20);
+                const auto bv = Peek<std::int32_t>(target + 0x80);
+                const auto bf = Peek<std::uint32_t>(target + 0x88);
+                *reinterpret_cast<std::int32_t*>(target + 0x20) = Peek<std::int32_t>(first + 0x20);
+                *reinterpret_cast<std::int32_t*>(target + 0x80) = Peek<std::int32_t>(first + 0x80);
+                *reinterpret_cast<std::uint32_t*>(target + 0x88) = Peek<std::uint32_t>(first + 0x88);
+                *reinterpret_cast<std::int32_t*>(first + 0x20) = v;
+                *reinterpret_cast<std::int32_t*>(first + 0x80) = bv;
+                *reinterpret_cast<std::uint32_t*>(first + 0x88) = bf;
+                reinterpret_cast<void (*)(std::uintptr_t)>(base + CritUnlock)(mgr + 0x28);
+            }
+        }
+        struct SafeString {
+            std::uintptr_t m_Vtable;
+            const char* m_Str;
+        } str { vtSlot + 0x10, name };
+        before = Peek<std::int32_t>(mgr + ItemListCount);
+        reinterpret_cast<void (*)(std::uintptr_t, const SafeString&)>(base + RemoveItem)(mgr, str);
+        after = Peek<std::int32_t>(mgr + ItemListCount);
+        /* Arme : une entree de moins. Pile : meme nombre d'entrees (un exemplaire de moins), on ne peut pas
+           le distinguer ici ; l'appelant relit le nombre. */
+        return target == 0 || after < before;
+    }
+
+    bool SetPlayerVitals(int maxHeartQuarters, float staminaMax) {
+        /*
+         * PlayerInfo (instance *(main+0x1e13ed0), Link a +0x60), gelezen op onze image 1.9.0 (20-12-2026) in de
+         * functie van het Godinnenbeeld (main+0xbe16c0) : setMaxHearts(info, kwarten) main+0xcc70e4 (vlag
+         * MaxHartValue + kopie +0xa0), setLife(info, n) main+0xcc7150, getActorMaxLife main+0xcc70cc ;
+         * setStaminaMax(info, f) main+0xcc7474 (vlag StaminaMax + kopie +0xa8 : een directe vlagwaarde werd bij het
+         * opslaan door die kopie overschreven), setStamina(info, f) main+0xcc74d8 (Link +0x186c),
+         * setStaminaCurrentMax(info, f) main+0xcc7410. Daarna ververst het spel de meters : *(main+0x1e39700)->+0xc0,
+         * vtable +0x110.
+         */
+        const std::uintptr_t base = MainBase();
+        const auto info = Peek<std::uintptr_t>(base + 0x1e13ed0);
+        if (info == 0 || !CanRead(info, 0xb0) || Peek<std::uintptr_t>(info + 0x60) == 0)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc70e4)(info, maxHeartQuarters);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc7474)(info, staminaMax);
+        const auto refresh = [&] {
+            const auto hud = Peek<std::uintptr_t>(base + 0x1e39700);
+            if (hud == 0 || !CanRead(hud + 0xc0, 8))
+                return;
+            const auto gauge = Peek<std::uintptr_t>(hud + 0xc0);
+            if (gauge == 0 || !CanRead(gauge, 8))
+                return;
+            const auto vt = Peek<std::uintptr_t>(gauge);
+            if (vt == 0 || !CanRead(vt + 0x110, 8))
+                return;
+            reinterpret_cast<void (*)(std::uintptr_t)>(Peek<std::uintptr_t>(vt + 0x110))(gauge);
+        };
+        refresh();
+        const int maxLife = reinterpret_cast<int (*)(std::uintptr_t)>(base + 0xcc70cc)(info);
+        if (maxLife > 0)
+            reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc7150)(info, maxLife);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc74d8)(info, staminaMax);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc7410)(info, staminaMax);
+        refresh();
+        Logging.Log("[botw-coop] vitals : max %d kwarten (leven %d), stamina %d", maxHeartQuarters, maxLife,
+            static_cast<int>(staminaMax));
+        return true;
+    }
+
+    bool AddInventoryItem(const char* name, int value, int& before, int& after, const WeaponBonus* bonus) {
+        /*
+         * uking::ui::PauseMenuDataMgr::itemGet(this, const SafeString& nom, int nombre, const WeaponModifierInfo*)
+         * a main+0xd921bc (pour une arme, nombre = durabilite) ; instance : **(main+0x1d67af0) ; compte
+         * de la liste des objets a +0x68+0x10. D'apres botw-coop (reverse-engineering.md, offsets.hpp ;
+         * reecrit) ; reverifie sur notre image 1.9.0 (prologue, 8 appelants ; emplacement lu par 88
+         * sites) et en jeu (essais gv1, vi1 : objets ajoutes, NOTES 5.34). Fil du jeu.
+         */
+        constexpr std::uintptr_t ItemGet = 0xd921bc;
+        constexpr std::uintptr_t SafeStringVtableSlot = 0x1d66260;
+        before = after = -1;
+        if (s_Offsets == nullptr || name == nullptr || name[0] == '\0')
+            return false;
+        const std::uintptr_t base = MainBase();
+        const auto mgr = PauseMenuDataMgr();
+        const auto vtSlot = Peek<std::uintptr_t>(base + SafeStringVtableSlot);
+        if (mgr == 0 || vtSlot == 0)
+            return false;
+        struct SafeString {
+            std::uintptr_t m_Vtable;
+            const char* m_Str;
+        } str { vtSlot + 0x10, name };
+        before = Peek<std::int32_t>(mgr + ItemListCount);
+        /* WeaponModifierInfo : { u32 bits ; s32 valeur } (d'apres botw-coop, reverse-engineering.md). */
+        const WeaponBonus* mod = bonus != nullptr && bonus->m_Flags != 0 ? bonus : nullptr;
+        reinterpret_cast<void (*)(std::uintptr_t, const SafeString&, int, const void*)>(base + ItemGet)(mgr, str, value, mod);
+        after = Peek<std::int32_t>(mgr + ItemListCount);
+        return true;
+    }
+
+    bool GetPlayerLife(int& life, int& maxLife, std::uintptr_t& lifePtr) {
+        /* Memes fonctions virtuelles que GetEnemyLife (cases 30 et 87), appliquees a l'acteur du
+           joueur ; resultat a controler en jeu (NOTES 5.32). */
+        PlayerState st;
+        if (!ReadPlayer(st) || st.m_PlayerActor == 0 || !CanRead(st.m_PlayerActor, 0x850))
+            return false;
+        const auto actor = st.m_PlayerActor;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) {
+            return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size;
+        };
+        const auto vtable = Peek<std::uintptr_t>(actor);
+        if (!inMain(vtable) || !CanRead(vtable, 88 * 8))
+            return false;
+        const auto fnMax = Peek<std::uintptr_t>(vtable + 30 * 8);
+        const auto fnLife = Peek<std::uintptr_t>(vtable + 87 * 8);
+        if (!inMain(fnMax) || !inMain(fnLife))
+            return false;
+        lifePtr = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor);
+        if (lifePtr < actor || lifePtr >= actor + 0x4000 || !CanRead(lifePtr, 4))
+            return false;
+        maxLife = reinterpret_cast<int (*)(std::uintptr_t)>(fnMax)(actor);
+        life = Peek<std::int32_t>(lifePtr);
+        return maxLife > 0 && maxLife <= 200 && life >= 0 && life <= maxLife + 120; /* + cœurs jaunes */
+    }
+
+    void LogEnemyLife(float radius) {
+        PlayerState st;
+        if (!ReadPlayer(st) || st.m_PlayerActor == 0 || s_ActorNameOffset == 0)
+            return;
+        const auto& info = exl::util::GetMainModuleInfo();
+        const auto inMain = [&](std::uintptr_t p) {
+            return p >= info.m_Total.m_Start && p < info.m_Total.m_Start + info.m_Total.m_Size;
+        };
+        int shown = 0;
+        ForEachActor([&](std::uintptr_t actor) {
+            const char* name = reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+            if (std::strncmp(name, "Enemy_", 6) != 0 || shown >= 12)
+                return false;
+            float p[3];
+            GetActorPos(actor, p);
+            const float dx = p[0] - st.m_Pos[0], dy = p[1] - st.m_Pos[1], dz = p[2] - st.m_Pos[2];
+            const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > radius)
+                return false;
+            shown++;
+            const int state = Peek<std::uint8_t>(actor + 0x64);
+            const auto vtable = Peek<std::uintptr_t>(actor);
+            if (!inMain(vtable) || !CanRead(vtable, 88 * 8)) {
+                Logging.Log("[botw-coop] leven : %s vtable buiten het programma (%lx)", name, vtable);
+                return false;
+            }
+            const auto fnMax = Peek<std::uintptr_t>(vtable + 30 * 8);
+            const auto fnLife = Peek<std::uintptr_t>(vtable + 87 * 8);
+            if (!inMain(fnMax) || !inMain(fnLife) || state != 1) {
+                Logging.Log("[botw-coop] leven : %-28s hash=%08x status=%d afst=%.1f : geen aanroep (functies %lx %lx)",
+                    name, Peek<std::uint32_t>(actor + 0x640), state, static_cast<double>(d),
+                    fnMax - info.m_Total.m_Start, fnLife - info.m_Total.m_Start);
+                return false;
+            }
+            const auto lifePtr = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor);
+            const int maxLife = reinterpret_cast<int (*)(std::uintptr_t)>(fnMax)(actor);
+            int life = -9999;
+            if (lifePtr != 0 && CanRead(lifePtr, 4))
+                life = Peek<std::int32_t>(lifePtr);
+            Logging.Log("[botw-coop] leven : %-28s hash=%08x afst=%.1f leven=%d max=%d (acteurpointer+0x%lx, functies main+0x%lx / +0x%lx)",
+                name, Peek<std::uint32_t>(actor + 0x640), static_cast<double>(d), life, maxLife,
+                lifePtr - actor, fnLife - info.m_Total.m_Start, fnMax - info.m_Total.m_Start);
+            return false;
+        });
+        Logging.Log("[botw-coop] leven : %d vijand(en) binnen %.0f m", shown, static_cast<double>(radius));
+    }
+
+    int DropNearestEnemy(float height, float ahead) {
+        PlayerState st;
+        if (!ReadPlayer(st) || st.m_PlayerActor == 0 || s_ActorNameOffset == 0)
+            return -10;
+        std::uintptr_t best = 0;
+        float bestD2 = 1.0e12f;
+        ForEachActor([&](std::uintptr_t actor) {
+            const char* name = reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+            /* COOP_TEST_ANY_ENEMY : tout ennemi (essais hors du plateau : Moblin, Lezalfos...). */
+#ifdef COOP_TEST_ANY_ENEMY
+            constexpr const char* Prefix = "Enemy_";
+#else
+            constexpr const char* Prefix = "Enemy_Bokoblin";
+#endif
+            if (std::strncmp(name, Prefix, std::strlen(Prefix)) != 0 || Peek<std::uint32_t>(actor + 0x640) == 0)
+                return false;
+            float p[3];
+            GetActorPos(actor, p);
+            const float dx = p[0] - st.m_Pos[0], dy = p[1] - st.m_Pos[1], dz = p[2] - st.m_Pos[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = actor;
+            }
+            return false;
+        });
+        if (best == 0) {
+            Logging.Log("[botw-coop] test val : geen op de kaart geplaatste Enemy_Bokoblin* in de lijst");
+            return -11;
+        }
+        float mtx[12];
+        GetActorMtx(best, mtx);
+        const float from[3] = { mtx[3], mtx[7], mtx[11] };
+        mtx[3] = st.m_Pos[0];
+        mtx[7] = st.m_Pos[1] + height;
+        mtx[11] = st.m_Pos[2] + ahead;
+        const int rc = SetActorCharacterPos(best, mtx, true);
+        s_DropActor = best;
+        std::memcpy(s_DropMtx, mtx, sizeof(s_DropMtx));
+        s_DropFrames = 20;
+        Logging.Log("[botw-coop] test val : %s hash=%08x status=%d verplaatst van (%.2f, %.2f, %.2f) naar (%.2f, %.2f, %.2f), personagecontroller rc=%d",
+            reinterpret_cast<const char*>(best + s_ActorNameOffset), Peek<std::uint32_t>(best + 0x640), Peek<std::uint8_t>(best + 0x64),
+            static_cast<double>(from[0]), static_cast<double>(from[1]), static_cast<double>(from[2]),
+            static_cast<double>(mtx[3]), static_cast<double>(mtx[7]), static_cast<double>(mtx[11]), rc);
+        return rc;
+    }
+
+    std::uintptr_t GetActorASList(std::uintptr_t actor) {
+        if (actor == 0)
+            return 0;
+        const auto list = Peek<std::uintptr_t>(actor + 0x560);
+        return LooksLikeHeapPtr(list) ? list : 0;
+    }
+
+    bool NearestBokoblinPos(float out[3]) {
+        PlayerState st;
+        if (!ReadPlayer(st) || st.m_PlayerActor == 0 || s_ActorNameOffset == 0)
+            return false;
+        float bestD2 = 1.0e12f;
+        bool found = false;
+        ForEachActor([&](std::uintptr_t actor) {
+            const char* name = reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+            /* Actif seulement (etat 1, +0x64) : un ennemi deja vaincu reste dans la liste a l'etat 0. */
+            /* COOP_TEST_ANY_ENEMY : tout ennemi (essais hors du plateau : Moblin, Lezalfos...). */
+#ifdef COOP_TEST_ANY_ENEMY
+            constexpr const char* Prefix = "Enemy_";
+#else
+            constexpr const char* Prefix = "Enemy_Bokoblin";
+#endif
+            if (std::strncmp(name, Prefix, std::strlen(Prefix)) != 0 || Peek<std::uint32_t>(actor + 0x640) == 0
+                || Peek<std::uint8_t>(actor + 0x64) != 1)
+                return false;
+            float p[3];
+            GetActorPos(actor, p);
+            const float dx = p[0] - st.m_Pos[0], dy = p[1] - st.m_Pos[1], dz = p[2] - st.m_Pos[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                std::memcpy(out, p, sizeof(p));
+                found = true;
+            }
+            return false;
+        });
+        return found;
+    }
+
+    const char* GetActorName(std::uintptr_t actor) {
+        if (s_ActorNameOffset == 0 || actor == 0)
+            return "";
+        return reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+    }
+
+    bool PlayActorSequence(std::uintptr_t actor, const char* name, int slot) {
+        /*
+         * BOTW 1.9.0 seulement (adresses citees par botw-coop, docs/reverse-engineering.md et
+         * offsets.hpp, et reverifiees sur notre image de main 1.9.0, NOTES 5.27) :
+         * - Actor+0x560 : ksys::as::ASList* (meme decalage que la decompilation 1.5.0) ;
+         * - main+0x149f24c : (ASList*, f32, f32, const sead::SafeString& nom, int creneau, int banque, bool),
+         *   qui ne fait rien si l'acteur (+0xd8) manque, si creneau >= +0xb8, si banque >= creneau+0x20,
+         *   ou si le nom n'est pas trouve (recherche par dichotomie, main+0x149ed3c -> main+0x14ffdb4) ;
+         * - sead::SafeString : { vtable, const char* } ; vtable = *(main+0x1d66260) + 0x10, chargee
+         *   ainsi par la fonction elle-meme (main+0x149f2bc).
+         * Arguments (-1, -1, ..., 0, 0, vrai) : ceux de botw-coop (PlayAS).
+         */
+        constexpr std::uintptr_t Actor_ASList = 0x560;
+        constexpr std::uintptr_t StartSequence = 0x149f24c;
+        constexpr std::uintptr_t GotSafeStringVtable = 0x1d66260;
+        if (s_Offsets == nullptr || actor == 0 || name == nullptr || slot < 0)
+            return false;
+        const auto list = Peek<std::uintptr_t>(actor + Actor_ASList);
+        const auto vtableSlot = Peek<std::uintptr_t>(MainBase() + GotSafeStringVtable);
+        if (!LooksLikeHeapPtr(list) || vtableSlot == 0)
+            return false;
+        struct SafeString {
+            std::uintptr_t m_Vtable;
+            const char* m_Str;
+        } str { vtableSlot + 0x10, name };
+        /* Eerste float < 0 : main+0x14bb230 neemt de Morph (overvloeien) van het AS-bestand (build_puppet.py) ; mengen
+           doet het alleen als bit 2 van ASList+0x163 staat, en dat staat bij de pop (nagekeken 21-12-2026). */
+        using StartFn = void (*)(std::uintptr_t, float, float, const SafeString*, int, int, bool);
+        /* Creneau : la fonction du jeu ne fait rien s'il depasse le nombre de creneaux de la liste (+0xb8). */
+        reinterpret_cast<StartFn>(MainBase() + StartSequence)(list, -1.0f, -1.0f, &str, slot, 0, true);
+        return true;
+    }
+
+    void LogNearbyActors(float radius, float farRadius) {
+        PlayerState st;
+        if (!ReadPlayer(st) || st.m_PlayerActor == 0 || s_ActorNameOffset == 0)
+            return;
+
+        const auto creator = Peek<std::uintptr_t>(MainBase() + s_Offsets->m_ActorCreatorInstancePtr);
+        if (!LooksLikeHeapPtr(creator))
+            return;
+
+        /*
+         * ActorCreator::mActorList (decomp actActorCreator.h) : sead::OffsetList<Actor>
+         * place apres vtable, disposer (0x20) et deux pointeurs de tas, donc a +0x38.
+         * sead::ListImpl : noeud sentinelle {prev, next}, nombre, decalage du noeud dans l'objet.
+         */
+        constexpr std::size_t Creator_ActorList = 0x38;
+        const auto sentinel = creator + Creator_ActorList;
+        const auto count = Peek<std::int32_t>(sentinel + 0x10);
+        const auto nodeOffset = Peek<std::int32_t>(sentinel + 0x14);
+        Logging.Log("[botw-coop] acteurs : ActorCreator-lijst, %d acteur(s), knooppuntverschuiving 0x%x", count, nodeOffset);
+        if (count <= 0 || count > 20000 || nodeOffset < 0 || nodeOffset > 0x2000)
+            return;
+
+        int shown = 0;
+        auto node = Peek<std::uintptr_t>(sentinel + 0x8); /* next */
+        for (int i = 0; i < count && i < 20000 && node != sentinel && LooksLikeHeapPtr(node); i++) {
+            const auto actor = node - static_cast<std::uintptr_t>(nodeOffset);
+            float pos[3];
+            GetActorPos(actor, pos);
+            const float dx = pos[0] - st.m_Pos[0];
+            const float dy = pos[1] - st.m_Pos[1];
+            const float dz = pos[2] - st.m_Pos[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            char name[48] = {};
+            std::memcpy(name, reinterpret_cast<const void*>(actor + s_ActorNameOffset), sizeof(name) - 1);
+            /* Au-dela du rayon, seulement les ennemis et les coffres (pour les reperer de loin). */
+            const bool farInteresting = d2 <= farRadius * farRadius
+                && (std::strncmp(name, "Enemy_", 6) == 0 || std::strncmp(name, "TBox_", 5) == 0);
+            if ((d2 <= radius * radius || farInteresting) && shown < 200) {
+                /* Actor::mHashId (+0x640 en 1.5.0, actActor.h) : identifiant de l'objet de carte, 0 si cree en jeu. */
+                Logging.Log("[botw-coop] acteur : %-40s hash=%08x status=%d pos=(%.2f, %.2f, %.2f) afst=%.1f",
+                    name, Peek<std::uint32_t>(actor + 0x640), Peek<std::uint8_t>(actor + 0x64), static_cast<double>(pos[0]), static_cast<double>(pos[1]), static_cast<double>(pos[2]),
+                    static_cast<double>(std::sqrt(d2)));
+                shown++;
+            }
+            node = Peek<std::uintptr_t>(node + 0x8);
+        }
+        Logging.Log("[botw-coop] acteurs : %d getoond binnen een straal van %.0f m", shown, static_cast<double>(radius));
+    }
+
+    namespace {
+        /* Cherche un code d'action d'attention (AttActionCode, 0x1800000..0x1800029, actAttention.h). */
+        void ScanForActionCodes(const char* label, std::uintptr_t base, std::size_t size) {
+            for (std::size_t off = 0; off + 4 <= size; off += 4) {
+                const auto v = Peek<std::uint32_t>(base + off);
+                if (v >= 0x1800000u && v <= 0x1800029u)
+                    Logging.Log("[botw-coop] aandacht : %s +0x%lx = actiecode 0x%x", label, off, v);
+            }
+        }
+
+        void DumpWords(const char* label, std::uintptr_t base, std::size_t size) {
+            for (std::size_t off = 0; off + 0x20 <= size; off += 0x20) {
+                Logging.Log("[botw-coop] aandacht : %s +0x%03lx : %016lx %016lx %016lx %016lx", label, off,
+                    Peek<std::uint64_t>(base + off), Peek<std::uint64_t>(base + off + 8),
+                    Peek<std::uint64_t>(base + off + 0x10), Peek<std::uint64_t>(base + off + 0x18));
+            }
+        }
+    }
+
+    void LogAttention(std::uintptr_t actor) {
+        constexpr std::size_t Actor_Attention = 0x5d8; /* Actor::mAttention (actActor.h, 1.5.0) */
+        const auto att = Peek<std::uintptr_t>(actor + Actor_Attention);
+        const auto main0 = MainBase();
+        Logging.Log("[botw-coop] aandacht : acteur=%lx mAttention=%lx (main=%lx)", actor, att, main0);
+        if (!LooksLikeHeapPtr(att) || !IsReadable(att, 0x200))
+            return;
+        DumpWords("objet", att, 0x200);
+        ScanForActionCodes("objet", att, 0x200);
+        {
+            /* Entrees (mesure a1) : nombre a +0x10, tableau a +0x18, 0x68 octets par entree,
+               entree+0x8 = res::AttClientList::Client*, Client+0xa0 = res::AttClient*
+               (resResourceAttClient.h), AttClient : mAttType a 0x2b0, mActionCode a 0x2b4
+               (apres ParamIO 0x278 et Resource 0x38). */
+            const auto n = Peek<std::int32_t>(att + 0x10);
+            const auto buf = Peek<std::uintptr_t>(att + 0x18);
+            for (int i = 0; i < n && i < 8 && LooksLikeHeapPtr(buf) && IsReadable(buf + i * 0x68, 0x68); i++) {
+                const auto e = buf + i * 0x68;
+                const auto client = Peek<std::uintptr_t>(e + 0x8);
+                std::uintptr_t res = 0;
+                std::uint32_t type = 0xffffffff, code = 0xffffffff, prio = 0xffffffff;
+                if (LooksLikeHeapPtr(client) && IsReadable(client, 0xa8)) {
+                    res = Peek<std::uintptr_t>(client + 0xa0);
+                    if (LooksLikeHeapPtr(res) && IsReadable(res, 0x2c0)) {
+                        type = Peek<std::uint32_t>(res + 0x2b0);
+                        code = Peek<std::uint32_t>(res + 0x2b4);
+                        prio = Peek<std::uint32_t>(res + 0x2b8);
+                    }
+                }
+                Logging.Log("[botw-coop] aandacht : item %d op %lx : client=%lx bron=%lx type=%u code=0x%x prioriteit=%u | +0x10=%d +0x60=%08x",
+                    i, e, client, res, type, code, prio, Peek<std::int32_t>(e + 0x10), Peek<std::uint32_t>(e + 0x60));
+            }
+        }
+        char label[64];
+        for (std::size_t off = 0; off < 0x200; off += 8) {
+            const auto p = Peek<std::uintptr_t>(att + off);
+            if (!LooksLikeHeapPtr(p) || p == actor || (p >= att && p < att + 0x200) || !IsReadable(p, 0x200))
+                continue;
+            /* Les pointeurs dans le module main (vtables) ne nous interessent pas ici. */
+            if (p >= main0 && p < main0 + exl::util::GetMainModuleInfo().m_Total.m_Size)
+                continue;
+            std::snprintf(label, sizeof(label), "*(objet+0x%lx)=%lx", off, p);
+            ScanForActionCodes(label, p, 0x200);
+            for (std::size_t o2 = 0; o2 < 0x200; o2 += 8) {
+                const auto q = Peek<std::uintptr_t>(p + o2);
+                if (!LooksLikeHeapPtr(q) || q == actor || q == att || !IsReadable(q, 0x200))
+                    continue;
+                if (q >= main0 && q < main0 + exl::util::GetMainModuleInfo().m_Total.m_Size)
+                    continue;
+                std::snprintf(label, sizeof(label), "*(*(objet+0x%lx)+0x%lx)=%lx", off, o2, q);
+                ScanForActionCodes(label, q, 0x200);
+            }
+        }
+        Logging.Log("[botw-coop] aandacht : einde");
+    }
+
+    /*
+     * Actor::mAttention (+0x5d8, actActor.h) n'est pas decompile. Mesure sur
+     * Npc_Kakariko003 (essais a1/a2, NOTES 5.7) : nombre d'entrees a +0x10, tableau a
+     * +0x18, une entree de 0x68 octets par interaction (Parler, verrouillage...).
+     * Mettre le nombre a 0 retire l'invite « Parler » et le marqueur ; le jeu ne le
+     * retablit pas et detruit l'acteur sans erreur ensuite (essai a2, Game Over).
+     */
+    int DisableActorAttention(std::uintptr_t actor) {
+        const auto att = Peek<std::uintptr_t>(actor + 0x5d8);
+        if (!LooksLikeHeapPtr(att) || !CanRead(att, 0x20))
+            return -1;
+        const auto n = Peek<std::int32_t>(att + 0x10);
+        if (n < 0 || n > 16)
+            return -2;
+        /* Controle de forme : le tableau suit l'objet lui-meme (mesure : objet + 0x68). */
+        const auto buf = Peek<std::uintptr_t>(att + 0x18);
+        if (n > 0 && (buf < att || buf > att + 0x400))
+            return -3;
+        if (n > 0) {
+            const std::int32_t zero = 0;
+            std::memcpy(reinterpret_cast<void*>(att + 0x10), &zero, sizeof(zero));
+        }
+        return n;
+    }
+
+    void LogPlayerActorLayout() {
+        PlayerState st;
+        if (!ReadPlayer(st) || st.m_PlayerActor == 0)
+            return;
+
+        const auto actor = st.m_PlayerActor;
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(actor);
+
+        /* Nom : la chaine "GameROMPlayer" stockee dans l'objet (tampon de mName). */
+        static const char playerName[] = "GameROMPlayer";
+        for (std::size_t off = 8; off < 0x180; off++) {
+            if (std::memcmp(bytes + off, playerName, sizeof(playerName)) == 0) {
+                s_ActorNameOffset = off;
+                Logging.Log("[botw-coop] spelersacteur : naam \"%s\" gevonden op +0x%lx", playerName, off);
+                break;
+            }
+        }
+        if (s_ActorNameOffset == 0)
+            Logging.Log("[botw-coop] spelersacteur : naam niet gevonden in de eerste 0x180 bytes");
+
+        /* Position : trois floats espaces de 0x10 (colonne de translation d'une Matrix34f). */
+        int found = 0;
+        for (std::size_t off = 0x100; off + 0x30 <= 0x900 && found < 6; off += 4) {
+            float x, y, z;
+            std::memcpy(&x, bytes + off + 0x0c, 4);
+            std::memcpy(&y, bytes + off + 0x1c, 4);
+            std::memcpy(&z, bytes + off + 0x2c, 4);
+            const auto close = [](float a, float b) { const float d = a - b; return d > -0.5f && d < 0.5f; };
+            if (close(x, st.m_Pos[0]) && close(y, st.m_Pos[1]) && close(z, st.m_Pos[2])) {
+                found++;
+                Logging.Log("[botw-coop] spelersacteur : matrix met de spelerspositie op +0x%lx%s",
+                    off, off == Actor_Mtx ? " (= verwachte verschuiving van mMtx)" : "");
+            }
+        }
+        if (found == 0)
+            Logging.Log("[botw-coop] spelersacteur : geen enkele matrix bevat de positie (mMtx-verschuiving niet bevestigd)");
+    }
+
+    /* ---- Gebeurtenissen ---- */
+
+    namespace {
+        /* BOTW 1.9.0, gemeten voor cutscene.cpp (NOTES 5.58, functie main+0x1425c5c, TimeMgr::callBloodMoonDemo). */
+        constexpr std::uintptr_t EvtManagerInstance = 0x1e3a638;
+        constexpr std::uintptr_t EvtMetadataCtor = 0x11126b8;  /* evt::Metadata(this, event, entry, type) */
+        constexpr std::uintptr_t EvtCallEvent = 0x110d500;     /* evt::Manager::callEvent(mgr, &meta, actor, x) */
+        constexpr std::uintptr_t EvtMetadataDtor = 0x11128b4;
+        constexpr std::size_t EvtMetadataSize = 0x180;         /* gereserveerd zoals de functie van het spel */
+    }
+
+    bool CallEvent(const char* flow, const char* entry) {
+        if (s_Offsets == nullptr || flow == nullptr || flow[0] == '\0')
+            return false;
+        const auto base = MainBase();
+        if (!CanReadMemory(base + EvtManagerInstance, 8))
+            return false;
+        const auto mgr = *reinterpret_cast<const std::uintptr_t*>(base + EvtManagerInstance);
+        if (mgr == 0)
+            return false;
+        alignas(16) static std::uint8_t meta[EvtMetadataSize];
+        std::memset(meta, 0, sizeof(meta));
+        using Ctor = void (*)(void*, const char*, const char*, const char*);
+        using Call = bool (*)(std::uintptr_t, void*, std::uintptr_t, std::uintptr_t);
+        using Dtor = void (*)(void*);
+        reinterpret_cast<Ctor>(base + EvtMetadataCtor)(meta, flow, entry != nullptr && entry[0] != '\0' ? entry : flow, "");
+        const bool ok = reinterpret_cast<Call>(base + EvtCallEvent)(mgr, meta, 0, 0);
+        reinterpret_cast<Dtor>(base + EvtMetadataDtor)(meta);
+        return ok;
+    }
+
+    bool ContentFileExists(const char* path) {
+        /* nn::fs, door het spel zelf geimporteerd (zie config.cpp). */
+        struct FileHandle {
+            void* m_Handle;
+        };
+        using OpenFn = std::uint32_t (*)(FileHandle* out, const char* path, int mode);
+        using CloseFn = void (*)(FileHandle handle);
+        /* Geen static met berekende beginwaarde : die liet het spel vastlopen (gear.cpp, NOTES 5.50). Zelden opgeroepen. */
+        const std::uintptr_t open = coop::dynsym::Find("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci");
+        const std::uintptr_t close = coop::dynsym::Find("_ZN2nn2fs9CloseFileENS0_10FileHandleE");
+        if (open == 0 || close == 0 || path == nullptr)
+            return false;
+        FileHandle file {};
+        if (reinterpret_cast<OpenFn>(open)(&file, path, 1 /* OpenMode_Read */) != 0)
+            return false;
+        reinterpret_cast<CloseFn>(close)(file);
+        return true;
+    }
+
+}

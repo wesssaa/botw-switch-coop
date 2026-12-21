@@ -1,0 +1,157 @@
+using System.Text.Json;
+
+namespace BotwCoopLauncher;
+
+/// <summary>Reglages du launcher, gardes dans %LOCALAPPDATA%\BotwCoop\launcher.json.</summary>
+public sealed class Settings
+{
+    /// <summary>Executable de l'emulateur : Ryujinx.exe ou eden.exe (nom garde pour les reglages existants).</summary>
+    public string RyujinxExe { get; set; } = "";
+    /// <summary>Nieuwere Ryujinx die de speler heeft afgeslagen ("pad|versie"): daar wordt niet opnieuw naar gevraagd.</summary>
+    public string RyujinxDeclined { get; set; } = "";
+    /// <summary>Online gevonden nieuwere Ryujinx die de speler heeft afgeslagen ("kanaal|versie"): niet opnieuw vragen.</summary>
+    public string RyujinxOnlineDeclined { get; set; } = "";
+    /// <summary>GitHub-release die de speler heeft afgeslagen (etiket): pas weer vragen bij een volgende release.</summary>
+    public string UpdateDeclined { get; set; } = "";
+    /// <summary>
+    /// Ontwikkelaarsmodus (aan na de ontwikkelaarscode in Instellingen): toont de testopties (« Testmaat erbij », het
+    /// startpakket). Standaard uit, zodat de vriend ze niet ziet.
+    /// </summary>
+    public bool DeveloperMode { get; set; }
+    public string BaseNsp { get; set; } = "";
+    public string UpdateNsp { get; set; } = "";
+    public bool Host { get; set; } = true;
+    public string RelayAddress { get; set; } = "";
+    public string Password { get; set; } = "";
+    public bool FixIgnoreMissingServices { get; set; } = true;
+    /// <summary>Deux joueurs sur ce PC : deux fenetres Ryujinx, le joueur 1 heberge (Host vaut alors vrai).</summary>
+    public bool LocalDuo { get; set; }
+    /// <summary>Premiere preparation du joueur 2 : partir d'une copie des sauvegardes du joueur 1.</summary>
+    public bool Player2CopiesSave { get; set; } = true;
+    /// <summary>
+    /// Jouer par internet avec un VPN prive (Radmin VPN, Tailscale, ZeroTier) installe par les deux joueurs : le relais
+    /// de l'hote ecoute aussi sur l'adresse du VPN. Desactive par defaut (choix de l'utilisateur).
+    /// </summary>
+    public bool UseVpn { get; set; }
+    /// <summary>Conseil sur la demande du pare-feu Windows deja montre a l'hote.</summary>
+    public bool FirewallTipShown { get; set; }
+    /// <summary>Version du mod installee (etiquette de la release GitHub).</summary>
+    public string InstalledVersion { get; set; } = "";
+    /// <summary>Version installee avant la derniere mise a jour, et son archive (retour en arriere).</summary>
+    public string PreviousVersion { get; set; } = "";
+    public string PreviousModZip { get; set; } = "";
+    /// <summary>Archive de la version installee (gardee pour un retour en arriere ulterieur).</summary>
+    public string InstalledModZip { get; set; } = "";
+    /// <summary>
+    /// Vrai apres un retour en arriere : la mise a jour automatique attend une demande explicite, sinon elle
+    /// reinstallerait aussitot la version ecartee.
+    /// </summary>
+    public bool HoldVersion { get; set; }
+    /// <summary>
+    /// Eden : presentation Vulkan « Immediate » pendant la partie coop (13 -> 30 images/s mesures). Desactivee par
+    /// defaut ; le reglage personnel est garde puis remis a la fermeture du jeu (Eden.cs).
+    /// </summary>
+    public bool EdenImmediatePresent { get; set; }
+    /// <summary>
+    /// Partnerpaneel (Windows-venster boven het spel), voor Ryujinx en Eden. Standaard uit voor nieuwe instellingen:
+    /// dezelfde informatie staat nu in het spel zelf (PartnerHudInGame). Een bestaande keuze in launcher.json blijft.
+    /// </summary>
+    public bool EdenPartnerHud { get; set; }
+    /// <summary>Infinite Durability-mod (wapens gaan nooit kapot) aan in Ryujinx. Standaard aan.</summary>
+    public bool InfiniteDurability { get; set; } = true;
+    public string PartnerHudName { get; set; } = "";
+    public string PartnerHudSecondName { get; set; } = "";
+    public string PlayerNickname { get; set; } = "";
+    public string SecondPlayerNickname { get; set; } = "";
+    public int PartnerHudScale { get; set; } = 100;
+    public int PartnerHudX { get; set; } = 52;
+    public int PartnerHudY { get; set; } = 80;
+    public int PartnerHudOpacity { get; set; } = 91;
+    /// <summary>
+    /// Conversations de PNJ (ligne dialogue= de botw-coop.txt) : 0 individuelles, 1 invitation, 2 partagees.
+    /// Premiere etape du module : en 1 et 2, le partenaire voit a quel PNJ l'autre parle.
+    /// </summary>
+    public int DialogueMode { get; set; } = 2;
+    /// Elkaar kunnen raken (ligne pvp= de botw-coop.txt, plugin pvp.hpp).
+    public bool Pvp { get; set; } = true;
+    /// Nieuwe kleding ook aan de ander geven (ligne share_armor=, plugin item_share.hpp).
+    public bool ShareArmor { get; set; } = true;
+    /// Teleporteren naar de ander alleen met toestemming (tpa) (ligne tp_consent=, plugin tpa.hpp).
+    public bool TpConsent { get; set; } = true;
+    /// Rupees delen: een portemonnee voor allebei (ligne share_rupees=, plugin rupees.hpp).
+    public bool ShareRupees { get; set; } = true;
+    /// Partner in het spel zelf tonen: naam en online/offline onderaan het pauzemenu, afstand en richting onder de
+    /// klok bij de minimap, levensbalk met harten boven zijn Link (ligne partner_hud_ingame=, plugin partner_ui.hpp).
+    public bool PartnerHudInGame { get; set; } = true;
+
+    /// <summary>
+    /// Startpakket (ligne starter_kit= de botw-coop.txt, plugin gear.cpp) : eenmalig per save wapens, runen,
+    /// kampioenkrachten, motor, 30 harten en 3 staminawielen. Standaard uit; per pc, dus alleen voor wie het aanzet.
+    /// </summary>
+    public bool StarterKit { get; set; }
+    /// <summary>Taal van de launcher: "nl" (Nederlands, standaard) of "en" (English). Zie Lang.cs.</summary>
+    public string Language { get; set; } = L.Dutch;
+    /// <summary>Ryujinx-profiel dat bij co-op gekozen wordt ("" = niet wisselen, laatst gebruikte).</summary>
+    public string RyujinxProfile { get; set; } = "botw met vriend";
+    /// <summary>Profiel van voor de co-op, terug te zetten na het spelen (leeg = niets te doen).</summary>
+    public string ProfileRestoreId { get; set; } = "";
+    public string ProfileRestoreDataDir { get; set; } = "";
+    /// <summary>Empreinte des fichiers du jeu et de la version des scripts ayant servi a la generation.</summary>
+    public string GeneratedKey { get; set; } = "";
+
+    /// <summary>Dossier de travail ; --work-dir le remplace (essais).</summary>
+    public static string WorkDirOverride;
+
+    public static string WorkDir => WorkDirOverride ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BotwCoop");
+
+    static string FilePath => Path.Combine(WorkDir, "launcher.json");
+
+    public static Settings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+        }
+        catch (Exception)
+        {
+            // Fichier abime : on repart des valeurs par defaut.
+        }
+        return new Settings();
+    }
+
+    static readonly object SaveGate = new();
+
+    /// <summary>Atomisch opslaan (tijdelijk bestand + vervangen), zodat een gelijktijdige schrijver het bestand niet kan beschadigen.</summary>
+    public void Save()
+    {
+        lock (SaveGate)
+        {
+            Directory.CreateDirectory(WorkDir);
+            var tmp = FilePath + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, FilePath, true);
+        }
+    }
+
+    /// <summary>
+    /// Dossier de donnees de Ryujinx : "portable" a cote de l'executable s'il existe (mode portable
+    /// de Ryujinx), sinon %APPDATA%\Ryujinx (installation standard).
+    /// </summary>
+    public string RyujinxDataDir(string overrideDir = null)
+    {
+        if (!string.IsNullOrEmpty(overrideDir))
+            return overrideDir;
+        // Eden (son executable est choisi dans le meme champ) : voir Eden.cs.
+        if (Eden.IsEdenExe(RyujinxExe))
+            return Eden.DataDir(RyujinxExe);
+        if (!string.IsNullOrEmpty(RyujinxExe))
+        {
+            var portable = Path.Combine(Path.GetDirectoryName(RyujinxExe) ?? "", "portable");
+            if (Directory.Exists(portable))
+                return portable;
+        }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Ryujinx");
+    }
+}

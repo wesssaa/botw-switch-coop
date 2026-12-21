@@ -1,0 +1,463 @@
+#include "partner_ui.hpp"
+
+#include "clock.hpp"
+#include "config.hpp"
+#include "cutscene.hpp"
+#include "game.hpp"
+#include "net_probe.hpp"
+#include "partner_ui_text.hpp"
+#include "remote_actor.hpp"
+#include "seqvalue.hpp"
+#include "session.hpp"
+#include "status.hpp"
+
+#include "lib.hpp"
+#include <lib/log/logger_mgr.hpp>
+#include <lib/util/sys/modules.hpp>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+using coop::config::Tr;
+
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+
+namespace coop::partner_ui {
+
+    namespace {
+
+        /*
+         * Adressen in main van BotW 1.9.0, op 2026-12-20 opnieuw gecontroleerd in dumps/main_1.9.0.bin :
+         *
+         * PauseMenuInfo (scherm 0x2f, ctor 0xe31c54 zet vtable 0x1cf8a30) : update = vfunc +0x300 = 0xe3287c ;
+         *   begint met « ldrb w8, [x0, #0xfe] ; sub ; cmp #1 ; b.ls » (alleen in toestand 1 en 2). Zijn layout staat op
+         *   this+0x30 : het spel zet daar zelf de rupees mee (0xe33ddc : setText([this+0x30], "T_Rupee_00", ...)).
+         * MainScreen (scherm 0x25, ctor 0xe1ee84 zet vtable 0x1cf4c20) : update = vfunc +0x300 = 0xe21700, die als enige
+         *   0xe21e00 aanroept (klok) ; die zet de tijd met setText([[this+0x36f8]+0x20], "T_Time_00", ...) (0xe21f2c).
+         * MainScreen3D (scherm 2, ctor 0xe18808 zet vtable 0x1cf3b28 ; NIET 0x1cf4120, dat is scherm 0x24) :
+         *   update = vfunc +0x300 = 0xe1a5e8, die 0xe1bdd4 (levensbalken van vijanden) aanroept (0xe1aa4c, 0xe1ab48).
+         *   - 0xe18e5c(this, Req*) : aanvraag ; neemt zelf het slot this+0x3628 ; niets als (u16 [this+0x2aa] & 2) == 0
+         *     (HUD verborgen) of als het punt achter de camera ligt ; houdt de 10 dichtste (vakken [this+0x3670][i]).
+         *     Zo vraagt ook het spel het aan (0xe7ac60, aangeroepen door de vijanden : 0x57f718).
+         *   - 0xe1bdd4 : verwerkt de vakken, en kopieert vak i daarna naar de lijst this+0x36c0 + i*0x1c (id op +0x14),
+         *     met positie 0 ; de balk van vak i is [this+0x3680][i] (aantal op +0x3678), zijn animatie « Number »
+         *     [this+0x36a8][i] (aantal op +0x36a0). Zichtbaar als Req.show, als de balk niet vol is, of als het spel
+         *     het doel « kent ».
+         *   - PaEnemyGauge_00 : T_HP_00 / T_HPColon_00 / T_HPFull_00 hebben GEEN tekst-ID ('-') : het spel schrijft er
+         *     nooit echt in (setText "T_HP_00" vindt niets). Hun zichtbaarheid komt van de animatie « Number »
+         *     (FLVI : beeld 0 verborgen, beeld 1 zichtbaar) ; wij zetten de tekst zelf (TextBox::SetString) en
+         *     stoppen de animatie op het laatste beeld (vfunc +0xd8), zoals het spel doet voor een « bekend » doel.
+         * setText 0xe849a0(layout, SafeString* id, SafeString* utf8) : zet de tekst (UTF-8 -> UTF-16, max. 128 tekens)
+         *   op elk tekstvak met tekst-ID '@' + id onder [layout+0x18] (niet in parts) ; geeft het aantal terug.
+         * SafeString : vtable = [main+0x1d66260] + 0x10 (zo laadt het spel hem, bv. 0xe21f10).
+         * Tekstvak (TextBox van het spel) : vtable 0x1d0e878 ; +0x60 FindPaneByName (0x274f0, naam op pane+0xb8),
+         *   +0x100 SetString(const char16_t*, u16) (0xf673d4).
+         * Animatie (nn::ui2d animator van het spel) : vtable 0x1d0eea0 ; +0xd8 = stoppen op het laatste beeld (0xf6c8c4).
+         */
+        constexpr std::uintptr_t PauseInfoUpdate = 0xe3287c;
+        constexpr std::uintptr_t PauseInfoVtable = 0x1cf8a30;
+        constexpr std::uintptr_t ClockUpdate = 0xe21e00;
+        constexpr std::uintptr_t MainScreenVtable = 0x1cf4c20;
+        constexpr std::uintptr_t GaugeUpdate = 0xe1bdd4;
+        constexpr std::uintptr_t MainScreen3DVtable = 0x1cf3b28;
+        constexpr std::uintptr_t RequestGauge = 0xe18e5c;
+        constexpr std::uintptr_t SetTextById = 0xe849a0;
+        constexpr std::uintptr_t SafeStringVtableGot = 0x1d66260;
+        constexpr std::uintptr_t TextBoxVtable = 0x1d0e878;
+        constexpr std::uintptr_t AnimatorVtable = 0x1d0eea0;
+
+        /* Tekst-ID's (zonder '@') en namen van de tekstvakken uit tools/build_coop_layout.py. */
+        constexpr const char* PauseTextId = "T_CoopP_00";
+        constexpr const char* ClockTextId = "T_CDst_00";
+
+        /* Eigen vast id voor de levensbalk (de vijanden gebruiken hun actor+0x60 ; 0xffffffff = leeg vak). */
+        constexpr std::uint32_t GaugeId = 0x434f4f50; /* "COOP" */
+        constexpr int GaugeSlots = 10;
+        constexpr float GaugeHeightM = 2.2f;
+        constexpr float GaugeRangeM = 35.0f;
+        constexpr std::uint64_t PuppetMaxAgeMs = 500;
+        constexpr std::uint64_t LifeMaxAgeMs = 4000;
+        constexpr std::uint64_t PoseMaxAgeMs = 5000;
+
+        struct SafeString {
+            std::uintptr_t m_Vtable;
+            const char* m_Str;
+        };
+
+        /* Aanvraag van een levensbalk (0x1c bytes, gelezen in 0xe18e5c). */
+        struct GaugeRequest {
+            float m_Pos[3];
+            std::uint32_t m_Life;
+            std::uint32_t m_MaxLife;
+            std::uint32_t m_Id;
+            std::uint8_t m_Show;      /* +0x18 : balk tonen, ook vol */
+            std::uint8_t m_Unk19;     /* +0x19 : 1 bij de herhaalde aanvragen van het spel */
+            std::uint8_t m_Unk1a;     /* +0x1a */
+            std::uint8_t m_HardMode;  /* +0x1b : kleur van Master Mode */
+        };
+        static_assert(sizeof(GaugeRequest) == 0x1c);
+
+        using SetTextFn = int (*)(std::uintptr_t layout, const SafeString* id, const SafeString* text);
+        using RequestFn = void (*)(std::uintptr_t screen, const GaugeRequest* request);
+        using FindPaneFn = std::uintptr_t (*)(std::uintptr_t pane, const char* name, bool recursive);
+        using SetStringFn = void (*)(std::uintptr_t textBox, const char16_t* text, std::uint16_t dstIdx);
+        using AnimatorFn = void (*)(std::uintptr_t animator);
+
+        std::uintptr_t Base() {
+            return exl::util::GetMainModuleInfo().m_Total.m_Start;
+        }
+
+        bool Plausible(std::uintptr_t p) {
+            return p >= 0x10000 && (p & 7) == 0 && p < (1ull << 48);
+        }
+
+        template <typename T>
+        T Read(std::uintptr_t address) {
+            return *reinterpret_cast<const T*>(address);
+        }
+
+        bool Enabled() {
+            return coop::config::g_PartnerHudInGame.load(std::memory_order_relaxed);
+        }
+
+        /* Object met de verwachte vtable ; anders een logregel (eenmaal per soort) en false. */
+        bool HasVtable(std::uintptr_t object, std::uintptr_t vtable, const char* what, bool& warned) {
+            if (!Plausible(object))
+                return false;
+            const auto found = Read<std::uintptr_t>(object);
+            if (found == Base() + vtable)
+                return true;
+            if (!warned) {
+                warned = true;
+                Logging.Log("[botw-coop] partner in het spel : onverwachte vtable 0x%lx bij %s (verwacht main+0x%lx) : niets gedaan",
+                    found, what, vtable);
+            }
+            return false;
+        }
+
+        /* Tekst op de tekstvakken met tekst-ID '@' + id van deze layout ; aantal gevonden tekstvakken, -1 als onmogelijk. */
+        int SetText(std::uintptr_t layout, const char* id, const char* utf8) {
+            const auto got = Read<std::uintptr_t>(Base() + SafeStringVtableGot);
+            if (!Plausible(layout) || got == 0)
+                return -1;
+            const SafeString idString { got + 0x10, id };
+            const SafeString text { got + 0x10, utf8 };
+            return reinterpret_cast<SetTextFn>(Base() + SetTextById)(layout, &idString, &text);
+        }
+
+        /* Een tekstvak met deze tekst-ID in deze layout : bijhouden welke layout het niet heeft (dan niets meer doen
+           tot er een andere layout is) en eenmaal loggen of het gevonden is. */
+        struct TextTarget {
+            const char* m_What;       /* voor de log */
+            const char* m_Pane;
+            const char* m_Id;
+            std::uintptr_t m_Layout = 0;
+            bool m_Missing = false;
+            bool m_Found = false;
+            char m_Shown[128] = {};
+            int m_SinceSet = 0;
+
+            /* Elke keer opnieuw gezocht (setText van het spel loopt de panes af) ; bij gelijke tekst om de 60 keer. */
+            void Show(std::uintptr_t layout, const char* text) {
+                bool force = false;
+                if (layout != m_Layout) {
+                    m_Layout = layout;
+                    m_Missing = false;
+                    m_Found = false;
+                    force = true;
+                }
+                if (m_Missing)
+                    return;
+                if (!force && std::strcmp(text, m_Shown) == 0 && ++m_SinceSet < 60)
+                    return;
+                const int count = SetText(layout, m_Id, text);
+                m_SinceSet = 0;
+                if (count <= 0) {
+                    m_Missing = true;
+                    Logging.Log("[botw-coop] partner in het spel : tekstvak %s (@%s) niet gevonden in %s (layout 0x%lx, code %d) : "
+                        "Pack/Bootup.pack van de mod ontbreekt of is oud ; niets getoond", m_Pane, m_Id, m_What, layout, count);
+                    return;
+                }
+                if (!m_Found) {
+                    m_Found = true;
+                    Logging.Log("[botw-coop] partner in het spel : tekstvak %s gevonden in %s (layout 0x%lx)", m_Pane, m_What, layout);
+                }
+                if (std::strcmp(text, m_Shown) != 0) {
+                    static std::uint64_t s_TextLogAt = 0;
+                    if (const auto t = coop::clock::NowMs(); t - s_TextLogAt >= 10000) {
+                        s_TextLogAt = t;
+                        Logging.Log("[botw-coop] partner in het spel : %s toont \"%s\"", m_What, text);
+                    }
+                    std::snprintf(m_Shown, sizeof(m_Shown), "%s", text);
+                }
+            }
+        };
+
+        TextTarget s_PauseText { "het pauzemenu", "T_CoopPartner_00", PauseTextId };
+        TextTarget s_ClockText { "de minimap", "T_CoopDist_00", ClockTextId };
+
+        /* ---- Pauzemenu : naam en online/offline ---- */
+
+        char s_LastName[40] = {};
+        bool s_EverPartner = false;
+
+        void PauseText(char (&out)[128]) {
+            const int peer = coop::session::g_Remote.Id();
+            if (peer != 0) {
+                auto name = coop::net_probe::Name(peer);
+                char fallback[40];
+                std::snprintf(fallback, sizeof(fallback), "Speler %d", peer);
+                if (std::strcmp(name.c, fallback) == 0)  /* geen bijnaam : in de taal van de launcher */
+                    std::snprintf(name.c, sizeof(name.c), Tr("Speler %d", "Player %d"), peer);
+                std::snprintf(s_LastName, sizeof(s_LastName), "%s", name.c);
+                s_EverPartner = true;
+            }
+            if (!s_EverPartner) {
+                out[0] = '\0';
+                return;
+            }
+            /* "·" = U+00B7 (in de lettertypen Normal_00 en NormalS_00 van het spel). */
+            std::snprintf(out, sizeof(out), "%s \xc2\xb7 %s", s_LastName, peer != 0 ? "online" : "offline");
+        }
+
+        bool s_PauseWarned = false;
+
+        void OnPauseMenuInfo(std::uintptr_t self) {
+            if (!Enabled() || !HasVtable(self, PauseInfoVtable, "PauseMenuInfo::update", s_PauseWarned))
+                return;
+            const auto state = Read<std::uint8_t>(self + 0xfe);
+            if (state != 1 && state != 2)
+                return;
+            const auto layout = Read<std::uintptr_t>(self + 0x30);
+            if (!Plausible(layout))
+                return;
+            char text[128];
+            PauseText(text);
+            s_PauseText.Show(layout, text);
+        }
+
+        /* ---- Minimap : afstand en richting ---- */
+
+        void DistanceText(char (&out)[128]) {
+            out[0] = '\0';
+            if (coop::session::g_Remote.Id() == 0)
+                return;
+            coop::session::Sample prev, last;
+            std::uint64_t updates = 0;
+            coop::game::PlayerState player;
+            if (!coop::session::g_Remote.Snapshot(prev, last, updates) || coop::clock::NowMs() - last.m_TimeMs >= PoseMaxAgeMs
+                || !coop::game::ReadPlayer(player))
+                return;
+            const float dx = last.m_Mtx[3] - player.m_Pos[0];
+            const float dy = last.m_Mtx[7] - player.m_Pos[1];
+            const float dz = last.m_Mtx[11] - player.m_Pos[2];
+            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!std::isfinite(distance) || distance >= 200000.0f)
+                return;
+            int degrees = -1;
+            if (dx * dx + dz * dz >= 1.0f) {
+                /* Zoals status.cpp (partnerpaneel) : 0 = noord (-Z), met de klok mee, zoals de minimap van het spel. */
+                constexpr float DegreesPerRadian = 57.2957795f;
+                degrees = (static_cast<int>(std::lround(std::atan2(dx, -dz) * DegreesPerRadian)) + 360) % 360;
+            }
+            coop::partner_ui_text::Distance(static_cast<int>(std::lround(distance)), coop::partner_ui_text::DirectionIndex(degrees),
+                coop::config::g_English, out, sizeof(out));
+        }
+
+        bool s_ClockWarned = false;
+
+        void OnMainScreenClock(std::uintptr_t self) {
+            if (!Enabled() || !HasVtable(self, MainScreenVtable, "MainScreen (klok)", s_ClockWarned))
+                return;
+            const auto part = Read<std::uintptr_t>(self + 0x36f8);
+            if (!Plausible(part))
+                return;
+            const auto layout = Read<std::uintptr_t>(part + 0x20);
+            if (!Plausible(layout))
+                return;
+            char text[128];
+            DistanceText(text);
+            s_ClockText.Show(layout, text);
+        }
+
+        /* ---- Levensbalk boven het poppetje van de partner ---- */
+
+        struct PuppetSample {
+            std::uint64_t m_TimeMs = 0;
+            float m_Pos[3] = {};
+            bool m_Valid = false;
+        };
+        coop::SeqValue<PuppetSample> s_Puppet;
+
+        bool s_GaugeWarned = false;
+        bool s_GaugeRequested = false;
+        int s_GaugeLife = -1, s_GaugeMax = -1;
+        float s_GaugeDistance = 0.0f;
+        std::uint64_t s_GaugeLogAt = 0;
+        int s_GaugeLogs = 0;
+        int s_GaugeSlot = -2;
+
+        bool PartnerLife(int& life, int& maxLife) {
+            const int peer = coop::session::g_Remote.Id();
+            if (peer == 0 || coop::status::g_RemoteLifeFrom.load() != peer
+                || coop::clock::NowMs() - coop::status::g_RemoteLifeAt.load() >= LifeMaxAgeMs)
+                return false;
+            life = coop::status::g_RemoteLife.load();
+            maxLife = coop::status::g_RemoteMax.load();
+            return life >= 0 && maxLife > 0 && maxLife <= 1000;
+        }
+
+        /* Laatste goede aanvraag : mislukt een lezing een enkel beeld (gelijktijdig schrijven, haperend beeld), dan die
+           nog even herhalen in plaats van de balk een beeld weg te laten (gebruiker 21-12-2026 : "flikkeren van de
+           health bar boven iemands hoofd"). */
+        GaugeRequest s_LastGauge {};
+        std::uint64_t s_LastGaugeMs = 0;
+        constexpr std::uint64_t GaugeHoldMs = 400;
+
+        void RepeatLastGauge(std::uintptr_t self) {
+            if (s_LastGaugeMs == 0 || coop::clock::NowMs() - s_LastGaugeMs > GaugeHoldMs)
+                return;
+            reinterpret_cast<RequestFn>(Base() + RequestGauge)(self, &s_LastGauge);
+            s_GaugeRequested = true;
+        }
+
+        void RequestPartnerGauge(std::uintptr_t self) {
+            s_GaugeRequested = false;
+            if (coop::cutscene::IsEventActive() || !coop::game::IsWorldReady()) {
+                s_LastGaugeMs = 0;
+                return;
+            }
+            PuppetSample puppet;
+            if (!s_Puppet.TryLoad(puppet) || !puppet.m_Valid || coop::clock::NowMs() - puppet.m_TimeMs > PuppetMaxAgeMs)
+                return RepeatLastGauge(self);
+            int life = -1, maxLife = -1;
+            coop::game::PlayerState player;
+            if (!PartnerLife(life, maxLife) || !coop::game::ReadPlayer(player))
+                return RepeatLastGauge(self);
+            const float dx = puppet.m_Pos[0] - player.m_Pos[0];
+            const float dy = puppet.m_Pos[1] - player.m_Pos[1];
+            const float dz = puppet.m_Pos[2] - player.m_Pos[2];
+            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!std::isfinite(distance) || distance > GaugeRangeM) {
+                s_LastGaugeMs = 0;
+                return;
+            }
+            GaugeRequest request {};
+            request.m_Pos[0] = puppet.m_Pos[0];
+            request.m_Pos[1] = puppet.m_Pos[1] + GaugeHeightM;
+            request.m_Pos[2] = puppet.m_Pos[2];
+            request.m_Life = static_cast<std::uint32_t>(life > maxLife ? maxLife : life);
+            request.m_MaxLife = static_cast<std::uint32_t>(maxLife);
+            request.m_Id = GaugeId;
+            request.m_Show = 1;
+            request.m_Unk19 = 1;
+            reinterpret_cast<RequestFn>(Base() + RequestGauge)(self, &request);
+            s_GaugeRequested = true;
+            s_LastGauge = request;
+            s_LastGaugeMs = coop::clock::NowMs();
+            s_GaugeLife = life;
+            s_GaugeMax = maxLife;
+            s_GaugeDistance = distance;
+        }
+
+        /* Tekstvak van de balk : opnieuw gezocht, alleen geschreven als het echt een tekstvak van het spel is. */
+        bool SetGaugeText(std::uintptr_t root, const char* pane, int quarters) {
+            const auto rootVtable = Read<std::uintptr_t>(root);
+            if (!Plausible(rootVtable))
+                return false;
+            const auto box = reinterpret_cast<FindPaneFn>(Read<std::uintptr_t>(rootVtable + 0x60))(root, pane, true);
+            if (!Plausible(box) || Read<std::uintptr_t>(box) != Base() + TextBoxVtable)
+                return false;
+            char16_t text[8];
+            coop::partner_ui_text::Hearts(quarters, text, 5);  /* buffer van het tekstvak : 10 bytes */
+            reinterpret_cast<SetStringFn>(Read<std::uintptr_t>(Base() + TextBoxVtable + 0x100))(box, text, 0);
+            return true;
+        }
+
+        void DecoratePartnerGauge(std::uintptr_t self) {
+            if (!s_GaugeRequested)
+                return;
+            int slot = -1;
+            for (int i = 0; i < GaugeSlots; i++)
+                if (Read<std::uint32_t>(self + 0x36d4 + 0x1c * i) == GaugeId) {
+                    slot = i;
+                    break;
+                }
+            bool texts = false;
+            if (slot >= 0 && Read<std::int32_t>(self + 0x3678) > slot && Read<std::int32_t>(self + 0x36a0) > slot) {
+                const auto wrappers = Read<std::uintptr_t>(self + 0x3680);
+                const auto animators = Read<std::uintptr_t>(self + 0x36a8);
+                const auto wrapper = Plausible(wrappers) ? Read<std::uintptr_t>(wrappers + 8 * slot) : 0;
+                const auto root = Plausible(wrapper) ? Read<std::uintptr_t>(wrapper + 0x18) : 0;
+                if (Plausible(root)) {
+                    texts = SetGaugeText(root, "T_HP_00", s_GaugeLife) && SetGaugeText(root, "T_HPFull_00", s_GaugeMax);
+                    const auto number = Plausible(animators) ? Read<std::uintptr_t>(animators + 8 * slot) : 0;
+                    if (texts && Plausible(number) && Read<std::uintptr_t>(number) == Base() + AnimatorVtable)
+                        reinterpret_cast<AnimatorFn>(Read<std::uintptr_t>(Base() + AnimatorVtable + 0xd8))(number);
+                    else
+                        texts = false;
+                }
+            }
+            const auto now = coop::clock::NowMs();
+            const int shown = slot >= 0 && texts ? slot : slot >= 0 ? -3 : -1;
+            if ((shown != s_GaugeSlot || now - s_GaugeLogAt >= 10000) && s_GaugeLogs < 600) {
+                s_GaugeLogs++;
+                s_GaugeLogAt = now;
+                if (shown >= 0)
+                    Logging.Log("[botw-coop] partner in het spel : levensbalk boven de partner in vak %d (%d/%d kwarten, %.1f m)",
+                        slot, s_GaugeLife, s_GaugeMax, static_cast<double>(s_GaugeDistance));
+                else if (shown == -3)
+                    Logging.Log("[botw-coop] partner in het spel : levensbalk in vak %d maar tekstvakken of animatie niet gevonden : alleen de balk",
+                        slot);
+                else
+                    Logging.Log("[botw-coop] partner in het spel : levensbalk gevraagd (%d/%d kwarten, %.1f m) maar niet gekregen "
+                        "(achter de camera, HUD verborgen of 10 dichtere balken)", s_GaugeLife, s_GaugeMax, static_cast<double>(s_GaugeDistance));
+            }
+            s_GaugeSlot = shown;
+        }
+
+        HOOK_DEFINE_TRAMPOLINE(PauseInfoUpdateHook) {
+            static void Callback(std::uintptr_t self) {
+                Orig(self);
+                OnPauseMenuInfo(self);
+            }
+        };
+
+        HOOK_DEFINE_TRAMPOLINE(ClockUpdateHook) {
+            static void Callback(std::uintptr_t self) {
+                Orig(self);
+                OnMainScreenClock(self);
+            }
+        };
+
+        HOOK_DEFINE_TRAMPOLINE(GaugeUpdateHook) {
+            static void Callback(std::uintptr_t self) {
+                const bool ours = Enabled() && HasVtable(self, MainScreen3DVtable, "MainScreen3D (levensbalken)", s_GaugeWarned);
+                if (ours)
+                    RequestPartnerGauge(self);
+                Orig(self);
+                if (ours)
+                    DecoratePartnerGauge(self);
+            }
+        };
+
+    }
+
+    void Install() {
+        PauseInfoUpdateHook::InstallAtOffset(PauseInfoUpdate);
+        ClockUpdateHook::InstallAtOffset(ClockUpdate);
+        GaugeUpdateHook::InstallAtOffset(GaugeUpdate);
+        Logging.Log("[botw-coop] partner in het spel : hooks geplaatst (pauzemenu main+0x%lx, klok main+0x%lx, levensbalken main+0x%lx)",
+            PauseInfoUpdate, ClockUpdate, GaugeUpdate);
+    }
+
+    void OnFrame() {
+        PuppetSample sample;
+        sample.m_TimeMs = coop::clock::NowMs();
+        sample.m_Valid = Enabled() && coop::remote_actor::PuppetPos(sample.m_Pos);
+        s_Puppet.Store(sample);
+    }
+
+}
