@@ -43,6 +43,7 @@ namespace coop::warp {
 
         constexpr std::uint64_t ButtonStickL = 0x10;   /* nn::hid : bit 4 (tools/drive.py, « LS ») */
         constexpr std::uint64_t HoldMs = 1500;
+        constexpr float BehindPartnerM = 1.2f;
         constexpr float MaxDistance = 250.0f;
         constexpr int HoldFrames = 10;                  /* ecritures repetees apres la teleportation */
 
@@ -480,6 +481,12 @@ namespace coop::warp {
         s_Target[0] = last.m_Mtx[3];
         s_Target[1] = last.m_Mtx[7] + 0.5f;
         s_Target[2] = last.m_Mtx[11];
+        /* 1,2 m achter de partner (tegen zijn kijkrichting in : daar kwam hij meestal vandaan, dus begaanbaar). Precies
+           op hem verborg remote_actor de pop tot jullie uit elkaar liepen (melding 21-12-2026 : "rendert niet gelijk"). */
+        if (const float fx = last.m_Mtx[2], fz = last.m_Mtx[10], fl = std::sqrt(fx * fx + fz * fz); fl > 0.5f) {
+            s_Target[0] -= fx / fl * BehindPartnerM;
+            s_Target[2] -= fz / fl * BehindPartnerM;
+        }
         const float d = Dist(s_Target, st.m_Pos);
         char msg[64];
         if (d > MaxDistance) {

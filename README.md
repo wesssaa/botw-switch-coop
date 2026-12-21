@@ -114,7 +114,7 @@ Both players must use **exactly the same version** of the launcher and mod.
    launcher shows the address your friend needs (click **Copy** to share it without showing it).
 3. **Friend**: choose **I'm joining a friend**, paste the host's address (something like `a.b.c.d`), enter the same
    password and click **Play**.
-4. Load a save or start a new game on the co-op profile. You will see "Coop: connected", and after about 20 seconds
+4. Load a save or start a new game on the co-op profile. You will see "Coop: connected", and a few seconds later
    you see each other.
 
 The game server runs on the host's PC (TCP port 47800). The first time, Windows may ask whether Python may use the

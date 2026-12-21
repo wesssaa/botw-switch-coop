@@ -29,6 +29,12 @@ namespace coop::map_marker {
         constexpr int MaxFailures = 5;
 
         std::uintptr_t s_Stamp = 0;
+        /* Stempel die weggaat : eerst ver weg gezet, pas RetireFrames later uitgezet. De minimap tekende een
+           stempel die in hetzelfde beeld werd verplaatst en uitgezet soms op zijn oude plek door (punt bleef staan
+           aan de rand, 21-12-2026). */
+        constexpr std::uint64_t RetireFrames = 8;
+        std::uintptr_t s_Retiring = 0;
+        std::uint64_t s_RetireAt = 0;
         std::uint64_t s_Frames = 0;
         bool s_Cleaned = false;
         int s_Failures = 0;
@@ -57,7 +63,7 @@ namespace coop::map_marker {
             const int n = coop::game::MapStampCount();
             for (int i = 0; i < n; i++) {
                 coop::game::MapStamp s;
-                if (coop::game::ReadMapStamp(i, s) && IsOurs(s)) {
+                if (coop::game::ReadMapStamp(i, s) && IsOurs(s) && s.m_Object != s_Retiring) {
                     index = i;
                     found = s;
                     return s.m_Object;
@@ -81,22 +87,33 @@ namespace coop::map_marker {
             s_Cleaned = true;
         }
 
-        void Remove(const char* why) {
-            if (s_Stamp == 0)
+        /* Zet de stempel die weggaat echt uit (na RetireFrames beelden ver weg). */
+        void FinishRetire() {
+            if (s_Retiring == 0)
                 return;
-            /* Eerst ver weg zetten : de minimap tekende een uitgezette stempel soms nog even (20-12-2026). */
-            const float away[3] = { Mark(-20000.0f), Mark(0.0f), Mark(-20000.0f) };
-            coop::game::SetMapStampPos(s_Stamp, away);
-            const bool ok = coop::game::SetMapStampActive(s_Stamp, false);
+            const bool ok = coop::game::SetMapStampActive(s_Retiring, false);
             /* Relecture : le tampon doit avoir perdu le bit « actif ». */
             std::uint32_t flags = 0;
             const int n = coop::game::MapStampCount();
             for (int i = 0; i < n; i++) {
                 coop::game::MapStamp s;
-                if (coop::game::ReadMapStamp(i, s) && s.m_Object == s_Stamp)
+                if (coop::game::ReadMapStamp(i, s) && s.m_Object == s_Retiring)
                     flags = s.m_Flags;
             }
-            Logging.Log("[botw-coop] kaart : stempel van de partner verwijderd (%s) -> %s, bits teruggelezen 0x%x", why, ok ? "ok" : "MISLUKT", flags);
+            Logging.Log("[botw-coop] kaart : oude stempel uitgezet -> %s, bits teruggelezen 0x%x", ok ? "ok" : "MISLUKT", flags);
+            s_Retiring = 0;
+        }
+
+        void Remove(const char* why) {
+            if (s_Stamp == 0)
+                return;
+            FinishRetire();
+            /* Eerst ver weg zetten (buiten elke minimap), uitzetten gebeurt RetireFrames beelden later. */
+            const float away[3] = { Mark(-20000.0f), Mark(0.0f), Mark(-20000.0f) };
+            coop::game::SetMapStampPos(s_Stamp, away);
+            s_Retiring = s_Stamp;
+            s_RetireAt = s_Frames + RetireFrames;
+            Logging.Log("[botw-coop] kaart : stempel van de partner weggezet (%s), wordt over %lu beelden uitgezet", why, RetireFrames);
             s_Stamp = 0;
         }
 
@@ -128,6 +145,12 @@ namespace coop::map_marker {
         const bool flip = paused != s_WasPaused;
         s_WasPaused = paused;
         ++s_Frames;
+        if (s_Retiring != 0) {
+            if (!coop::game::IsWorldReady())
+                s_Retiring = 0; /* laden : de reserve wordt opnieuw gelezen, de pointer telt niet meer */
+            else if (s_Frames >= s_RetireAt)
+                FinishRetire();
+        }
         if (!flip && !mapKey && s_Frames % (paused ? EveryFrames : 3) != 0)
             return;
         if (!coop::game::IsWorldReady()) {

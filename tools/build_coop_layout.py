@@ -5,7 +5,7 @@
    - PauseMenuInfo_00.bflyt : tekstvak T_CoopPartner_00 (tekst-ID @T_CoopP_00, 64 tekens), onderaan links in
      het pauzemenu (kind van N_TitleBarDown_00, op (-600, -318), links uitgelijnd) : « Naam · online » ;
    - PaTime_00.bflyt (de klok naast de minimap) : tekstvak T_CoopDist_00 (tekst-ID @T_CDst_00, 24 tekens),
-     onder de tijd (kind van N_RegionLanguageType_00, zelfde linkerrand als T_Time_01, 24 lager) : « 120 m NO ».
+     gecentreerd onder de minimap (kind van N_All_00, zie TEXTS) : « 120 m NO ».
    Kopie van een tekstvak van het spel in hetzelfde bestand (T_Rupee_00, T_Time_01 : lettertype NormalS_00,
    witte tekst) met een eigen materiaal (kopie, nieuwe naam) en een eigen tekst-ID. De plugin vindt ze via
    de functie van het spel die tekst op « @<id> » zet (main+0xe849a0) ; zonder dit bestand doet hij niets.
@@ -483,9 +483,12 @@ TEXTS = [
     # Pauzemenu : onderaan links, naast de knoppen van het spel (Pa_Guide_* staan rechts, x > -110).
     dict(file="blyt/PauseMenuInfo_00.bflyt", src="T_Rupee_00", new="T_CoopPartner_00", parent="N_TitleBarDown_00",
          pos=(-600.0, -318.0), size=(480.0, 27.0), font=(18.0, 22.0), chars=64, text_id="@T_CoopP_00", left=True),
-    # Klok bij de minimap : onder de tijd, met dezelfde linkerrand (beweegt mee met N_RegionLanguageType_00).
-    dict(file="blyt/PaTime_00.bflyt", src="T_Time_01", new="T_CoopDist_00", parent="N_RegionLanguageType_00",
-         below=24.0, size=(110.0, 23.0), font=None, chars=24, text_id="@T_CDst_00", left=True),
+    # Onder de minimap, gecentreerd. Pa_Time_00 staat in MainScreen_00 op (342, -279) ; de minimap heeft zijn
+    # midden op ~(508, -237) met straal ~79 (gemeten in het spel, 1280x720). Onder de tijd (oude plek, 24 lager)
+    # viel de tekst over het weer-icoon (Nt_WeatherNow_00 op (335.5, -290), 32x32 ; melding 21-12-2026). Hele
+    # pixels en een iets grotere letter dan de klok (14.4 x 19.5) : scherper op 720p.
+    dict(file="blyt/PaTime_00.bflyt", src="T_Time_01", new="T_CoopDist_00", parent="N_All_00",
+         pos=(166.0, -55.0), size=(160.0, 24.0), font=(16.0, 21.6), chars=24, text_id="@T_CDst_00", left=False),
 ]
 
 
