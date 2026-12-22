@@ -30,7 +30,19 @@ namespace {
         return Same(out, expected);
     }
 
+    constexpr bool ClockIs(int seconds, bool own, bool english, const char* expected) {
+        char out[24] = {};
+        RescueClock(seconds, own, english, out, 24);
+        return Same(out, expected);
+    }
+
 }
+
+static_assert(ClockIs(92, true, false, "Redden: 1:32"));
+static_assert(ClockIs(45, false, false, "Redt jou: 0:45"));
+static_assert(ClockIs(120, true, true, "Rescue: 2:00"));
+static_assert(ClockIs(5, false, true, "Saves you: 0:05"));
+static_assert(ClockIs(0, true, false, ""));
 
 static_assert(HeartsIs(31, u"7¾"));
 static_assert(HeartsIs(84, u"21"));

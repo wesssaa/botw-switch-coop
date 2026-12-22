@@ -21,23 +21,9 @@ namespace coop::champion_fx {
         std::atomic<std::uintptr_t> s_LocalShieldHandle { 0 };
         std::atomic<std::uint64_t> s_RemoteShield { 0 };
 
-        struct Handle {
-            std::uintptr_t m_Effect = 0;
-            std::uint32_t m_Id = 0;
-        };
-
         std::uintptr_t s_ShieldUser = 0;
         Handle s_ShieldHandle;
         unsigned s_AppliedCharges = 0;
-
-        std::uintptr_t EffectUser(std::uintptr_t actor) {
-            if (actor == 0 || !coop::game::CanReadMemory(actor + 0x568, sizeof(std::uintptr_t)))
-                return 0;
-            const auto links = *reinterpret_cast<const std::uintptr_t*>(actor + 0x568);
-            if (links == 0 || !coop::game::CanReadMemory(links + 0x48, sizeof(std::uintptr_t)))
-                return 0;
-            return *reinterpret_cast<const std::uintptr_t*>(links + 0x48);
-        }
 
         HOOK_DEFINE_TRAMPOLINE(CreateEffectHook) {
             static void Callback(std::uintptr_t user, const char* name, Handle* handle) {
@@ -79,10 +65,8 @@ namespace coop::champion_fx {
             const unsigned charges = age <= MaxAgeMs ? message & MaxShieldCharges : 0;
             if (charges == s_AppliedCharges)
                 return;
-            if (const auto effect = s_ShieldHandle.m_Effect; effect != 0 &&
-                coop::game::CanReadMemory(effect + 0x20, sizeof(std::uint32_t)) &&
-                *reinterpret_cast<const std::uint32_t*>(effect + 0x20) == s_ShieldHandle.m_Id) {
-                FadeEffectHook::Orig(&s_ShieldHandle);
+            if (Alive(s_ShieldHandle)) {
+                Fade(s_ShieldHandle);
                 Logging.Log("[botw-coop] Kampioen : schild van Daruk weggehaald voor de partner");
             }
             s_ShieldHandle = {};
@@ -93,6 +77,30 @@ namespace coop::champion_fx {
                     Logging.Log("[botw-coop] Kampioen : schild van Daruk getoond voor de partner (%u)", charges);
             }
         }
+    }
+
+    std::uintptr_t EffectUser(std::uintptr_t actor) {
+        if (actor == 0 || !coop::game::CanReadMemory(actor + 0x568, sizeof(std::uintptr_t)))
+            return 0;
+        const auto links = *reinterpret_cast<const std::uintptr_t*>(actor + 0x568);
+        if (links == 0 || !coop::game::CanReadMemory(links + 0x48, sizeof(std::uintptr_t)))
+            return 0;
+        return *reinterpret_cast<const std::uintptr_t*>(links + 0x48);
+    }
+
+    bool Alive(const Handle& handle) {
+        return handle.m_Effect != 0 && coop::game::CanReadMemory(handle.m_Effect + 0x20, sizeof(std::uint32_t))
+            && *reinterpret_cast<const std::uint32_t*>(handle.m_Effect + 0x20) == handle.m_Id;
+    }
+
+    void Create(std::uintptr_t user, const char* name, Handle& handle) {
+        CreateEffectHook::Orig(user, name, &handle);
+    }
+
+    void Fade(Handle& handle) {
+        if (Alive(handle))
+            FadeEffectHook::Orig(&handle);
+        handle = {};
     }
 
     void Install() {

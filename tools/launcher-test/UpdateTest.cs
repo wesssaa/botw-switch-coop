@@ -9,6 +9,7 @@ using BotwCoopLauncher;
 // Test van het bijwerken via GitHub, zonder venster en zonder internet: een nep-release op 127.0.0.1 en bestanden in
 // een eigen tijdelijke map (na afloop weg). Raakt launcher.json, Ryujinx en de echte launcher niet aan.
 // Gebruik:  dotnet run -c Release --project tools\launcher-test      (code 0 = alles goed)
+// Met  -- --echte-ryujinx <lege map>  haalt hij één keer de echte canary op in die map (Defender-scan, niets starten).
 static class UpdateTest
 {
     const string OldMod = "v1.0.0-rc.5-nl.7.8", NewMod = "v1.0.0-rc.5-nl.7.9";
@@ -21,14 +22,17 @@ static class UpdateTest
     {
         public string Mod = NewMod, Launcher = "9.0.0", Body = "- Nieuw";
         public byte[] Zip = MakeZip(NewMod), Exe = Encoding.UTF8.GetBytes(NewExe);
-        public bool Digests = true, LieInDigest, LieInExeDigest, LieInInfoDigest, OtherHost;
+        public bool Digests = true, LieInDigest, LieInExeDigest, LieInInfoDigest, OtherHost, Moved, Files;
+        public int ApiStatus = 200, Broken;
         public Action<string, byte[], NetworkStream> Send = (_, data, stream) => stream.Write(data);
     }
 
     static Offer s_offer;
 
-    static int Main()
+    static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--echte-ryujinx")
+            return RyujinxOnlineTest.RealAsync(Path.GetFullPath(args[1])).GetAwaiter().GetResult();
         s_dir = Path.Combine(Path.GetTempPath(), "botwcoop-updatetest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(s_dir);
         Settings.WorkDirOverride = Path.Combine(s_dir, "werk");
@@ -38,7 +42,8 @@ static class UpdateTest
         server.Start();
         var root = $"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/";
         SelfUpdate.ApiUrl = root + "latest";
-        SelfUpdate.DownloadPrefix = root + "download/";
+        SelfUpdate.LatestFiles = root + "nieuwste/";
+        SelfUpdate.ReleaseUrl = @"\A" + System.Text.RegularExpressions.Regex.Escape(root) + "[a-z-]+/releases/download/";
         SelfUpdate.OwnExe = s_exe;
         SelfUpdate.StallLimit = TimeSpan.FromSeconds(2);
         _ = Task.Run(() => Serve(server, root));
@@ -48,6 +53,10 @@ static class UpdateTest
             Check("geen Ryujinx gekozen telt niet als open", RyujinxProfiles.RyujinxRunning("") == RyujinxProfiles.RyujinxRunning());
             PartnerModTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
             ExperimentsTest.Run(Check, s_dir);
+            // Een venster maken zet een berichtenlus-context op deze draad; zonder lus zou elke await daarna blijven hangen.
+            SynchronizationContext.SetSynchronizationContext(null);
+            NewGameTest.Run(Check, s_dir);
+            RyujinxOnlineTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
         }
         catch (Exception e)
         {
@@ -124,7 +133,7 @@ static class UpdateTest
                 stream.Write(bad);
             },
         });
-        await RefusesBoth<InvalidDataException>(info);
+        await RefusesBoth<IOException>(info);
 
         info = await Case("afgebroken download", new Offer
         {
@@ -145,12 +154,63 @@ static class UpdateTest
         });
         var clock = System.Diagnostics.Stopwatch.StartNew();
         await Refuses<IOException>("mod", () => SelfUpdate.UpdateModAsync(info, s_zip, null));
-        Check("door de eigen tijdslimiet, niet doordat de server ophangt", clock.Elapsed < TimeSpan.FromSeconds(6));
+        Check("door de eigen tijdslimiet, niet doordat de server ophangt", clock.Elapsed < TimeSpan.FromSeconds(12));   // drie pogingen van 2 s; de server hangt pas na 8 s op
         Untouched();
 
         info = await Case("goede hash, maar geen modarchief", new Offer { Zip = Encoding.UTF8.GetBytes("geen zip") });
         await Refuses<InvalidDataException>("mod", () => SelfUpdate.UpdateModAsync(info, s_zip, null));
         Untouched();
+
+        info = await Case("GitHub geeft 403 (te veel aanvragen)", new Offer { ApiStatus = 403, Files = true });
+        Check("toch aangeboden, uit de bestanden van de release", info is { NewerMod: true, NewerLauncher: true, Tag: NewMod, Notes: "" });
+        Check("en bijgewerkt", await SelfUpdate.UpdateModAsync(info, s_zip, null) == NewMod && await SelfUpdate.UpdateLauncherAsync(info, null) == s_exe && File.ReadAllText(s_exe) == NewExe);
+
+        info = await Case("GitHub geeft 403 en de bestanden zijn er ook niet", new Offer { ApiStatus = 403 });
+        Check("niets aangeboden, met uitleg", info == null && Net.Explain(s_error).Contains("Wacht een paar minuten"));
+
+        info = await Case("depot heeft een andere naam gekregen", new Offer { Moved = true });
+        Check("nog steeds aangeboden", info is { NewerMod: true, NewerLauncher: true });
+
+        info = await Case("eerst twee keer stuk, dan goed", new Offer());
+        s_offer.Broken = 2;
+        var tries = new List<string>();
+        Check("vanzelf opnieuw geprobeerd", await SelfUpdate.UpdateLauncherAsync(info, null, tries.Add) == s_exe && File.ReadAllText(s_exe) == NewExe && tries.Count == 2);
+        Check("geen halve downloads", NoLeftovers());
+
+        info = await Case("de vorige .oud is nog in gebruik", new Offer());
+        File.WriteAllText(s_exe + ".oud", "nog ouder");
+        using (File.Open(s_exe + ".oud", FileMode.Open, FileAccess.Read, FileShare.Read))
+            Check("toch bijgewerkt", await SelfUpdate.UpdateLauncherAsync(info, null) == s_exe && File.ReadAllText(s_exe) == NewExe
+                && Directory.GetFiles(s_dir, "*.oud-*").Select(File.ReadAllText).SequenceEqual(new[] { OldExe }));
+        File.Delete(s_exe);   // zoals een virusscanner na het vervangen kan doen
+        SelfUpdate.RestoreOld(s_exe);
+        Check("nieuwe weg: de oude komt terug", File.ReadAllText(s_exe) == OldExe);
+
+        info = await Case("de launcher zelf zit op slot", new Offer());
+        using (File.Open(s_exe, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await Refuses<IOException>("launcher", () => SelfUpdate.UpdateLauncherAsync(info, null));
+        Check("oude launcher staat er nog", File.ReadAllText(s_exe) == OldExe);
+
+        Console.WriteLine("oude launcher vervangen door deze (zelfde plek of een andere map)");
+        Directory.CreateDirectory(Settings.WorkDir);
+        var json = Path.Combine(Settings.WorkDir, "launcher.json");
+        // De velden die nl.7.5 schreef (launcher 0.95.0), met verzonnen waarden.
+        File.WriteAllText(json, """
+            { "RyujinxExe": "D:\\spel\\Ryujinx.exe", "BaseNsp": "D:\\spel\\a.nsp", "UpdateNsp": "D:\\spel\\b.nsp", "Host": false, "RelayAddress": "192.0.2.7",
+              "Password": "testwoord", "PlayerNickname": "Speler", "RyujinxProfile": "proefprofiel", "InstalledVersion": "v1.0.0-rc.5-nl.7.5", "UseVpn": true, "Pvp": true, "OnbekendVeld": 1 }
+            """);
+        var old = Settings.Load();
+        Check("adres, wachtwoord, naam, profiel en paden blijven", old is { Host: false, RelayAddress: "192.0.2.7", Password: "testwoord", PlayerNickname: "Speler",
+            RyujinxProfile: "proefprofiel", UseVpn: true, RyujinxExe: @"D:\spel\Ryujinx.exe", UpdateNsp: @"D:\spel\b.nsp", FriendlyFire: false, LoadFailed: false });
+        File.Delete(json);
+        await Case("zonder modarchief ernaast (alleen de exe vervangen)", new Offer());
+        info = await Latest(null);
+        Check("modarchief aangeboden", info is { NewerMod: true });
+
+        Console.WriteLine("uitleg bij fouten");
+        Check("virusscanner", Net.Explain(new IOException("x", unchecked((int)0x800700E1))).Contains("virusscanner") && !Net.Temporary(new IOException("x", unchecked((int)0x800700E1))));
+        Check("geen schrijfrecht", Net.Explain(new UnauthorizedAccessException()).Contains("Documenten"));
+        Check("geen internet", Net.Explain(new HttpRequestException("x")).Contains("internet"));
 
         await Case("restant van een vorige keer", new Offer());
         File.WriteAllText(s_zip + ".download", "half");
@@ -179,8 +239,16 @@ static class UpdateTest
         File.WriteAllBytes(s_zip, MakeZip(OldMod));
         File.WriteAllText(s_exe, OldExe);
         s_offer = offer;
-        return await SelfUpdate.CheckAsync(OldMod);
+        return await Latest(OldMod);
     }
+
+    static async Task<SelfUpdate.Info> Latest(string mod)
+    {
+        try { return await SelfUpdate.LatestAsync(mod); }
+        catch (Exception e) { s_error = e; return null; }
+    }
+
+    static Exception s_error;
 
     static async Task RefusesBoth<T>(SelfUpdate.Info info) where T : Exception
     {
@@ -247,7 +315,8 @@ static class UpdateTest
     static void Answer(NetworkStream stream, string root)
     {
         var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true);
-        var name = (reader.ReadLine() ?? "").Split(' ').ElementAtOrDefault(1)?.Split('/').Last() ?? "";
+        var url = (reader.ReadLine() ?? "").Split(' ').ElementAtOrDefault(1) ?? "";
+        var name = url.Split('/').Last();
         while (!string.IsNullOrEmpty(reader.ReadLine())) { }
         var o = s_offer;
         var infoJson = JsonSerializer.SerializeToUtf8Bytes(new { mod = o.Mod, launcher = o.Launcher, zip_sha256 = Sha(o.Zip), exe_sha256 = Sha(o.Exe) });
@@ -259,7 +328,12 @@ static class UpdateTest
             "BotwCoopLauncher.exe" => o.Exe,
             _ => Array.Empty<byte>(),
         };
-        stream.Write(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n"));
+        var status = name == "latest" ? o.ApiStatus : url.StartsWith("/nieuwste/") && !o.Files ? 404 : 200;
+        if (status != 200)
+            data = Array.Empty<byte>();
+        else if (name is "botw-coop-mod-nl.zip" or "BotwCoopLauncher.exe" && o.Broken-- > 0)
+            (data = (byte[])data.Clone())[0] ^= 1;
+        stream.Write(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} X\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n"));
         o.Send(name, data, stream);
     }
 
@@ -268,7 +342,7 @@ static class UpdateTest
         object Asset(string name, byte[] data, bool lie) => new
         {
             name,
-            browser_download_url = root + (o.OtherHost ? "elders/" : "download/") + name,
+            browser_download_url = root + (o.OtherHost ? "elders/" : o.Moved ? "nieuwe-naam/releases/download/" : "depot/releases/download/") + name,
             digest = o.Digests ? "sha256:" + (lie ? new string('0', 64) : Sha(data).ToLowerInvariant()) : null,
         };
         return JsonSerializer.SerializeToUtf8Bytes(new

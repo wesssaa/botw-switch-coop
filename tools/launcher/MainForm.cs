@@ -101,6 +101,8 @@ public sealed class MainForm : Form
     readonly FlatButton _partnerHud = new() { Text = L.T("Samenspel…", "Co-op options…") };
     readonly FlatButton _performance = new() { Text = L.T("Prestaties…", "Performance…") };
     readonly FlatButton _experiments = new() { Text = L.T("Proeffuncties…", "Experimental…") };
+    readonly FlatButton _newGame = new() { Text = L.T("Nieuw co-op-spel…", "New co-op game…") };
+    readonly FlatButton _shortcut = new() { Text = L.T("Snelkoppeling", "Shortcut") };
     readonly FlatButton _controlsGuide = new() { Text = L.T("Besturing…", "Controls…") };
     // Ontwikkelaarsmodus: de code verbergt de testopties voor de vriend; geen geheim.
     const string DeveloperCode = "1010";
@@ -174,7 +176,7 @@ public sealed class MainForm : Form
         _busyButtons.AddRange(new Control[]
         {
             _play, _openRyujinx, _install, _uninstall, _rollback, _back, _langNl, _langEn, _hostBtn, _guestBtn, _duoBtn, _testBtn,
-            _durability, _profile, _partnerHud, _experiments, _performance, _packLogs, _devBtn,
+            _durability, _profile, _partnerHud, _experiments, _newGame, _performance, _packLogs, _devBtn,
         });
 
         // Profiel van een eerdere co-op-sessie nog niet teruggezet (launcher was dicht): nu doen.
@@ -187,7 +189,8 @@ public sealed class MainForm : Form
         _langNl.Click += (_, _) => SwitchLanguage(L.Dutch);
         _langEn.Click += (_, _) => SwitchLanguage(L.English);
         _packLogs.Click += (_, _) => PackLogs();
-        _install.Click += async (_, _) => await Busy(InstallAsync);
+        // « Bijwerken » kijkt ook of er online een nieuwere versie is, ook na een eerdere Nee.
+        _install.Click += async (_, _) => { if (!await OfferGitHubUpdate(again: true)) await Busy(InstallAsync); };
         _play.Click += async (_, _) => { await Busy(PlayAsync); await UpdateIfWanted(); };
         _openRyujinx.Click += async (_, _) => { await Busy(() => PlayAsync(openGui: true)); await UpdateIfWanted(); };
         _uninstall.Click += (_, _) => Uninstall();
@@ -375,7 +378,7 @@ public sealed class MainForm : Form
             Text = L.T("Instellingen", "Settings"), Font = Theme.Display(16f), ForeColor = Theme.Text,
             BackColor = card.BackColor, AutoSize = false,
         };
-        title.SetBounds(S(22), S(16), S(400), S(32));
+        title.SetBounds(S(22), S(16), S(180), S(32));
         card.Controls.Add(title);
         // Ontwikkelaarsmodus: klein, rechts op de rij van de titel.
         _devBtn.SetBounds(S(cardW - 22 - 200), S(14), S(200), S(30));
@@ -387,6 +390,12 @@ public sealed class MainForm : Form
         _experiments.SetBounds(S(cardW - 22 - 200 - 12 - 180), S(14), S(180), S(30));
         _experiments.Click += (_, _) => { ReadForm(); Experiments.Show(this, _s, S); };
         card.Controls.Add(_experiments);
+        _newGame.SetBounds(S(cardW - 22 - 200 - 2 * (12 + 180)), S(14), S(180), S(30));
+        _newGame.Click += async (_, _) => await NewCoopGame();
+        card.Controls.Add(_newGame);
+        _shortcut.SetBounds(S(cardW - 22 - 200 - 3 * (12 + 180)), S(14), S(180), S(30));
+        _shortcut.Click += (_, _) => MakeShortcut();
+        card.Controls.Add(_shortcut);
         var hint = new Label
         {
             Text = L.T("Je bestanden blijven op deze pc: de mod wordt gemaakt uit je eigen kopie van het spel. De emulator (Ryujinx of Eden) moet je sleutels (prod.keys) al hebben.",
@@ -398,6 +407,12 @@ public sealed class MainForm : Form
 
         int y = S(74);
         AddPathRow(card, cardW, "Emulator", _ryujinx, L.T("Ryujinx of Eden|Ryujinx.exe;Ryujinx.Ava.exe;eden.exe|Programma|*.exe", "Ryujinx or Eden|Ryujinx.exe;Ryujinx.Ava.exe;eden.exe|Program|*.exe"), OnRyujinxPicked, ref y);
+        var getRyujinx = new FlatButton { Text = L.T("Ophalen / bijwerken", "Get / update") };
+        _ryujinx.Width -= S(180 + 10);
+        getRyujinx.SetBounds(_ryujinx.Right + S(10), _ryujinx.Top, S(180), S(38));
+        getRyujinx.Click += async (_, _) => await Busy(() => OfferOnlineRyujinx(asked: true));
+        card.Controls.Add(getRyujinx);
+        _busyButtons.Add(getRyujinx);
         AddPathRow(card, cardW, L.T("Basisspel", "Base game"), _base, "BOTW (.nsp/.xci)|*.nsp;*.xci", () => { ReadForm(); LoadGameIconAsync(); }, ref y);
         AddPathRow(card, cardW, "Update 1.9.0", _update, "Update (.nsp)|*.nsp", null, ref y);
 
@@ -424,6 +439,82 @@ public sealed class MainForm : Form
 
         _back.SetBounds(S(cardW - 22 - 180), S(352 - 12 - 42), S(180), S(42));
         card.Controls.Add(_back);
+    }
+
+    /// <summary>
+    /// Knop « Nieuw co-op-spel »: zet na een Ja de gedeelde voortgang opzij (Setup.SetAsideCoopGame), zodat de server leeg begint.
+    /// Raakt geen saves aan: het nieuwe spel zelf kiezen de spelers allebei in Zelda.
+    /// </summary>
+    async Task NewCoopGame()
+    {
+        var caption = L.T("BOTW Coop - nieuw co-op-spel", "BOTW Coop - new co-op game");
+        void Say(string text)
+        {
+            Log(text);
+            MessageBox.Show(this, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        if (CurrentRole == Role.Guest)
+        {
+            Say(L.T("De host begint een nieuw co-op-spel: de gedeelde voortgang staat op de pc van de host. Vraag je vriend om bij Instellingen op « Nieuw co-op-spel » te klikken.\n\nKies daarna allebei « Nieuw spel » in Zelda.",
+                "The host starts a new co-op game: the shared progress is on their PC. Ask your friend to click « New co-op game » under Settings.\n\nThen both choose « New Game » in Zelda."));
+            return;
+        }
+        bool EmulatorOpen()
+        {
+            if (!GameRunning() && !RyujinxProfiles.RyujinxRunning() && Process.GetProcessesByName("eden").Length == 0)
+                return false;
+            Say(L.T("Het spel of de emulator staat nog open. Sla op, sluit hem en klik daarna opnieuw op « Nieuw co-op-spel ».",
+                "The game or the emulator is still open. Save, close it and then click « New co-op game » again."));
+            return true;
+        }
+        if (EmulatorOpen())
+            return;
+        var save = Setup.ReadCoopSave();
+        var old = save.Exists ? L.T($"{save.Progress:N0} gedeelde punten, opgeslagen {save.Saved:dd-MM-yyyy HH:mm}", $"{save.Progress:N0} shared points, saved {save.Saved:yyyy-MM-dd HH:mm}")
+            : L.T("nog niets opgeslagen", "nothing saved yet");
+        if (MessageBox.Show(this,
+            L.T($"Een nieuw co-op-spel beginnen?\n\nDe gedeelde voortgang van nu ({old}) gaat naar een aparte map. Er wordt niets gewist, en je saves in Ryujinx blijven zoals ze zijn." +
+                    (OwnRelayRunning ? " De server stopt eerst even; vraag je vriend om het spel ook te sluiten." : " Ook bij je vriend moet het spel dicht zijn.") +
+                    "\n\nBelangrijk: kies daarna allebei « Nieuw spel » in Zelda. Laadt een van jullie een oude save, dan komt de oude voortgang gewoon weer terug.\n\nWil je je oude save bewaren? Een nieuw spel in hetzelfde profiel kan je oude automatische saves overschrijven. Maak dan eerst een nieuw profiel (keuzelijst op het beginscherm).",
+                $"Start a new co-op game?\n\nThe current shared progress ({old}) moves to a separate folder. Nothing is deleted, and your saves in Ryujinx stay as they are." +
+                    (OwnRelayRunning ? " The server stops first; ask your friend to close their game." : " Your friend must have closed their game too.") +
+                    "\n\nImportant: then both choose « New Game » in Zelda. If one of you loads an old save, the old progress simply comes back.\n\nWant to keep your old save? A new game in the same profile can overwrite your old autosaves. In that case create a new profile first (list on the main screen)."),
+            caption, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        await Busy(async () =>
+        {
+            // De vraag kan lang open hebben gestaan.
+            if (EmulatorOpen())
+                return;
+            StopRelay();
+            if (Setup.RelayPortInUse())
+                throw new InvalidOperationException(L.T("Er draait nog een server van het spel op deze pc, van een andere launcher. Sluit die eerst; er is niets veranderd.",
+                    "A game server from another launcher is still running on this PC. Close it first; nothing was changed."));
+            _s.StarterKit = false;
+            var aside = await Task.Run(Setup.SetAsideCoopGame);
+            if (aside != null)
+                Log(L.T($"Oude gedeelde voortgang staat in {aside}.", $"Old shared progress is in {aside}."));
+            Say(L.T("Klaar: de volgende keer Spelen begint een nieuw co-op-spel. Kies allebei « Nieuw spel » in Zelda.",
+                "Done: the next Play starts a new co-op game. Both choose « New Game » in Zelda."));
+        });
+    }
+
+    /// <summary>Snelkoppeling naar deze launcher op het bureaublad van de gebruiker.</summary>
+    void MakeShortcut()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "BOTW Coop.lnk");
+            Setup.WriteShortcut(path, Environment.ProcessPath);
+            Log(L.T("Snelkoppeling « BOTW Coop » staat op je bureaublad.", "Shortcut « BOTW Coop » is on your desktop."));
+            MessageBox.Show(this, L.T("De snelkoppeling « BOTW Coop » staat op je bureaublad.\n\nVerplaats je de map van de launcher, maak hem dan opnieuw.",
+                "The shortcut « BOTW Coop » is on your desktop.\n\nIf you move the launcher's folder, create it again."), "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception e)
+        {
+            Log(L.T("Snelkoppeling niet gemaakt: ", "Shortcut not created: ") + e.Message);
+            MessageBox.Show(this, Privacy.Mask(e.Message), "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     void ConfigurePartnerHud()
@@ -485,9 +576,11 @@ public sealed class MainForm : Form
         Add(L.T("Verticale positie (%)", "Vertical position (%)"), y, L.T("Waar het paneel staat: 0 = boven, 100 = onder.", "Where the panel sits: 0 = top, 100 = bottom."));
         Add(L.T("Dekking (%)", "Opacity (%)"), opacity, L.T("Hoe doorzichtig het paneel is: 100 = helemaal niet.", "How see-through the panel is: 100 = not at all."));
         Add(L.T("Gesprekken met personages", "Conversations with characters"), dialogue, L.T("Praat een van jullie met een personage: ieder apart, de ander krijgt een uitnodiging om mee te luisteren, of de ander luistert vanzelf mee.", "When one of you talks to a character: each on their own, the other gets an invitation to listen in, or the other listens in automatically."));
-        var pvp = new CheckBox { Checked = _s.Pvp };
+        var friendlyFire = new CheckBox { Checked = _s.FriendlyFire };
         var shareArmor = new CheckBox { Checked = _s.ShareArmor };
-        Add(L.T("Elkaar kunnen raken (zwaard, pijl, stenen)", "Players can hit each other"), pvp, L.T("Aan: zwaard, pijlen en gegooide of gevallen dingen doen schade bij je vriend (en andersom).", "On: swords, arrows and thrown or dropped things hurt your friend (and the other way round)."));
+        // Alleen de host kiest; bij de gast staat het er dus niet.
+        if (CurrentRole != Role.Guest)
+            Add(L.T("Elkaar kunnen raken (jij kiest als host voor allebei)", "Players can hit each other (you, the host, decide for both)"), friendlyFire, L.T("Uit: zwaard, pijlen, bommen, de motor en je paard doen elkaar niets. Aan: jullie kunnen elkaar raken. Jouw keuze geldt voor jullie allebei; je vriend kan dit niet zelf zetten. Een wijziging geldt vanaf de volgende keer dat je op Spelen klikt.", "Off: swords, arrows, bombs, the motorcycle and your horse do nothing to each other. On: you can hit each other. Your choice applies to both of you; your friend can't set this. A change takes effect the next time you click Play."));
         Add(L.T("Nieuwe kleding ook aan de ander geven", "Give new clothing to the other too"), shareArmor, L.T("Aan: vindt of koopt de een nieuwe kleding, dan krijgt de ander die ook.", "On: when one finds or buys new clothing, the other gets it too."));
         var tpConsent = new CheckBox { Checked = _s.TpConsent };
         Add(L.T("Teleporteren alleen met toestemming (tpa)", "Teleport only with permission (tpa)"), tpConsent, L.T("Aan: je vriend moet eerst ja zeggen (linker stick) voor je naar hem teleporteert. Uit: meteen teleporteren.", "On: your friend must say yes (left stick) before you teleport to them. Off: teleport straight away."));
@@ -499,7 +592,7 @@ public sealed class MainForm : Form
         // Startpakket is een ontwikkelaarsoptie: alleen in ontwikkelaarsmodus.
         var starterKit = new CheckBox { Checked = _s.StarterKit };
         if (_s.DeveloperMode)
-            Add(L.T("Startpakket (eenmalig per save)", "Starter kit (once per save)"), starterKit, L.T("Aan: bij het laden krijg je één keer feeën, het Meesterzwaard, schild, uitrusting, alle pijlen, paraglider, runen, de kampioenkrachten, de motor, 30 harten en 3 staminawielen. Alleen op deze pc. Let op: dit verandert je save blijvend.", "On: when loading you get once: fairies, the Master Sword, shield, armor, all arrows, paraglider, runes, the champion abilities, the motorcycle, 30 hearts and 3 stamina wheels. Only on this PC. Note: this changes your save permanently."));
+            Add(L.T("Startpakket (alleen de volgende keer Spelen)", "Starter kit (next Play only)"), starterKit, L.T("Aan: de volgende keer dat je op Spelen klikt, krijg je bij het laden één keer feeën, het Meesterzwaard, schild, uitrusting, alle pijlen, paraglider, runen, de kampioenkrachten, de motor, 30 harten en 3 staminawielen. Alleen op deze pc; daarna staat dit vanzelf weer uit. Let op: het verandert de save die je laadt blijvend, ook een nieuw spel.", "On: the next time you click Play you get once, when loading: fairies, the Master Sword, shield, armor, all arrows, paraglider, runes, the champion abilities, the motorcycle, 30 hearts and 3 stamina wheels. Only on this PC; afterwards this turns itself off. Note: it permanently changes the save you load, also a new game."));
 
         var accept = new Button { Text = L.T("Opslaan", "Save"), DialogResult = DialogResult.OK, AutoSize = true };
         var cancel = new Button { Text = L.T("Annuleren", "Cancel"), DialogResult = DialogResult.Cancel, AutoSize = true };
@@ -520,7 +613,7 @@ public sealed class MainForm : Form
         _s.PartnerHudY = (int)y.Value;
         _s.PartnerHudOpacity = (int)opacity.Value;
         _s.DialogueMode = dialogue.SelectedIndex;
-        _s.Pvp = pvp.Checked;
+        _s.FriendlyFire = friendlyFire.Checked;
         _s.ShareArmor = shareArmor.Checked;
         _s.TpConsent = tpConsent.Checked;
         _s.ShareRupees = shareRupees.Checked;
@@ -1231,176 +1324,361 @@ public sealed class MainForm : Form
         // Nieuwe versie van de mod of de launcher op GitHub? Alleen na Ja binnenhalen.
         if (await OfferGitHubUpdate())
             return;
-        // Online kijken of er een nieuwere Ryujinx is (alleen vragen, nooit zelf downloaden).
+        // Online kijken of er een nieuwere Ryujinx is (downloaden en wisselen alleen na Ja).
         await OfferOnlineRyujinx();
     }
 
     /// <summary>
     /// Staat er op GitHub een nieuwere mod of launcher, dan vraagt de launcher of hij die mag binnenhalen. "Nee" wordt
-    /// per release onthouden. Geeft true als de launcher zichzelf vervangt en herstart.
+    /// per release onthouden. Na Ja gaat alles vanzelf: downloaden, controleren, vervangen en opnieuw starten. Lukt dat niet,
+    /// dan komt « Opnieuw proberen »; er gaat nooit een website open. Geeft true als de launcher zichzelf vervangt of sluit.
     /// </summary>
     /// <param name="wanted">De speler heeft al « bijwerken » gekozen: niet nog eens vragen en altijd de uitkomst melden.</param>
-    async Task<bool> OfferGitHubUpdate(bool wanted = false)
+    /// <param name="again">Ook vragen als deze versie eerder is afgeslagen.</param>
+    async Task<bool> OfferGitHubUpdate(bool wanted = false, bool again = false)
     {
+        const string caption = "BOTW Coop";
         void Say(string text)
         {
             Log(text);
             if (wanted)
-                MessageBox.Show(this, text, "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-        // Op de achtergrond: ook het aanmaken van de verbinding houdt het venster dan niet op.
-        var local = _zipVersion;
-        SelfUpdate.Info info = null;
-        if (wanted)
-        {
-            Log(L.T("GitHub controleren…", "Checking GitHub…"));
-            await Busy(async () => info = await Task.Run(() => SelfUpdate.CheckAsync(local)));
-            if (_closeWhenDone)
-                return true;   // het venster gaat dicht
-        }
-        else
-        {
-            info = await Task.Run(() => SelfUpdate.CheckAsync(local));
-        }
-        if (IsDisposed)
+        if (_busy)
             return false;
-        if (info == null)
+        var agreed = wanted;
+        while (true)   // tot het gelukt is, of tot « Niet nu »
         {
-            if (wanted)
-                Say(L.T($"Kon GitHub niet controleren. Probeer het later opnieuw, of vraag de host om het bestand {Setup.LocalModZipName} en zet het naast je launcher.",
-                    $"Could not check GitHub. Try again later, or ask the host for the file {Setup.LocalModZipName} and put it next to your launcher."));
-            return false;
-        }
-        if (info.Refused)
-        {
-            Say(L.T($"Versie {info.Tag} op GitHub geweigerd: de controlesommen (SHA-256) kloppen niet met elkaar.",
-                $"Version {info.Tag} on GitHub refused: its checksums (SHA-256) do not match each other."));
-            return false;
-        }
-        if (!info.NewerMod && !info.NewerLauncher)
-        {
-            if (wanted)
-                Say(L.T($"Op GitHub staat geen nieuwere versie. Vraag de host om het bestand {Setup.LocalModZipName} en zet het naast je launcher.",
-                    $"There is no newer version on GitHub. Ask the host for the file {Setup.LocalModZipName} and put it next to your launcher."));
-            return false;
-        }
-        if (!wanted && string.Equals(_s.UpdateDeclined, info.Tag, StringComparison.OrdinalIgnoreCase))
-            return false;
-        // Intussen al op « Spelen » of « Installeren » geklikt: niet eronder bijwerken, de volgende start vraagt het weer.
-        if (_busy || GameRunning() || OwnRelayRunning)
-        {
-            Say(L.T($"Nieuwe versie op GitHub: {info.Tag}. Start de launcher opnieuw om bij te werken.",
-                $"New version on GitHub: {info.Tag}. Restart the launcher to update."));
-            return false;
-        }
-        var what = new List<string>();
-        if (info.NewerMod)
-            what.Add(L.T($"- mod {info.ModVersion} (jij hebt {_zipVersion ?? "geen"})", $"- mod {info.ModVersion} (you have {_zipVersion ?? "none"})"));
-        if (info.NewerLauncher)
-            what.Add(L.T($"- launcher {info.LauncherVersion} (jij hebt {Setup.LauncherVersion})", $"- launcher {info.LauncherVersion} (you have {Setup.LauncherVersion})"));
-        Log(L.T($"Nieuwe versie op GitHub: {info.Tag}", $"New version on GitHub: {info.Tag}"));
-        var news = info.Notes.Length == 0 ? "" : L.T("\n\nWat is er nieuw:\n", "\n\nWhat's new:\n") + info.Notes;
-        var answer = wanted ? DialogResult.Yes : MessageBox.Show(this,
-            L.T($"Er is een nieuwe versie van BOTW Coop:\n{string.Join("\n", what)}{news}\n\nNu downloaden en bijwerken?\n(Jullie moeten allebei dezelfde versie hebben.)",
-                $"A new version of BOTW Coop is available:\n{string.Join("\n", what)}{news}\n\nDownload and update now?\n(Both players need the same version.)"),
-            L.T("BOTW Coop - nieuwe versie", "BOTW Coop - new version"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
-        if (answer != DialogResult.Yes)
-        {
-            _s.UpdateDeclined = info.Tag;
-            _s.Save();
-            Log(L.T($"Versie {info.Tag} niet gedownload; er wordt pas weer gevraagd bij een volgende versie.",
-                $"Version {info.Tag} not downloaded; you will be asked again for a later version."));
-            return false;
-        }
-        // Via Busy: andere knoppen uit en niet sluiten zolang er bestanden vervangen worden.
-        string exe = null;
-        await Busy(async () =>
-        {
-            try
+            // Op de achtergrond: ook het aanmaken van de verbinding houdt het venster dan niet op.
+            var local = _zipVersion;
+            SelfUpdate.Info info = null;
+            string error = null;
+            async Task Check()
             {
+                try { info = await Task.Run(() => agreed ? Net.RetryAsync(() => SelfUpdate.LatestAsync(local)) : SelfUpdate.LatestAsync(local)); }
+                catch (Exception e) { error = Net.Explain(e); }
+            }
+            if (agreed || again)
+            {
+                Log(L.T("Kijken of er een nieuwere versie is…", "Checking for a newer version…"));
+                await Busy(Check);
+                if (_closeWhenDone)
+                    return true;   // het venster gaat dicht
+            }
+            else
+            {
+                await Check();
+            }
+            if (IsDisposed)
+                return false;
+            if (info == null)
+            {
+                Log(L.T("Kon niet kijken of er een nieuwere versie is. ", "Could not check for a newer version. ") + error);
+                if (agreed && AskRetry(caption, L.T("Bijwerken lukt nu niet", "Cannot update right now"), error + L.T("\n\nWat je nu hebt, blijft gewoon werken.", "\n\nWhat you have now keeps working.")))
+                    continue;
+                return false;
+            }
+            if (info.Refused)
+            {
+                Say(L.T($"Versie {info.Tag} is niet gedownload: de controlegetallen (SHA-256) kloppen niet met elkaar. Zeg dit tegen de host.",
+                    $"Version {info.Tag} was not downloaded: its checksums (SHA-256) do not match each other. Tell the host about this."));
+                return false;
+            }
+            if (!info.NewerMod && !info.NewerLauncher)
+            {
+                if (agreed)
+                    Say(L.T($"Er staat geen nieuwere versie online. Vraag de host om het bestand {Setup.LocalModZipName} en zet het naast je launcher.",
+                        $"There is no newer version online. Ask the host for the file {Setup.LocalModZipName} and put it next to your launcher."));
+                return false;
+            }
+            if (!agreed && !again && string.Equals(_s.UpdateDeclined, info.Tag, StringComparison.OrdinalIgnoreCase))
+                return false;
+            // Intussen al op « Spelen » of « Installeren » geklikt: niet eronder bijwerken, de volgende start vraagt het weer.
+            if (_busy || GameRunning() || OwnRelayRunning)
+            {
+                Say(L.T($"Er is een nieuwe versie: {info.Tag}. Sluit het spel en start de launcher opnieuw om bij te werken.",
+                    $"There is a new version: {info.Tag}. Close the game and restart the launcher to update."));
+                return false;
+            }
+            if (!agreed)
+            {
+                var what = new List<string>();
                 if (info.NewerMod)
+                    what.Add(L.T($"- mod {info.ModVersion} (jij hebt {_zipVersion ?? "geen"})", $"- mod {info.ModVersion} (you have {_zipVersion ?? "none"})"));
+                if (info.NewerLauncher)
+                    what.Add(L.T($"- launcher {info.LauncherVersion} (jij hebt {Setup.LauncherVersion})", $"- launcher {info.LauncherVersion} (you have {Setup.LauncherVersion})"));
+                Log(L.T($"Nieuwe versie: {info.Tag}", $"New version: {info.Tag}"));
+                var news = info.Notes.Length == 0 ? "" : L.T("\n\nWat is er nieuw:\n", "\n\nWhat's new:\n") + info.Notes;
+                if (MessageBox.Show(this,
+                    L.T($"Er is een nieuwe versie van BOTW Coop:\n{string.Join("\n", what)}{news}\n\nNu downloaden en bijwerken?\n(Jullie moeten allebei dezelfde versie hebben.)",
+                        $"A new version of BOTW Coop is available:\n{string.Join("\n", what)}{news}\n\nDownload and update now?\n(Both players need the same version.)"),
+                    L.T("BOTW Coop - nieuwe versie", "BOTW Coop - new version"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
                 {
-                    Log(L.T("Modarchief downloaden...", "Downloading mod archive..."));
-                    var v = await SelfUpdate.UpdateModAsync(info, _localZip, Progress);
-                    Log(L.T($"Modarchief bijgewerkt naar {v}; het wordt geïnstalleerd bij « Spelen ».", $"Mod archive updated to {v}; it is installed when you click « Play »."));
+                    _s.UpdateDeclined = info.Tag;
+                    _s.Save();
+                    Log(L.T($"Versie {info.Tag} niet gedownload. Toch doen? Klik op « Installeren / bijwerken ».",
+                        $"Version {info.Tag} not downloaded. Changed your mind? Click « Install / update »."));
+                    return false;
                 }
-                if (info.NewerLauncher && !_closeWhenDone)
+                agreed = true;
+            }
+            if (_s.HoldVersion)
+            {
+                // Ooit teruggezet naar een oude versie: anders installeert « Spelen » de nieuwe niet.
+                _s.HoldVersion = false;
+                _s.Save();
+            }
+            // Via Busy: andere knoppen uit en niet sluiten zolang er bestanden vervangen worden.
+            string exe = null;
+            await Busy(async () =>
+            {
+                try
                 {
-                    Log(L.T("Launcher downloaden...", "Downloading launcher..."));
-                    exe = await SelfUpdate.UpdateLauncherAsync(info, Progress);
+                    if (info.NewerMod)
+                    {
+                        Log(L.T("Modarchief downloaden...", "Downloading mod archive..."));
+                        var v = await Task.Run(() => SelfUpdate.UpdateModAsync(info, _localZip, Progress, Log));
+                        Log(L.T($"Modarchief bijgewerkt naar {v}; het wordt geïnstalleerd bij « Spelen ».", $"Mod archive updated to {v}; it is installed when you click « Play »."));
+                    }
+                    if (info.NewerLauncher && !_closeWhenDone)
+                    {
+                        Log(L.T("Launcher downloaden...", "Downloading launcher..."));
+                        exe = await Task.Run(() => SelfUpdate.UpdateLauncherAsync(info, Progress, Log));
+                    }
+                }
+                catch (Exception e)
+                {
+                    error = Net.Explain(e);
+                    Log(L.T("Bijwerken mislukt: ", "Update failed: ") + error);
+                }
+                finally
+                {
+                    Progress(0);
+                }
+            });
+            while (_closeAsking)
+                await Task.Delay(100);   // eerst het antwoord op de vraag over sluiten
+            if (_closeWhenDone || IsDisposed)
+                return true;   // het venster gaat dicht
+            if (error == null && exe == null)
+            {
+                if (wanted)
+                    Say(L.T("Bijgewerkt. Klik opnieuw op « Spelen ».", "Updated. Click « Play » again."));
+                return false;
+            }
+            if (error == null)
+            {
+                Log(L.T("Launcher bijgewerkt, hij start opnieuw.", "Launcher updated, restarting."));
+                SaveForm();   // de nieuwe leest de instellingen meteen
+                try
+                {
+                    SelfUpdate.Restart(exe);
+                    Close();
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    error = L.T("De nieuwe launcher start niet; de oude is teruggezet. ", "The new launcher does not start; the old one was put back. ") + Net.Explain(e);
+                    try { SelfUpdate.RestoreOld(exe); }
+                    catch (Exception e2) { error = L.T("De nieuwe launcher start niet. De oude staat ernaast als BotwCoopLauncher.exe.oud. ", "The new launcher does not start. The old one is next to it as BotwCoopLauncher.exe.oud. ") + Net.Explain(e2); }
+                    Log(error);
                 }
             }
-            catch (Exception e)
-            {
-                throw new InvalidOperationException(L.T("Bijwerken mislukt: ", "Update failed: ") + e.Message, e);
-            }
-            finally
-            {
-                Progress(0);
-            }
-        });
-        while (_closeAsking)
-            await Task.Delay(100);   // eerst het antwoord op de vraag over sluiten
-        if (_closeWhenDone || IsDisposed)
-            return true;   // het venster gaat dicht
-        if (exe == null)
-        {
-            if (wanted && info.NewerMod && Setup.ZipVersion(_localZip) == info.ModVersion)
-                Say(L.T("Bijgewerkt. Klik opnieuw op « Spelen ».", "Updated. Click « Play » again."));
-            return false;
+            if (!AskRetry(caption, L.T("Bijwerken is niet gelukt", "The update failed"), error + L.T("\n\nWat je nu hebt, blijft gewoon werken.", "\n\nWhat you have now keeps working.")))
+                return false;
         }
-        Log(L.T("Launcher bijgewerkt, hij start opnieuw.", "Launcher updated, restarting."));
-        // Eerst dicht (bewaart de instellingen), dan pas de nieuwe: die leest ze meteen.
-        Close();
-        try
+    }
+
+    /// <summary>Foutvenster met de knop « Opnieuw proberen ». Waar = opnieuw. Er gaat nooit een website open.</summary>
+    bool AskRetry(string caption, string heading, string text)
+    {
+        var retry = new TaskDialogButton(L.T("Opnieuw proberen", "Try again"));
+        var page = new TaskDialogPage
         {
-            SelfUpdate.Restart(exe);
-        }
-        catch (Exception e)
-        {
-            MessageBox.Show(L.T("De launcher is bijgewerkt, maar start niet vanzelf. Open hem zelf opnieuw.\n\n", "The launcher was updated but does not start by itself. Open it again yourself.\n\n") + e.Message,
-                "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        return true;
+            Caption = caption, Heading = heading, Text = Privacy.Mask(text), Icon = TaskDialogIcon.Warning, AllowCancel = true,
+            Buttons = { retry, new TaskDialogButton(L.T("Niet nu", "Not now")) }, DefaultButton = retry,
+        };
+        return TaskDialog.ShowDialog(this, page) == retry;
     }
 
     /// <summary>
-    /// Is er online een nieuwere Ryujinx dan de gekozen versie, dan vraagt de launcher of de downloadpagina open mag.
-    /// Hij downloadt en wisselt nooit zelf. "Nee" wordt per versie onthouden. Offline of fout: niets.
+    /// Is er een nieuwere canary dan de gekozen Ryujinx, of is er nog geen Ryujinx, dan vraagt de launcher of hij die mag
+    /// installeren (RyujinxOnline). Zonder Ja verandert er niets. Lukt het niet, dan komt « Opnieuw proberen »; er gaat nooit
+    /// een website open.
     /// </summary>
-    async Task OfferOnlineRyujinx()
+    /// <param name="asked">
+    /// Vanuit een knop, binnen <see cref="Busy"/>: ook vragen na een eerdere Nee, en altijd de uitkomst melden. Anders (bij het
+    /// openen van de launcher) wordt een Nee per versie onthouden, en is niet kunnen kijken alleen een regel in het logboek.
+    /// </param>
+    async Task OfferOnlineRyujinx(bool asked = false)
     {
-        var current = _ryujinx.Text.Trim().Trim('"');
-        var newer = await Task.Run(() => RyujinxOnline.FindNewerAsync(current));
-        if (newer == null || IsDisposed || _busy)
-            return;
-        var (channel, version, cur, page) = newer.Value;
-        var key = channel + "|" + version;
-        if (string.Equals(_s.RyujinxOnlineDeclined, key, StringComparison.OrdinalIgnoreCase))
-            return;
-        Log(L.T($"Online staat een nieuwere Ryujinx: {version} (jij hebt {cur}).", $"A newer Ryujinx is available online: {version} (you have {cur})."));
-        var answer = MessageBox.Show(this,
-            L.T($"Er is een nieuwere Ryujinx (versie {version}). Je gebruikt nu {cur}.\n\nDownloadpagina openen?",
-                $"There is a newer Ryujinx (version {version}). You are using {cur} now.\n\nOpen the download page?"),
-            L.T("BOTW Coop - nieuwere Ryujinx", "BOTW Coop - newer Ryujinx"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-        if (answer == DialogResult.Yes)
+        const string caption = "BOTW Coop - Ryujinx";
+        string Chosen() => _ryujinx.Text.Trim().Trim('"');
+        bool Stop() => IsDisposed || GameRunning() || (!asked && _busy);
+        void Say(string text)
         {
+            Log(text);
+            if (asked)
+                MessageBox.Show(this, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        var current = Chosen();
+        if (Eden.IsEdenExe(current))
+        {
+            if (asked)
+                Say(L.T("Je hebt Eden gekozen. De launcher kan alleen Ryujinx ophalen of bijwerken.", "You chose Eden. The launcher can only get or update Ryujinx."));
+            return;
+        }
+        var missing = !File.Exists(current);
+        RyujinxOnline.Release newer;
+        while (true)
+        {
+            string error;
             try
             {
-                Process.Start(new ProcessStartInfo(page) { UseShellExecute = true });
+                newer = await Task.Run(() => Net.RetryAsync(() => RyujinxOnline.LatestAsync(current)));
+                if (Stop() || current != Chosen())
+                    return;
+                break;
             }
             catch (Exception e)
             {
-                Log(L.T("Downloadpagina niet geopend: ", "Download page not opened: ") + e.Message);
+                error = Net.Explain(e);
             }
+            if (Stop() || current != Chosen())
+                return;
+            Log(L.T("Kon niet kijken of er een nieuwere Ryujinx is. ", "Could not check for a newer Ryujinx. ") + error);
+            if (missing)
+            {
+                // Misschien staat er al een op deze pc.
+                await OfferNewerRyujinx(asked);
+                if (IsDisposed || File.Exists(Chosen()))
+                    return;
+            }
+            else if (!asked)
+            {
+                return;   // de gekozen Ryujinx werkt gewoon
+            }
+            if (!AskRetry(caption, L.T("Ryujinx ophalen lukt nu niet", "Cannot get Ryujinx right now"), error))
+                return;
         }
-        else
+        if (newer == null)
+        {
+            if (asked)
+                Say(missing ? L.T("Er is voor deze pc geen Ryujinx om te downloaden.", "There is no Ryujinx to download for this PC.")
+                    : L.T("Je hebt de nieuwste Ryujinx al.", "You already have the newest Ryujinx."));
+            return;
+        }
+        var version = newer.Version.ToString(newer.Version.Revision > 0 ? 4 : 3);
+        var key = "bijwerken|" + version;
+        if (!asked && string.Equals(_s.RyujinxOnlineDeclined, key, StringComparison.OrdinalIgnoreCase))
+            return;
+        var cur = newer.Current.Major + newer.Current.Minor == 0 ? L.T("een onbekende versie", "an unknown version") : newer.Current.ToString();
+        Log(missing ? L.T($"Nog geen Ryujinx gekozen; online staat canary {version}.", $"No Ryujinx chosen yet; canary {version} is available online.")
+            : L.T($"Online staat een nieuwere Ryujinx: canary {version} (jij hebt {cur}).", $"A newer Ryujinx is available online: canary {version} (you have {cur})."));
+        var portable = !missing && RyujinxLocator.IsPortable(current);
+        // Staat die versie al op deze pc, dan hoeft er niets gedownload te worden.
+        if (!portable && await Task.Run(() => RyujinxLocator.FindNewer(current)) is { } local && local.Version >= newer.Version)
+        {
+            if (!Stop())
+                await OfferNewerRyujinx(asked);
+            return;
+        }
+        if (Stop())
+            return;
+        var size = $"{newer.Size >> 20} MB";
+        var question = missing
+            ? L.T($"Je hebt nog geen Ryujinx gekozen. Dat is het programma waarin Zelda draait.\n\nRyujinx canary {version} nu ophalen? De launcher downloadt hem ({size}), laat Windows Defender hem scannen en zet hem klaar.\n\nHeb je Ryujinx al op deze pc? Klik dan op Nee en kies hem bij Instellingen.",
+                $"You have not chosen a Ryujinx yet. That is the program Zelda runs in.\n\nGet Ryujinx canary {version} now? The launcher downloads it ({size}), has Windows Defender scan it and sets it up.\n\nAlready have Ryujinx on this PC? Then click No and choose it in Settings.")
+            : L.T($"Ryujinx bijwerken naar canary {version}?\n\nJe gebruikt nu {cur}. De launcher downloadt de nieuwe versie ({size}), laat Windows Defender hem scannen en gebruikt hem meteen.",
+                $"Update Ryujinx to canary {version}?\n\nYou are using {cur} now. The launcher downloads the new version ({size}), has Windows Defender scan it and uses it right away.")
+              + (portable ? L.T(" Alleen het programma wordt vervangen: je map « portable » met saves en profielen blijft zoals hij is, en de oude programmabestanden worden bewaard.",
+                    " Only the program is replaced: your « portable » folder with saves and profiles stays as it is, and the old program files are kept.")
+                : L.T(" Je oude Ryujinx blijft staan. Je saves, profielen, firmware en sleutels blijven waar ze zijn.",
+                    " Your old Ryujinx stays. Your saves, profiles, firmware and keys stay where they are."));
+        if (MessageBox.Show(this, question, caption, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
         {
             _s.RyujinxOnlineDeclined = key;
             _s.Save();
-            Log(L.T($"Nieuwere Ryujinx {version} niet geopend; er wordt pas weer gevraagd bij een volgende versie.",
-                $"Newer Ryujinx {version} not opened; you will be asked again for a later version."));
+            Log(L.T("Ryujinx niet opgehaald. Toch doen? Klik bij Instellingen op « Ophalen / bijwerken ».",
+                "Ryujinx not downloaded. Changed your mind? Click « Get / update » in Settings."));
+            return;
         }
+        string exe = null;
+        bool InstallUnscanned(string other) => MessageBox.Show(this,
+            L.T($"Windows Defender kon de download niet scannen, omdat {other} op deze pc actief is.\n\nHet bestand komt van de officiële server van Ryujinx (git.ryujinx.app) en heeft de juiste grootte. {other} kijkt zelf mee als het bestand wordt uitgepakt, maar de launcher kan niet zien wat die ervan vindt.\n\nToch installeren? Bij Nee verandert er niets.",
+                $"Windows Defender could not scan the download, because {other} is active on this PC.\n\nThe file comes from the official Ryujinx server (git.ryujinx.app) and has the right size. {other} watches while the file is unpacked, but the launcher cannot see its verdict.\n\nInstall anyway? With No, nothing changes."),
+            caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        async Task Install()
+        {
+            while (true)
+            {
+                while (RyujinxProfiles.RyujinxRunning(current))
+                {
+                    if (!AskRetry(caption, L.T("Ryujinx staat nog open", "Ryujinx is still open"),
+                        L.T("Sla je spel op en sluit Ryujinx. Klik daarna op « Opnieuw proberen ».", "Save your game and close Ryujinx. Then click « Try again ».")))
+                        return;
+                }
+                string error;
+                try
+                {
+                    exe = await Task.Run(() => RyujinxOnline.InstallAsync(newer, current, Progress, Log, other => Invoke(() => InstallUnscanned(other))));
+                    if (exe == null)
+                        return;   // Nee op de vraag over de virusscanner
+                    _ryujinx.Text = exe;
+                    _s.RyujinxExe = exe;
+                    _s.Save();
+                    Log(L.T($"Ryujinx canary {version} wordt nu gebruikt: {exe}", $"Now using Ryujinx canary {version}: {exe}"));
+                    OnRyujinxPicked();
+                    return;
+                }
+                catch (Exception e) when (exe == null)
+                {
+                    error = Net.Explain(e);
+                }
+                finally
+                {
+                    Progress(0);
+                }
+                Log(L.T("Ryujinx ophalen mislukt. ", "Getting Ryujinx failed. ") + error);
+                while (_closeAsking)
+                    await Task.Delay(100);   // eerst het antwoord op de vraag over sluiten
+                if (_closeWhenDone || IsDisposed)
+                    return;
+                if (!AskRetry(caption, L.T("Ryujinx ophalen is niet gelukt", "Getting Ryujinx failed"),
+                    error + (missing ? "" : L.T("\n\nJe huidige Ryujinx werkt nog gewoon.", "\n\nYour current Ryujinx still works."))))
+                    return;
+            }
+        }
+        await (asked ? Install() : Busy(Install));
+        if (exe == null || _closeWhenDone || IsDisposed)
+            return;
+        // Dezelfde controle als bij « Spelen »; hier alleen om te vertellen wat er nog moet.
+        var dataDir = _s.RyujinxDataDir(_dataDirOverride);
+        var text = L.T($"Ryujinx canary {version} staat klaar en wordt meteen gebruikt:\n{exe}", $"Ryujinx canary {version} is ready and used right away:\n{exe}");
+        if (!File.Exists(Setup.KeysFile(dataDir)))
+        {
+            // Nog nooit gebruikt: sleutels en firmware kan alleen de speler zelf erin zetten.
+            if (MessageBox.Show(this, text + L.T("\n\nNog één keer doen: zet je eigen sleutels (prod.keys) en firmware in Ryujinx. Sluit hem daarna en kies hier je co-op-profiel.\n\nRyujinx nu openen?",
+                    "\n\nDo this once: add your own keys (prod.keys) and firmware to Ryujinx. Then close it and choose your co-op profile here.\n\nOpen Ryujinx now?"),
+                caption, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
+            return;
+        }
+        else
+        {
+            try
+            {
+                RyujinxProfiles.CheckCoopProfile(_s, dataDir);
+                text += L.T($"\n\nJe co-op-profiel « {_s.RyujinxProfile} » is gevonden.", $"\n\nYour co-op profile « {_s.RyujinxProfile} » was found.");
+            }
+            catch (InvalidOperationException e)
+            {
+                text += "\n\n" + e.Message;
+            }
+        }
+        if (!missing && !portable)
+            text += L.T($"\n\nTerug naar de oude? Kies bij Instellingen > Emulator:\n{current}", $"\n\nGo back to the old one? Choose this under Settings > Emulator:\n{current}");
+        MessageBox.Show(this, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     /// <summary>Icone du jeu, lue dans le .nsp/.xci de l'utilisateur (une fois, puis gardee en cache).</summary>
@@ -1552,7 +1830,7 @@ public sealed class MainForm : Form
     async Task InstallAsync()
     {
         RequireGameClosed();
-        await OfferNewerRyujinx();
+        await OfferRyujinx();
         ReadForm();
         _s.Save();
         RequireConfigured();
@@ -1609,7 +1887,8 @@ public sealed class MainForm : Form
     /// Staat er een nieuwere Ryujinx op deze computer, dan vraagt de launcher of je die wilt gebruiken. Hij wisselt
     /// nooit zelf. "Nee" wordt onthouden voor die versie, zodat de vraag niet steeds terugkomt.
     /// </summary>
-    async Task OfferNewerRyujinx()
+    /// <param name="again">Ook vragen als deze versie eerder is afgeslagen.</param>
+    async Task OfferNewerRyujinx(bool again = false)
     {
         var current = _ryujinx.Text.Trim().Trim('"');
         var newer = await Task.Run(() => RyujinxLocator.FindNewer(current));
@@ -1617,20 +1896,22 @@ public sealed class MainForm : Form
             return;
         var (exe, version, cur) = newer.Value;
         var key = exe + "|" + version;
-        if (string.Equals(_s.RyujinxDeclined, key, StringComparison.OrdinalIgnoreCase))
+        if (!again && string.Equals(_s.RyujinxDeclined, key, StringComparison.OrdinalIgnoreCase))
             return;
         var now = File.Exists(current)
             ? L.T($"Je gebruikt nu Ryujinx {cur}.", $"You are using Ryujinx {cur} now.")
+            : current.Length == 0 ? L.T("Je hebt nog geen Ryujinx gekozen.", "You have not chosen a Ryujinx yet.")
             : L.T("Het gekozen Ryujinx-bestand bestaat niet meer.", "The chosen Ryujinx file no longer exists.");
         var answer = MessageBox.Show(this,
-            L.T($"Er staat een nieuwere Ryujinx op deze computer: versie {version}\n{exe}\n\n{now}\n\nWil je de nieuwere versie gebruiken?",
-                $"There is a newer Ryujinx on this computer: version {version}\n{exe}\n\n{now}\n\nDo you want to use the newer version?"),
+            L.T($"Op deze computer staat Ryujinx {version}:\n{exe}\n\n{now}\n\nWil je versie {version} gebruiken?",
+                $"Ryujinx {version} is on this computer:\n{exe}\n\n{now}\n\nDo you want to use version {version}?"),
             L.T("BOTW Coop - nieuwere Ryujinx", "BOTW Coop - newer Ryujinx"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
         if (answer == DialogResult.Yes)
         {
             _ryujinx.Text = exe;
             _s.RyujinxExe = exe;
             Log(L.T($"Ryujinx {version} wordt nu gebruikt: {exe}", $"Now using Ryujinx {version}: {exe}"));
+            OnRyujinxPicked();
         }
         else
         {
@@ -1640,10 +1921,17 @@ public sealed class MainForm : Form
         _s.Save();
     }
 
+    /// <summary>Voor « Spelen » en « Installeren »: is er geen Ryujinx (meer), dan meteen aanbieden om hem op te halen.</summary>
+    Task OfferRyujinx()
+    {
+        var exe = _ryujinx.Text.Trim().Trim('"');
+        return File.Exists(exe) || Eden.IsEdenExe(exe) ? OfferNewerRyujinx() : OfferOnlineRyujinx(asked: true);
+    }
+
     async Task PlayAsync(bool openGui)
     {
         RequireGameClosed();
-        await OfferNewerRyujinx();
+        await OfferRyujinx();
         ReadForm();
         _s.Save();
         if (openGui && Eden.IsEdenExe(_s.RyujinxExe))
@@ -1695,7 +1983,7 @@ public sealed class MainForm : Form
         if (_closeWhenDone)
             return;
         // Een server van een vorige keer met een ander wachtwoord, andere rol of ander netwerk opnieuw starten.
-        var relayKey = $"{_s.Password}|{_s.LocalDuo}|{_s.UseVpn}|{(_s.UseVpn ? Setup.VpnAddress() : null)}|{Setup.LanAddress()}";
+        var relayKey = $"{_s.Password}|{_s.LocalDuo}|{_s.UseVpn}|{(_s.UseVpn ? Setup.VpnAddress() : null)}|{Setup.LanAddress()}|{_s.FriendlyFire}";
         if (_relay != null && (!_s.Host || relayKey != _relayKey))
             StopRelay();
         var newRelay = _s.Host && (_relay == null || _relay.HasExited);
@@ -1742,6 +2030,7 @@ public sealed class MainForm : Form
                 StopRelay();
             throw;
         }
+        _s.StarterKit = false;   // was alleen voor deze start
         WatchProfile(_game);
         Progress(0);
     }
@@ -1783,12 +2072,6 @@ public sealed class MainForm : Form
         if (!_updateWanted || IsDisposed)
             return;
         _updateWanted = false;
-        if (_s.HoldVersion)
-        {
-            // Ooit teruggezet naar een oude versie: anders installeert « Spelen » de nieuwe niet.
-            _s.HoldVersion = false;
-            _s.Save();
-        }
         await OfferGitHubUpdate(wanted: true);
     }
 

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "game.hpp"
+#include "mail.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +34,32 @@ namespace coop::transfers {
     /* Fil du jeu, chaque image. */
     void OnFrame();
 
+    /* ---- Geven vanuit het inventarismenu (menu_give.cpp) ---- */
+
+    /* Draad van het menu : wanneer het inventarisscherm voor het laatst liep (ms). */
+    inline std::atomic<std::uint64_t> g_InventoryMs { 0 };
+    /* Speldraad -> draad van het menu : er is iets uit de tas gehaald, het open scherm moet opnieuw getekend worden. */
+    inline std::atomic<bool> g_InventoryChanged { false };
+
+    struct MenuPick {
+        coop::game::PouchEntry m_Item;
+        int m_Count = 1;
+        bool m_Now = false;   /* meteen aanbieden, samen met wat er al klaarstaat */
+    };
+
+    /* Waarom dit voorwerp niet weg kan (tekst voor de speler), of nullptr. Elke draad. */
+    const char* WhyNotGive(const coop::game::PouchEntry& item);
+    /* Draad van het menu : dit voorwerp aan de partner geven ; onwaar als de wachtrij vol is. */
+    bool PushMenuPick(const MenuPick& pick);
+    /* Padlezing : een stick is lang genoeg vastgehouden (warp.cpp, tpa.cpp). Waar als dat het antwoord op een aanbod was. */
+    bool AnswerHeld(bool yes);
+    /* Elke draad : vasthouden is nu ja of nee op een aanbod. */
+    bool OfferAnswerable();
+    /* Draad van het menu : is de rechter stick ingedrukt sinds de vorige keer ? */
+    bool TakePadGive();
+    /* Draad van het menu : regel onderaan in het pauzemenu (vraag, uitslag of uitleg) ; onwaar als er niets te zeggen is. */
+    bool MenuText(char* out, std::size_t cap);
+
     enum class LineResult { Ignored, Consumed, Retry };
 
     /* Fil réseau : en cas de file pleine, garder la ligne en attente jusqu'au prochain passage. */
@@ -41,6 +70,11 @@ namespace coop::transfers {
 
     /* Fil reseau : volgende regel van snel geven (GIVE, GIVR, GIVD), ook zonder logboek te verzenden. */
     bool PopQuickOutgoing(char* out, std::size_t cap);
+    /* Voor wie die regel is (nummer van de speler) ; 0 : voor de relay of voor iedereen. */
+    int QuickReceiver(const char* line);
+
+    /* Speldraad : GIVX (voor ons) of GIVT (van ons af) uit de bevestigde bezorging, na de id. */
+    coop::mail::Result OnMail(std::uint64_t id, const char* line);
 
     /* Fil reseau : uitslag van het verzenden van die regel ; mislukt = een besluit gaat terug naar de gever. */
     void QuickSent(const char* line, bool ok);

@@ -27,10 +27,11 @@ namespace coop::notify {
     /* Soort bericht dat later ingetrokken kan worden (Cancel). 0 : gewoon bericht. */
     enum Tag : int {
         TagNone = 0,
-        TagTpaIn = 1,     /* teleportvraag van de partner aan ons (tpa.cpp) */
+        TagTpaIn = 1,     /* teleportvraag van de partner aan ons (tpa.cpp) : voor in de wachtrij, de laatste blijft staan */
         TagTpaOut = 2,    /* onze teleportvraag aan de partner (tpa.cpp) */
         TagGiveOffer = 3, /* aanbod van de partner bij snel geven (transfers.cpp) */
         TagNoPartner = 4, /* « geen partner » (tpa.cpp, warp.cpp) : hooguit een keer per 10 s, wat er ook om vraagt */
+        TagExtra = 5,     /* wat de partner doet, geen antwoord nodig : alleen in beeld met extra_messages=1 */
     };
 
     /* Met un message en file (UTF-8, tronque a 46 caracteres). Tout fil. Dezelfde tekst met dezelfde soort die al in
@@ -41,6 +42,12 @@ namespace coop::notify {
        soort wordt niet meer opnieuw getoond (zie OnFrame). Een bericht dat al op het scherm staat, blijft tot het
        vanzelf weggaat (ongeveer 2 s, zie CloseEarly in notify.cpp). */
     void Cancel(int tag);
+
+    /* Fil du jeu : de banner van deze soort staat nu in beeld (TagTpaIn blijft staan tot Cancel of een ander bericht). */
+    bool IsShowing(int tag);
+
+    /* Tekenaar van het hoofdscherm : een staande banner toont de voortgang van het houden (tpa::HoldText). */
+    void UpdateShownText();
 
     /* Fil du jeu, a chaque image : affiche le message suivant quand le monde est pret. */
     void OnFrame();

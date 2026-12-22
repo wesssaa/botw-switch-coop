@@ -25,11 +25,17 @@
  * coeur, defense = somme des pieces d'armure portees (comme le jeu : un quart de coeur par point, au moins un).
  * Un coup peut tuer : vie 0, le jeu voit lui-meme la mort a sa controle suivante (fee, Grace de Mipha ou Game Over),
  * et revive.cpp ne releve pas un joueur que le partenaire vient de toucher. Pas de banniere (demande de l'utilisateur).
- * Reglage : pvp=0 dans romfs/botw-coop.txt (case du lanceur).
+ *
+ * Standaard UIT, en alleen de host kiest (22-12-2026) : de relay stuurt RULE FF 0|1 na WELCOME (--friendly-fire). Uit :
+ * geen schade, terugslag of reactie door zwaard, pijl, geworpen wapen, bom of het lichaam van de pop ; ook niet als het
+ * spel zelf de klap ziet (player_damage.cpp). Een steen of kist die op iemand valt (soort 4) doet altijd pijn.
  */
 namespace coop::pvp {
 
-    enum Kind : std::int32_t { Melee = 1, Arrow = 2, Object = 3 };
+    enum Kind : std::int32_t { Melee = 1, Arrow = 2, Thrown = 3, Natural = 4 }; /* 3 : geworpen wapen ; 4 : steen, kist, ton */
+
+    /* RULE FF van de relay (netwerkdraad) ; zonder die regel, en na het verbreken : uit. */
+    inline std::atomic<bool> g_FriendlyFire { false };
 
     struct Hit {
         std::int32_t m_Kind = 0;

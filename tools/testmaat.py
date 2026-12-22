@@ -1,18 +1,24 @@
 """Nep-vriend voor de speltest van de gebruiker. Commando's per regel in het commandobestand:
   spawn [D]       vriend verschijnt D m (standaard 4) voor Link en blijft daar staan
   follow [D]      vriend loopt mee, D m voor Link
+  spiegel DX DZ [G]   vriend doet precies wat Link doet (houding, acties, wapens, kleding, voertuig), DX DZ m ernaast,
+                  G graden gedraaid ; zo zie je wat de ander van jou ziet. spiegel uit : stoppen
   move DX DZ      vaste plek verschuiven (meters)
   at X Y Z        vriend staat op een vaste plek in de wereld
   hide            geen positie meer sturen (blijft verbonden)
   hp A B          levens in kwarten (bv. hp 31 84 = 7¾/21)
   leave / join    verbinding verbreken / opnieuw verbinden
-  give NAAM N [T] voorwerp aan Link geven (T: 0 zwaard 1 boog 2 pijl 3 schild 7 materiaal 8 voedsel; standaard 7)
+  give NAAM N [T] voorwerp aan Link geven (T: 0 zwaard 1 boog 2 pijl 3 schild 4 5 6 kleding 7 materiaal 8 voedsel; standaard 7)
+  bundel NAAM N NAAM N ...   tot 5 materialen in een aanbod (Link zegt een keer ja)
+  gerecht NAAM KWARTEN DUUR EFFECT STERKTE   gekookt gerecht geven (bv. gerecht Item_Cook_A_01 20 180 -1 0)
   give-again      laatste GIVE nog eens sturen (zelfde nummer: mag geen tweede aanbod of dubbel voorwerp geven)
-  krijg ja|nee|stil   antwoord van de vriend op voorwerpen die Link geeft (L+R+Y); standaard ja
+  krijg ja|nee|stil   antwoord van de vriend op voorwerpen die Link geeft (inventaris: rechter stick, of L+R+Y); standaard ja
   tpa hier|naar   vriend vraagt Link "kom je naar mij?" (hier) of "mag ik naar je toe?" (naar)
   tpa intrekken   vriend trekt zijn open teleportvraag in
   tpa antwoord ja|nee|stil   antwoord van de vriend op een teleportvraag van Link; standaard ja
   nacht NAAM [D]  vijand zonder kaartnummer D m (standaard 8) voor Link melden, elke seconde (bv. Enemy_Bokoblin_Bone_Junior)
+  kaart NAAM [D]  kaartvijand die alleen de vriend heeft, D m (standaard 8) voor Link (bv. Enemy_Chuchu_Junior)
+  kaart weg|dood  de vriend heeft hem niet meer / heeft hem verslagen
   nacht weg|dood|stil   die vijand is weg / verslagen / wordt niet meer gemeld
   park motor|paard [D]   geparkeerde motor of achtergelaten paard van de vriend, D m (standaard 5) voor Link
   park motor|paard weg   weer weg
@@ -22,6 +28,14 @@
   vijand sla      vriend raakt de vijand het dichtst bij Link (haalt niets van zijn leven af)
   vijand gezien | gevecht | rustig   wat de vijanden in het spel van de vriend van hem weten
   vijand los      vriend doet niet meer mee
+  magneet HASH X Y Z   vriend houdt dit voorwerp met Magnesis vast (nummer en plek uit de logregel "raadselobject")
+  magneet pak     zelfde, met het voorwerp dat Link het laatst vasthield of stilzette
+  magneet draai R H    rondje met straal R (m), H m hoger (standaard 1 1.5) ; 0 H = stil hangen
+  magneet val     van H m hoogte recht op Links hoofd laten vallen, daarna klaar
+  magneet los     loslaten
+  stasis HASH X Y Z | stasis pak   vriend zet dit voorwerp stil (10 s)
+  stasis klap     vriend slaat er een keer op (weg van hem)
+  stasis los      eerder loslaten
   send LINE       ruwe regel sturen
   quit
 """
@@ -113,8 +127,17 @@ last_park = 0
 tpa_answer = "ja"   # antwoord op TPQ van Link
 give_answer = "ja"  # antwoord op GIVE van Link
 tpa_open = None     # soort (1/2) van de open vraag van de vriend aan Link
+rune = None         # [soort, HashId, plek, begintijd] : voorwerp dat de vriend met Magnesis (1) of Stasis (2) heeft
+rune_swing = (1.0, 1.5)  # straal en hoogte van het rondje
+rune_drop = None    # (x, z, hoogte, begintijd) : laten vallen
+rune_seen = {}      # HashId -> plek, uit de RUNE-regels van Link
+rune_last = None
+rune_said = {}
+MAGNE_ANIM = 30     # anim_state.hpp Category RuneMagnesis
+SLATE = f"WPN 6 {zlib.crc32(b'Item_Conductor'):08x}"
 last_give = None
 night = None        # [nummer, naam, plek, tijd van laatste melding] van de gemelde nachtvijand
+map_enemy = None    # [nummer, naam, plek, tijd van laatste melding] van een kaartvijand die alleen de vriend heeft
 night_serial = int(time.time()) & 0xFFFFFF
 bombs_done = set()  # (slot, serienummer) van bommen van Link die al ontploft zijn
 if CMD:
@@ -249,6 +272,45 @@ enemies = Enemies()
 link_pid = None  # de speler die de testmaat volgt (de eerste die zijn positie stuurt)
 
 
+def rune_line(kind, h, spot):
+    x, y, z = spot
+    ms = int(time.time() * 1000) & 0xFFFFFFFF
+    return f"RUNE {kind} {h} {ms} 1 0 0 {x:.3f} 0 1 0 {y:.3f} 0 0 1 {z:.3f} {stage}"
+
+
+def rune_step(now):
+    """Elke ronde (20x per s) : waar het voorwerp van de vriend nu is."""
+    global rune, rune_drop
+    kind, h, (x, y, z), since = rune
+    if kind == 2:
+        if now - since > 10:
+            conn.send(rune_line(0, h, rune[2]))
+            log(f"stasis op {h} voorbij")
+            rune = None
+        else:
+            conn.send(rune_line(2, h, rune[2]))
+        return
+    if rune_drop is not None:
+        px, pz, ground_y, top, start = rune_drop
+        t = now - start
+        if t < 1.5:  # eerst erheen schuiven en even hangen
+            k = min(1.0, t)
+            spot = (x + (px - x) * k, y + (top - y) * k, z + (pz - z) * k)
+        else:
+            spot = (px, max(ground_y, top - 4.9 * (t - 1.5) ** 2 * 2), pz)
+        done = spot[1] <= ground_y
+        conn.send(rune_line(0 if done else 1 if t < 1.5 else 3, h, spot))
+        if done:
+            log(f"{h} is gevallen")
+            rune_seen[h] = spot
+            rune = rune_drop = None
+        return
+    radius, up = rune_swing
+    k = min(1.0, (now - since) / 2)
+    turn_at = (now - since) * 1.5
+    conn.send(rune_line(1, h, (x + radius * k * math.sin(turn_at), y + up * k, z + radius * k * (1 - math.cos(turn_at)))))
+
+
 def stop(why):
     """Zonder commandobestand (knop in de launcher) : stoppen met een regel die de launcher toont."""
     log("STOP: " + why)
@@ -259,16 +321,54 @@ def stop(why):
     sys.exit(1)
 
 
+MIRRORED = ("ACT", "WPN", "GEAR", "VEH", "HORS")  # zonder spelernummer terug te sturen
+mirror = None  # (dx, dz, graden)
+worn = {}  # plek -> laatste stand van wat Link draagt ("dragen" schrijft ze op)
+
+
+def mirror_line(p):
+    """Wat Link stuurt, als bericht van de vriend."""
+    if p[0] in MIRRORED:
+        return " ".join([p[0]] + p[2:])
+    if p[0] != "MTX" or len(p) < 16:
+        return None
+    m = [float(v) for v in p[2:14]]
+    a = math.radians(mirror[2])
+    c, d = math.cos(a), math.sin(a)
+    out = list(m)
+    for k in range(3):
+        out[k], out[8 + k] = c * m[k] + d * m[8 + k], -d * m[k] + c * m[8 + k]
+    out[3], out[11] = m[3] + mirror[0], m[11] + mirror[1]
+    return "MTX " + " ".join(f"{v:.4f}" for v in out) + " " + " ".join(p[14:])
+
+
 while True:
     if conn is not None:
         for l in conn.drain():
             p = l.split()
+            if p and p[0] == "WPN" and len(p) >= 16:
+                worn[p[2]] = p[3:]
+            if mirror and p and (echo := mirror_line(p)):
+                conn.send(echo)
             if p and p[0] == "DENY":
                 stop("de server weigert het wachtwoord")
+            if p and p[0] == "FULL":
+                stop("de server is vol : er spelen al twee mensen mee")
             if p and p[0] == "REFUSE":
                 stop("de server weigert deze versie")
             if p and p[0] in ("EMTX", "EOWN"):
                 enemies.line(p)
+            if p and p[0] == "RUNE" and len(p) >= 18:
+                rune_seen[p[3]] = tuple(float(p[i]) for i in (8, 12, 16))
+                rune_last = p[3]
+                if rune_said.get(p[3]) != p[2]:
+                    rune_said[p[3]] = p[2]
+                    what = {"0": "is klaar met", "1": "houdt met Magnesis", "2": "zet stil", "3": "liet los"}.get(p[2], "?")
+                    log(f"Link {what} {p[3]} op", rune_seen[p[3]])
+                continue
+            if p and p[0] == "RIMP":
+                log("klap van Link op stilgezet voorwerp:", l)
+                continue
             if p and p[0] == "MTX" and len(p) >= 14:
                 # Een tweede speler naast de testmaat : dan speelt er al een echte partner mee. De plugin kent maar
                 # een partner ; twee zouden de pop heen en weer laten springen (review 21-12-2026).
@@ -303,6 +403,8 @@ while True:
                         mode = "at"
                         log("vriend teleporteert naar je toe", fixed)
                     tpa_open = None
+            elif p and p[0] == "GIVK":
+                log("gerecht van Link (kwarten, duur, prijs, effect, sterkte, ingredienten):", " ".join(p[3:]))
             elif p and p[0] == "GIVE" and len(p) >= 9:
                 # GIVE <van> <nr> <type> <naam> <aantal> ...
                 if give_answer == "stil":
@@ -321,6 +423,10 @@ while True:
                 if night and p[2] == f"{night[0]:08x}" and p[4] == "2":
                     night = None
                     log("nachtvijand door Link verslagen, niet meer gemeld")
+            elif p and p[0] == "LIFE" and map_enemy and len(p) >= 4 and p[2] == map_enemy[0]:
+                log("kaartvijand van de vriend, leven volgens Link:", p[3])
+                if p[3] == "0":
+                    map_enemy = None
             elif p and p[0] == "GIVD":
                 log("gift afgerond:", l)
             elif p and p[0] == "PVP" and len(p) >= 4:
@@ -354,7 +460,7 @@ while True:
             float(a[1]) if a[0] in ("at", "move") else None
             if a[0] == "at":
                 float(a[2]); float(a[3])
-            if a[0] == "nacht" and len(a) > 2:
+            if a[0] in ("nacht", "kaart") and len(a) > 2:
                 float(a[2])
         except (ValueError, IndexError):
             log("ongeldig commando:", c.strip())
@@ -367,6 +473,13 @@ while True:
         elif a[0] == "at":
             fixed = (float(a[1]), float(a[2]), float(a[3]))
             mode = "at"
+        elif a[0] == "dragen":
+            for slot, v in sorted(worn.items()):
+                if int(v[0], 16):
+                    log(f"plek {slot} {v[0]} op ({v[4]}, {v[8]}, {v[12]}) assen", " ".join(v[1:4] + v[5:8] + v[9:12]))
+        elif a[0] == "spiegel" and len(a) >= 2:
+            mirror = None if a[1] == "uit" else (float(a[1]), float(a[2]), float(a[3]) if len(a) > 3 else 0.0)
+            log("spiegel:", mirror)
         elif a[0] == "move" and fixed is not None:
             fixed = (fixed[0] + float(a[1]), fixed[1], fixed[2] + float(a[2]))
         elif a[0] == "turn" and len(a) >= 2:
@@ -387,8 +500,20 @@ while True:
             globals()["give_nr"] = give_nr
             kind = a[3] if len(a) > 3 else "7"
             dur = 3000 if kind in ("0", "1", "3") else 0
-            last_give = f"GIVE {give_nr} {kind} {a[1]} {a[2]} {dur} 0 0"
+            last_give = f"GIVE {give_nr * 64} {kind} {a[1]} {a[2]} {dur} 0 0"
             conn.send(last_give)
+        elif a[0] == "bundel" and conn is not None and 3 <= len(a) <= 11 and len(a) % 2:
+            # Volgnummer : bundel x 64 + plek x 8 + aantal - 1 (transfers.cpp)
+            give_nr = globals().get("give_nr", 0) + 1
+            globals()["give_nr"] = give_nr
+            total = (len(a) - 1) // 2
+            for i in range(total):
+                conn.send(f"GIVE {give_nr * 64 + i * 8 + total - 1} 7 {a[1 + 2 * i]} {a[2 + 2 * i]} 0 0 0")
+        elif a[0] == "gerecht" and conn is not None and len(a) == 6:
+            give_nr = globals().get("give_nr", 0) + 1
+            globals()["give_nr"] = give_nr
+            conn.send(f"GIVK {give_nr * 64} {a[2]} {a[3]} 30 {a[4]} {a[5]} Item_Fruit_A")
+            conn.send(f"GIVE {give_nr * 64} 8 {a[1]} 1 0 0 0")
         elif a[0] == "give-again" and conn is not None and last_give:
             conn.send(last_give)
             log("nog eens:", last_give)
@@ -406,6 +531,16 @@ while True:
             elif a[1] == "antwoord" and len(a) >= 3 and a[2] in ("ja", "nee", "stil"):
                 tpa_answer = a[2]
                 log("vriend antwoordt voortaan:", tpa_answer)
+        elif a[0] == "kaart" and len(a) >= 2 and conn is not None:
+            if a[1] in ("weg", "dood"):
+                if map_enemy and a[1] == "dood":
+                    conn.send(f"LIFE {map_enemy[0]} 0")
+                map_enemy = None
+            elif mtx is not None:
+                far = float(a[2]) if len(a) > 2 else 8.0
+                night_serial = night_serial % 0xFFFFFF + 1
+                map_enemy = [f"{0xE0000000 | night_serial:08x}", a[1], (mtx[3] + mtx[2] * far, mtx[7], mtx[11] + mtx[10] * far), 0]
+                log(f"kaartvijand {map_enemy[0]} {a[1]} op", map_enemy[2])
         elif a[0] == "nacht" and len(a) >= 2 and conn is not None:
             if a[1] in ("weg", "dood", "stil"):
                 if night and a[1] != "stil":
@@ -426,6 +561,29 @@ while True:
                 parked[a[1]] = (mtx[3] + mtx[2] * d, mtx[7], mtx[11] + mtx[10] * d)
             last_park = 0
             log("geparkeerd:", parked)
+        elif a[0] in ("magneet", "stasis") and len(a) >= 2 and conn is not None:
+            kind = 1 if a[0] == "magneet" else 2
+            if a[1] == "los":
+                if rune:
+                    conn.send(rune_line(0, rune[1], rune[2]))
+                rune = rune_drop = None
+                conn.send("WPN 6 0 0 0 0 0 0 0 0 0 0 0 0 0")  # Slate weer weg
+            elif a[1] == "draai" and len(a) >= 4:
+                rune_swing = (float(a[2]), float(a[3]))
+            elif a[1] == "val" and rune and mtx is not None:
+                rune_drop = (mtx[3], mtx[11], mtx[7], mtx[7] + 7.0, time.time())
+            elif a[1] == "klap" and rune and rune[0] == 2 and mtx is not None:
+                x, y, z = rune[2]
+                fx, fz = (x - fixed[0], z - fixed[2]) if fixed else (mtx[2], mtx[10])
+                fl = math.hypot(fx, fz) or 1.0
+                conn.send(f"RIMP {rune[1]} {fx / fl * 400:.1f} 100 {fz / fl * 400:.1f} {x:.2f} {y:.2f} {z:.2f} 1 1 1 0 {stage}")
+            elif a[1] == "pak" and rune_last in rune_seen:
+                rune = [kind, rune_last, rune_seen[rune_last], time.time()]
+            elif len(a) >= 5:
+                rune = [kind, f"{int(a[1], 16):08x}", tuple(float(v) for v in a[2:5]), time.time()]
+            else:
+                log("kan niet: geen voorwerp bekend of vast")
+            log("rune van de vriend:", rune, rune_swing)
         elif a[0] == "vijand" and conn is not None:
             enemies.command(a[1] if len(a) > 1 else "")
         elif a[0] == "send" and conn is not None:
@@ -449,11 +607,22 @@ while True:
             last_hp = 0
         if now - last_hp > 1.0:
             conn.send(f"HP {hp[0]} {hp[1]}")
-            conn.send(f"GEAR {GEAR}")
+            if not mirror:
+                conn.send(f"GEAR {GEAR}")
             last_hp = now
         if night and now - night[3] >= 1.0:
             conn.send(night_line(1, 1000))  # hoog : de kopie houdt haar eigen leven
             night[3] = now
+        if rune:
+            holding = rune[0] == 1
+            rune_step(now)
+            if holding:  # Slate schuin voor zijn borst
+                conn.send(f"{SLATE} 1 0 0 0.10 0 1 0 1.25 0 0 1 0.55")
+        if map_enemy and now - map_enemy[3] >= 1.0:
+            x, y, z = map_enemy[2]
+            conn.send(f"EHAS {map_enemy[0]} {map_enemy[1]} 1000 1000 {x:.2f} {y:.2f} {z:.2f} {stage}")
+            conn.send(f"EDST {map_enemy[0]} 50")  # ver weg : Link krijgt de leiding, de kopie loopt en vecht zelf
+            map_enemy[3] = now
         if now - last_park > 1.0:
             last_park = now
             if parked.get("paard"):
@@ -496,6 +665,8 @@ while True:
             if globals().get("turn", 0):  # "turn GRADEN" : extra draaiing (richting van de geraakt-reactie testen)
                 a = math.radians(globals()["turn"])
                 ux, uz = ux * math.cos(a) + uz * math.sin(a), -ux * math.sin(a) + uz * math.cos(a)
-            conn.send(f"MTX {uz:.4f} 0 {ux:.4f} {px:.2f} 0 1 0 {py:.2f} {-ux:.4f} 0 {uz:.4f} {pz:.2f} 0 {stage}")
+            if not mirror:
+              conn.send(f"MTX {uz:.4f} 0 {ux:.4f} {px:.2f} 0 1 0 {py:.2f} {-ux:.4f} 0 {uz:.4f} {pz:.2f} "
+                      f"{MAGNE_ANIM if rune and rune[0] == 1 else 0} {stage}")
         enemies.step()
-    time.sleep(0.05)
+    time.sleep(0.015 if mirror else 0.05)

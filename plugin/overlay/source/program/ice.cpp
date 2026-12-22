@@ -411,7 +411,7 @@ namespace coop::ice {
         if (!coop::config::g_IceSync)
             return;
         PruneDying();
-        if (s_Frames % ScanEvery == 0)
+        if (s_Frames % ScanEvery == 1) /* niet samen met bommen en vijanden */
             ScanLocal(stage.m_Revision);
 #ifdef COOP_TEST_ICE_LOCAL
         {

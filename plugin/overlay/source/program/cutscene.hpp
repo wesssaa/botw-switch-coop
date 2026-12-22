@@ -25,6 +25,10 @@ namespace coop::cutscene {
        16 derniers retenus. */
     bool PlayedLocallySinceMs(const char* event, std::uint64_t sinceMs);
 
+    /* Er veranderde iets in de wereld dat een kort camera-moment kan starten : door onszelf of door de partner.
+       Alleen wie het deed ziet dat filmpje (ShortCameraFor). Tout fil. */
+    void NoteWorldChange(bool byPartner);
+
     /* Evenement en cours dans le jeu local : dialogue, cinematique, ouverture de coffre, objet recu...
        evt::Manager::hasActiveEvent (main+0x110df98 en 1.9.0, 55 appels) teste le pointeur
        d'evenement actif a mgr+0x1d2b8. False si le gestionnaire est illisible. Tout fil. */

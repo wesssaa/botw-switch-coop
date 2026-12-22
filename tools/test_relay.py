@@ -139,10 +139,12 @@ def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_s
                       "            raise OSError('accept simule')\n"
                       "        return super().accept()\n"
                       "socket.socket = FlakySocket\n")
-        command += ["-c", setup + "ns['main']()"]
+        command += ["-c", setup + "sys.exit(ns['main']())"]
     command += [os.path.join(RUN, "relay.py"), "--port", str(port)]
     if state is not None:
         command += ["--state", state]
+    if "--max-players" not in extra:
+        command += ["--max-players", "16"]   # veel tests gebruiken drie spelers ; de grens zelf : seat_tests
     command.extend(extra)
     env = dict(os.environ, BOTW_COOP_SHUTDOWN_STDIN="1") if shutdown_stdin else None
     errors = tempfile.TemporaryFile()
@@ -200,6 +202,441 @@ def rejected(port):
             return False
         except ConnectionResetError:
             return True
+
+
+def presence_tests(check):
+    """EHAS : kaartvijand die maar een speler heeft (plugin enemy_presence.hpp)."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(MTX)
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        line = "2f4244e6 Enemy_Chuchu_Junior 3 3 -700.5 178.0 1790.25 MainField"
+        a.send(f"EHAS {line}")
+        got = b.expect("EHAS")
+        check("vijand van de een gemeld aan de ander", got == f"EHAS {a.pid} {line}", got)
+        for bad in ("2f4244e6 Npc_Chuchu 3 3 0 0 0 MainField", "00000000 Enemy_Keese 1 1 0 0 0 MainField", "2f4244e6 Enemy_Keese 0 1 0 0 0 MainField",
+                    "2f4244e6 Enemy_Keese 2 1 0 0 0 MainField", "2f4244e6 Enemy_Keese 1 1 20000 0 0 MainField", "2f4244e6 Enemy_Keese 1 1 nan 0 0 MainField",
+                    "2f4244e6 Enemy_Keese 1 1 0 0 0 CDungeon/Dungeon036", "2f4244e6 Enemy_Keese 1 1 0 0 MainField"):
+            a.send(f"EHAS {bad}")
+        a.send("SAVED 21")
+        b.expect("SAVED")
+        check("ongeldige EHAS niet doorgegeven", not b.take("EHAS"), str(b.lines))
+        # Verslagen door B : meldt A hem daarna toch nog levend, dan hoort A dat, en B krijgt geen kopie.
+        b.send("LIFE 2f4244e6 0")
+        a.expect(f"LIFE {b.pid} 2f4244e6 0 ")
+        a.send(MTX)
+        a.send(f"EHAS {line}")
+        got = a.expect("LIFE 0 2f4244e6 ")
+        check("al verslagen vijand : de afzender hoort dat hij dood is", got == "LIFE 0 2f4244e6 0 MainField", got)
+        a.send("SAVED 22")
+        b.expect("SAVED")
+        check("... en de ander krijgt hem niet meer gemeld", not b.take("EHAS"), str(b.lines))
+        # Een skelet staat weer op : leven 0 is daar geen dood.
+        b.send("LIFE 0000beef 0")
+        a.expect(f"LIFE {b.pid} 0000beef 0 ")
+        a.send(MTX)
+        a.send("EHAS 0000beef Enemy_Bokoblin_Bone_Junior_AllDay 1 1 0 0 0 MainField")
+        check("skelet met leven 0 wordt gewoon weer gemeld", bool(b.expect("EHAS")) and not a.take("LIFE 0 "), str(a.lines))
+        # Bloedmaan : de vijand is er weer voor allebei.
+        a.send("FLAGR 1a2b3c4d 1")
+        b.expect("FLAGR")
+        a.send("FLAGR 1a2b3c4d 0")
+        a.pump(0.3)
+        a.send(MTX)
+        a.send(f"EHAS {line}")
+        got = b.expect("EHAS")
+        check("na de bloedmaan telt de oude dood niet meer", got == f"EHAS {a.pid} {line}", got)
+
+        # Ver weg en rustig : een paar meter verschil wisselt de leiding niet (sessie 22-12-2026 : 80 tegen 77 m).
+        def poses(ax, bx):
+            a.send(f"MTX 1 0 0 {ax} 0 1 0 0 0 0 1 0 0 MainField")
+            b.send(f"MTX 1 0 0 {bx} 0 1 0 0 0 0 1 0 0 MainField")
+            a.pump(0.05)
+            b.pump(0.05)
+
+        def report(ax, bx, seconds, enemy="cafe00a1"):
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                poses(ax, bx)
+                a.send(f"EMTX {enemy} {ax} 1 0 0 0 0 1 0 0 0 0 1 0")
+                b.send(f"EDST {enemy} {bx}")
+                a.pump(0.05)
+                b.pump(0.05)
+
+        poses(80, 90)
+        a.send("EMTX cafe00a1 80 1 0 0 0 0 1 0 0 0 0 1 0")
+        b.expect(f"EOWN {a.pid} cafe00a1 ")
+        report(80, 74, 6.0)
+        check("leiding : 6 m dichterbij op 80 m is te weinig om te wisselen", not b.take(f"EOWN {b.pid} cafe00a1 "), str(b.lines))
+        report(80, 60, 0.5)
+        check("leiding : duidelijk dichterbij wisselt wel", bool(b.take(f"EOWN {b.pid} cafe00a1 ")), str(b.lines))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def shared_item_tests(check):
+    """Kisten blijven per speler ; kleding (ARMR) en sleutelvoorwerpen (KITM) gaan in beide richtingen naar de ander."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(MTX)
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        for one, other, way in ((a, b, "host naar gast"), (b, a, "gast naar host")):
+            for line in ("ARMR Armor_043_Lower", "KITM Obj_Maracas"):
+                one.send(line)
+                got = other.expect(line[:4])
+                check(f"{line[:4]} {way}", got == f"{line[:4]} {one.pid} {line[5:]}", got)
+            one.pump(0.2)
+            check(f"... {way} : niet terug naar de afzender", not one.take("ARMR") and not one.take("KITM"), str(one.lines))
+            # Ander gebied (de een in een shrine) : komt ook aan.
+            one.send(f"{MTX_MATRIX} 0 CDungeon/Dungeon036")
+            one.send("ARMR Armor_043_Upper")
+            check(f"kleding {way} vanuit een shrine", other.expect("ARMR") == f"ARMR {one.pid} Armor_043_Upper", "")
+            one.send(MTX)
+        for bad in ("KITM Weapon_Sword_044", "KITM Item_Ore_A", "KITM Armor_043_Lower", "KITM Obj_X extra", "KITM Obj-X", "KITM", "ARMR Obj_Maracas"):
+            a.send(bad)
+        a.send("SAVED 23")
+        b.expect("SAVED")
+        check("inhoud van een kist (wapen, materiaal) gaat niet als kleding of sleutelvoorwerp mee",
+              not b.take("KITM") and not b.take("ARMR"), str(b.lines))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def mail_tests(tmp, check):
+    """Bevestigde bezorging : een gift, kleding of sleutelvoorwerp raakt nooit kwijt en komt nooit dubbel."""
+    state = os.path.join(tmp, "mail.json")
+    port = free_port()
+    relay = start_relay(port, state)
+    one, two, three = "1" * 32, "2" * 32, "3" * 32
+    peers = []
+    sword = "0 Weapon_Sword_001 1 1200 20 5"
+
+    def join(save, cap=True, nick=None):
+        p = Fake(port)
+        peers.append(p)
+        if nick:
+            p.send(f"NICK {nick}")
+        if save:
+            p.send(f"PROF {save}")
+        if cap:
+            p.send("CAP MAIL 1")
+        return p
+
+    def agree(giver, receiver, serial, item=sword, cook=None):
+        if cook:
+            giver.send(f"GIVK {serial} {cook}")
+            receiver.expect("GIVK")
+        giver.send(f"GIVE {serial} {item}")
+        receiver.expect("GIVE")
+        receiver.send(f"GIVR {giver.pid} {serial} 1")
+        giver.expect("GIVR")
+
+    def mail(p):
+        """(id, soort, afzender, inhoud) van het volgende bericht."""
+        return p.expect("MAIL").split(" ", 4)[1:]
+
+    def gone(p):
+        p.close()
+        peers.remove(p)
+        time.sleep(0.3)
+
+    try:
+        a = join(one)
+        check("post : eerste speler alleen, CAP MAIL 1", a.expect("CAP MAIL") == "CAP MAIL 1")
+        b = join(two)
+        check("... tweede erbij : allebei CAP MAIL 2", a.expect("CAP MAIL") == "CAP MAIL 2" and b.expect("CAP MAIL") == "CAP MAIL 2")
+
+        # Gewoon geven.
+        agree(a, b, 640)
+        a.send("GIVO 640")
+        got, taken = mail(b), mail(a)
+        check("gift vastgelegd : ontvanger krijgt GIVX, gever GIVT, zelfde voorwerp",
+              got[1:] == ["GIVX", str(a.pid), f"640 {sword}"] and taken[1:] == ["GIVT", str(b.pid), f"640 {sword}"], f"{got} {taken}")
+        a.send("GIVO 640")
+        a.pump(0.4)
+        b.pump(0.1)
+        check("... dezelfde gift nog eens vragen verandert niets", not a.take("MAIL") + a.take("GIVF") + b.take("MAIL") + b.take("GIVD"))
+        a.send(f"MACK {taken[0]}")
+        b.send(f"MACK {taken[0]}")   # niet zijn post
+        time.sleep(0.2)
+
+        # Ontvanger weg voor hij opsloeg : opnieuw, met hetzelfde nummer.
+        gone(b)
+        b = join(two)
+        again = mail(b)
+        check("ontvanger valt weg voor zijn save : dezelfde post opnieuw", again[:2] == got[:2] and again[3] == got[3], str(again))
+        b.send(f"MACK {again[0]}")
+        time.sleep(0.2)
+        gone(b)
+        b = join(two)
+        b.pump(0.5)
+        check("... en na MACK nooit meer", not b.take("MAIL"), str(b.lines))
+
+        # Ontvanger valt weg na zijn ja, voor het besluit.
+        agree(a, b, 704)
+        gone(b)
+        a.take("BYE")
+        a.send("GIVO 704")
+        taken = mail(a)
+        b = join(two)
+        got = mail(b)
+        check("ontvanger weg na zijn ja : de gift wacht op hem", taken[1] == "GIVT" and got[1] == "GIVX" and got[3] == f"704 {sword}", f"{taken} {got}")
+        a.send(f"MACK {taken[0]}")
+        b.send(f"MACK {got[0]}")
+
+        # Gever valt weg na het besluit, voor hij iets hoorde.
+        agree(a, b, 768)
+        a.send("GIVO 768")
+        got = mail(b)
+        gone(a)
+        a = join(one)
+        taken = mail(a)
+        check("gever weg na het besluit : hij moet het nog steeds afgeven", taken[1] == "GIVT" and taken[3] == f"768 {sword}", str(taken))
+        a.send("GIVO 768")
+        a.pump(0.3)
+        check("... zijn herhaalde vraag telt niet dubbel", not a.take("GIVF") + a.take("MAIL"))
+
+        # Server valt om : post en vastgelegde gift staan in het bestand.
+        relay.kill()
+        relay.wait()
+        for p in list(peers):
+            gone(p)
+        relay = start_relay(port, state)
+        b, a = join(two), join(one)
+        got2, taken2 = mail(b), mail(a)
+        check("server omgevallen : allebei nog dezelfde post", (got2[0], taken2[0]) == (got[0], taken[0]), f"{got2} {taken2}")
+        a.send("GIVO 768")
+        a.pump(0.3)
+        check("... en de gift is nog steeds een keer vastgelegd", not a.take("GIVF") + a.take("MAIL"))
+        a.send(f"MACK {taken2[0]}")
+        b.send(f"MACK {got2[0]}")
+
+        # Wat niet door mag gaan.
+        a.send("GIVO 832")
+        check("gift zonder aanbod : GIVF", a.expect("GIVF") == "GIVF 832")
+        a.send(f"GIVE 896 {sword}")
+        b.expect("GIVE")
+        a.send("GIVO 896")
+        check("... zonder ja : GIVF", a.expect("GIVF") == "GIVF 896")
+        b.send(f"GIVR {a.pid} 896 0")
+        a.expect("GIVR")
+        b.send(f"GIVR {a.pid} 896 1")
+        a.expect("GIVR")
+        a.send("GIVO 896")
+        check("... na een nee : GIVF", a.expect("GIVF") == "GIVF 896")
+        agree(a, b, 960)
+        a.send("GIVD 960 0 0")
+        b.expect("GIVD")
+        a.send("GIVO 960")
+        check("... ingetrokken : GIVF", a.expect("GIVF") == "GIVF 960")
+        for bad in ("GIVO", "GIVO x", "GIVO 0", "GIVO -5", "GIVO 99999999999", "MACK", "MACK zz", "MACK 0123456789abcdef", "CAP MAIL 9"):
+            a.send(bad)
+        a.pump(0.3)
+        b.pump(0.1)
+        check("... foute regels doen niets", not a.take("GIVF") + a.take("MAIL") + b.take("MAIL") and relay.poll() is None)
+
+        # Gekookt gerecht : ingredienten blijven erbij.
+        cook = "20 300 45 3 2 Item_Fruit_A Item_Meat_01"
+        agree(a, b, 1024, "8 Item_Cook_A_01 1 0 0 0", cook)
+        a.send("GIVO 1024")
+        got, taken = mail(b), mail(a)
+        check("gekookt gerecht : hartjes, effect en ingredienten in de post", got[3] == f"1024 8 Item_Cook_A_01 1 0 0 0 {cook}" and taken[3] == got[3], str(got))
+        a.send(f"MACK {taken[0]}")
+        b.send(f"MACK {got[0]}")
+
+        # Kleding en sleutelvoorwerpen, ook als de ander er niet is.
+        a.send("ARMR Armor_043_Lower")
+        got = mail(b)
+        b.pump(0.3)
+        check("kleding als post, niet ook nog als gewone regel", got[1:] == ["ARMR", str(a.pid), "Armor_043_Lower"] and not b.take("ARMR"), str(got))
+        b.send(f"MACK {got[0]}")
+        gone(b)
+        for _ in range(2):
+            a.send("KITM Obj_Maracas")
+        time.sleep(0.3)
+        gone(a)
+        b = join(two)
+        got = mail(b)
+        b.pump(0.3)
+        check("sleutelvoorwerp van toen je er niet was, precies een keer", got[1:] == ["KITM", "0", "Obj_Maracas"] and not b.take("MAIL"), str(got))
+        b.send(f"MACK {got[0]}")
+
+        # Oudere plugin naast een nieuwe : zoals vroeger.
+        a = join(one)
+        old = join(None, cap=False)
+        a.expect("CAP MAIL")
+        a.send("KITM Obj_Kologu")
+        check("oudere plugin krijgt de gewone regel", old.expect("KITM") == f"KITM {a.pid} Obj_Kologu")
+        b.expect("MAIL")
+        agree(a, old, 1088)
+        a.send("GIVO 1088")
+        check("gift aan een oudere plugin : gewoon GIVD, de gever geeft het af",
+              old.expect("GIVD") == f"GIVD {a.pid} 1088 {old.pid} 1" and mail(a)[1] == "GIVT")
+        agree(a, old, 1152)
+        gone(old)
+        a.send("GIVO 1152")
+        check("... is die weg, dan gaat het niet door", a.expect("GIVF") == "GIVF 1152")
+        old = join(None, cap=False)
+        a.take("GIVE")
+        old.send(f"GIVE 5 {sword}")
+        a.expect("GIVE")
+        a.send(f"GIVR {old.pid} 5 1")
+        old.expect("GIVR")
+        old.send(f"GIVD 5 {a.pid} 1")
+        check("gift van een oudere plugin : gewoon GIVD", a.expect("GIVD") == f"GIVD {old.pid} 5 {a.pid} 1")
+
+        # Zelfde save op twee verbindingen : de nieuwste krijgt de post, de andere hoort dat.
+        twin = join(one)
+        check("zelfde save nog eens : oude verbinding uit", a.expect("CAP MAIL 0") == "CAP MAIL 0" and twin.expect("CAP MAIL 2") == "CAP MAIL 2")
+        check("... met de open post", mail(twin)[1] == "GIVT")
+        a.send("GIVO 1152")
+        check("... en de oude legt niets meer vast", a.expect("GIVF") == "GIVF 1152")
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+    # Kapot of vreemd bestand : alleen geldige post telt.
+    good = ["0123456789abcdef", "KITM", "", "Obj_Maracas"]
+    with open(state, "w", encoding="utf-8") as f:
+        json.dump({"flags": [], "mail": {one: [good, ["x", "KITM", "", "Obj_A"], ["0123456789abcde0", "PAD", "", "1"], 5,
+                                               ["0123456789abcde1", "KITM", "", "Obj_A\nHP 1 1"], ["0123456789abcde2", "KITM", "", 3]],
+                                        "kort": [good], two: "niets"}, "gifts_done": [3, "x", f"{one}:7"]}, f)
+    port = free_port()
+    relay = start_relay(port, state, limits={"MAX_MAILS": 3, "MAIL_WINDOW": 2, "MAX_MAIL_SAVES": 2})
+    peers = []
+    try:
+        a = join(one)
+        first = mail(a)
+        a.pump(0.3)
+        check("kapot bestand : alleen de geldige post", first[0] == good[0] and not a.take("MAIL"), str(a.lines))
+        b = join(three)
+        b.expect("CAP MAIL")
+        b.send("CAP MAIL 1")
+        b.send("ARMR Armor_001_Head")
+        b.send("ARMR Armor_002_Head")
+        b.send("ARMR Armor_003_Head")
+        second = mail(a)
+        a.pump(0.3)
+        check("hooguit een paar tegelijk onderweg", not a.take("MAIL"), str(a.lines))
+        a.send(f"MACK {first[0]}")
+        third = mail(a)
+        check("... daarna de volgende, in volgorde", (second[3], third[3]) == ("Armor_001_Head", "Armor_002_Head"), f"{second} {third}")
+        agree(b, a, 64)
+        a.send(f"MACK {second[0]}")
+        for name in ("Armor_004_Head", "Armor_005_Head", "Armor_006_Head"):
+            b.send(f"ARMR {name}")
+        time.sleep(0.2)
+        b.send("GIVO 64")
+        check("bus vol : de gift gaat niet door, niets kwijt", b.expect("GIVF") == "GIVF 64" and relay.poll() is None)
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def quest_tests(tmp, check):
+    """Queststappen (FLAG) in beide richtingen, ook na opnieuw verbinden ; beloning (QRWD) hoort bij de stap."""
+    port = free_port()
+    state = os.path.join(tmp, "quests.json")
+    with open(os.path.join(tmp, "quests.niet-delen.txt"), "w", encoding="utf-8") as f:
+        f.write("0badf1a6 # niet delen\n")
+    relay = start_relay(port, state)
+    peers = []
+
+    def enter():
+        p = Fake(port)
+        peers.append(p)
+        p.send(MTX)
+        return p
+
+    try:
+        a, b = enter(), enter()
+        a.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        for one, other, flag, item, way in ((a, b, "11110001", "Item_Ore_A 7 0 3", "host naar gast"),
+                                            (b, a, "11110002", "Weapon_Sword_044 0 1400 1", "gast naar host")):
+            one.send(f"FLAG {flag} 1")
+            check(f"queststap {way}", other.expect("FLAG") == f"FLAG {one.pid} {flag} 1", "")
+            one.send(f"QRWD {flag} {item}")
+            check(f"questbeloning {way}", other.expect("QRWD") == f"QRWD {one.pid} {flag} {item}", "")
+        # Allebei dezelfde stap gedaan : de beloning van de tweede is dubbel. Twee keer hetzelfde ook.
+        b.send("QRWD 11110001 Item_Ore_B 7 0 5")
+        a.send("QRWD 11110001 Item_Ore_A 7 0 3")
+        for bad in ("QRWD 0badf1a6 Item_Ore_A 7 0 1", "QRWD 0 Item_Ore_A 7 0 1", "QRWD 11110003 Armor_001_Head 4 0 1",
+                    "QRWD 11110003 Item_Ore_A 7 0 0", "QRWD 11110003 Item_Ore_A 7 0 1000", "QRWD 11110003 Item_Ore_A 7 0 1_0",
+                    "QRWD 11110003 Item_Ore_A 7 -5 1", "QRWD 11110003 Item-Ore 7 0 1", "QRWD 11110003 Item_Ore_A 7 0"):
+            a.send(bad)
+        a.send("SAVED 23")
+        b.expect("SAVED")
+        b.send("SAVED 24")
+        a.expect("SAVED")
+        check("dubbele, niet gedeelde en ongeldige questbeloning geweigerd", not a.take("QRWD") and not b.take("QRWD"),
+              str(a.lines + b.lines))
+
+        def full_state(p):
+            p.send("STATE")
+            p.expect("STATEEND")
+            return [x for x in p.lines if x.startswith(("FLAG ", "QRWD "))]
+
+        wanted = {"FLAG 0 11110001 1", "FLAG 0 11110002 1", "QRWD 0 11110001 Item_Ore_A 7 0 3",
+                  "QRWD 0 11110002 Weapon_Sword_044 0 1400 1"}
+        b.close()
+        b = enter()
+        got = full_state(b)
+        check("na opnieuw verbinden : alle queststappen met hun beloning", set(got) == wanted, str(got))
+        check("... de stap komt voor zijn beloning", max(i for i, x in enumerate(got) if x.startswith("FLAG"))
+              < min(i for i, x in enumerate(got) if x.startswith("QRWD")), str(got))
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                with open(state, encoding="utf-8") as f:
+                    if len(json.load(f).get("quest_rewards", [])) == 2:
+                        break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.2)
+        for p in peers:
+            p.close()
+        peers.clear()
+        relay.kill()
+        relay.wait()
+        # Een kapotte regel in het bestand mag niets breken.
+        with open(state, encoding="utf-8") as f:
+            data = json.load(f)
+        data["quest_rewards"] += [["J1", "xx"], ["J1"], 5, ["J1", "11110009 Item_Ore_A 7 0"]]
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        relay = start_relay(port, state)
+        c = enter()
+        got = full_state(c)
+        check("na een nieuwe start van de server : queststappen en beloningen er nog", set(got) == wanted, str(got))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
 
 
 def night_enemy_tests(check):
@@ -476,6 +913,44 @@ def robustness_tests(tmp, check):
         relay.kill()
         relay.wait()
 
+    # Voorwerpen die vanzelf terugkomen (FLAGL) : meteen doorgegeven, elke keer opnieuw, nooit blijvend bewaard.
+    port = free_port()
+    state = os.path.join(tmp, "picked.json")
+    with open(state, "w", encoding="utf-8") as f:
+        json.dump({"flags": ["00000def", "00000abc"], "moon_flags": []}, f)
+    relay = start_relay(port, state, limits={"PICKED_LIFETIME": 3.0})
+    peers = []
+    try:
+        time.sleep(0.3)
+        a, b = Fake(port), Fake(port)
+        peers = [a, b]
+        for peer in peers:
+            peer.send("STATE")
+            peer.expect("STATEEND")
+            peer.take("FLAG")
+        a.send("FLAGL 00000def 1")
+        first = b.expect("FLAGL")
+        b.send("FLAGL 00000def 1")
+        second = a.expect("FLAGL")
+        check("voorwerp dat terugkomt : elke keer doorgegeven", (first, second) == (f"FLAGL {a.pid} 00000def 1", f"FLAGL {b.pid} 00000def 1"),
+              f"{first} / {second}")
+        a.send("FLAGL zz 1\nFLAGL 00000bad 0")
+        a.send("STATE")
+        a.expect("STATEEND")
+        lines = a.take("FLAG")
+        check("net gepakt : ook na opnieuw laden weg, en uit het blijvende geheugen", sorted(lines) == ["FLAG 0 00000abc 1", "FLAGL 0 00000def 1"], str(lines))
+        time.sleep(3.2)
+        a.send("STATE")
+        end = a.expect("STATEEND")
+        lines = a.take("FLAG")
+        check("later mag het voorwerp terug zijn", lines == ["FLAG 0 00000abc 1"] and end == "STATEEND 1", f"{lines} {end}")
+        check("onzin en 0 niet doorgegeven", not any("bad" in l or "zz" in l for l in b.take("FLAGL")))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
     # La file de --lag est soumise a la meme borne, avant que ses lignes soient exigibles.
     port = free_port()
     relay = start_relay(port, os.path.join(tmp, "lag_bound.json"), "--lag", "1000", limits={"MAX_OUTPUT": 1024})
@@ -509,6 +984,10 @@ def robustness_tests(tmp, check):
         b.send(MTX)
         b.send("STATE")
         b.expect("STATEEND")
+        # Boog in de hand, spannen en schieten in een pakket (nl.7.11) : alles komt aan, op volgorde.
+        a.sock.sendall(b"ACT 244\nACT 8\nACT 9\nACT 1\nACT 2\n")
+        check("vijf acties in een pakket komen op volgorde aan",
+              [b.expect("ACT") for _ in range(5)] == [f"ACT {a.pid} {n}" for n in (244, 8, 9, 1, 2)])
         for kind in ("FLAG", "FLAGR", "LIFE"):
             a.sock.sendall("".join(f"{kind} {i:08x} 1\n" for i in range(12)).encode("ascii"))
             a.send("ACT 1")
@@ -659,6 +1138,8 @@ def resume_tests(tmp, check):
         relay.stdin.flush()
         check("SHUTDOWN termine le relais apres remplacement du fichier d'etat",
               relay.wait(timeout=5) == 0 and os.path.exists(state) and not os.path.exists(state + ".tmp"))
+        if os.name == "nt":
+            busy_state_tests(tmp, check)
     finally:
         for peer in peers:
             peer.close()
@@ -767,6 +1248,11 @@ def lease_stop_tests(check):
                 b.lines.clear()
             return changes, leader
 
+        # A eerst : komt B toevallig voor A binnen, dan leidt B terecht de eerste LEASE_HOLD (1,5 s).
+        a.send(pose(5))
+        a.send(enemy)
+        a.expect(f"EOWN {a.pid} cafe0071 ")
+        b.lines.clear()
         changes, leader = play(1.0)
         # Komt B toevallig het eerst aan, dan verbetert de relay die eerste keuze meteen (LEASE_FIRST).
         check("leiding : de dichtstbijzijnde speler leidt, binnen een halve seconde na de eerste keuze",
@@ -1082,83 +1568,188 @@ def life_scene_tests(check):
 
 
 def world_event_tests(check):
-    """Omgehakte bomen (TREE) en aangestoken vuren (TRCH ... 1) : een keer door, nooit terug, onthouden voor wie later komt."""
+    """Omgehakte bomen (TREE), kapotte voorwerpen (ODEL ... 1) en vuren (TRCH ... 1) : een keer door, nooit terug. Wat weg is
+    blijft weg, voor allebei, bij elke STATE en na een herstart, tot de bloedmaan. Een vuur verloopt."""
     port = free_port()
-    relay = start_relay(port, None, limits={"MAX_FELLED": 3, "MAX_FIRES": 2, "FELLED_LIFETIME": 4.0, "FIRE_LIFETIME": 4.0})
+    folder = tempfile.mkdtemp()
+    state = os.path.join(folder, "state.json")
+    limits = {"MAX_GONE": 3, "MAX_FIRES": 2, "FIRE_LIFETIME": 4.0}
+    relay = start_relay(port, state, limits=limits)
     peers = []
+    kinds = ("TREE", "ODEL", "TRCH", "TRNK")
+    clear = ["TREE 0 0 0 0 0", "ODEL 0 0"]
+    home, shrine = f"{MTX_MATRIX} 0 MainField", f"{MTX_MATRIX} 0 CDungeon/Dungeon036"
 
-    def join():
+    def join(scene=home):
         peers.append(Fake(port))
+        peers[-1].send(scene)
         return peers[-1]
 
-    def stored(peer):
-        """Wat de relay in STATE teruggeeft aan bomen en vuren."""
+    def world(peer):
+        return [line for kind in kinds for line in peer.take(kind)]
+
+    def stored(peer, scene=home):
+        """Wat de relay in STATE teruggeeft ; eerst altijd "lijst leegmaken"."""
         peer.pump(0.2)
-        peer.take("TREE"), peer.take("TRCH")
+        world(peer)
+        peer.send(scene)
         peer.send("STATE")
         peer.expect("STATEEND")
-        return peer.take("TREE") + peer.take("TRCH")
+        got = world(peer)
+        cleared = all(line in got for line in clear) and next(line for line in got if line.startswith("TREE")) == clear[0]
+        return [line for line in got if line not in clear] if cleared else ["GEEN LEGE LIJST VOORAF"] + got
 
     try:
         a, b = join(), join()
-        a.send("TREE 11223344 0.5 0 -0.8\nTRCH 55667788 1\nTRCH 99aabbcc\nODEL 5e6f7a8b\nSAVED 1")
+        a.send("TREE 11223344 0.5 0 -0.8\nTRNK 11223344\nODEL 5e6f7a8b\nODEL 5e6f7a8c 1\nTRCH 55667788 1\nTRCH 99aabbcc\nSAVED 1")
         b.expect("SAVED")
-        got = b.take("TREE") + b.take("TRCH")
-        check("boom en vuur : precies een keer bij de ander",
-              got == [f"TREE {a.pid} 11223344 0.5 0 -0.8", f"TRCH {a.pid} 55667788 1", f"TRCH {a.pid} 99aabbcc"], str(got))
+        got = world(b)
+        check("wereld : boom, stam, voorwerp en vuur precies een keer bij de ander",
+              got == [f"TREE {a.pid} 11223344 0.5 0 -0.8", f"ODEL {a.pid} 5e6f7a8b", f"ODEL {a.pid} 5e6f7a8c 1",
+                      f"TRCH {a.pid} 55667788 1", f"TRCH {a.pid} 99aabbcc", f"TRNK {a.pid} 11223344"], str(got))
         b.send("SAVED 2")
         a.expect("SAVED")
-        check("boom en vuur : niet terug naar de afzender", not a.take("TREE") and not a.take("TRCH"), str(a.lines))
+        got = world(a)
+        check("wereld : niets terug naar de afzender", not got, str(got))
 
+        gone = ["TREE 0 11223344 0.5 0 -0.8", "ODEL 0 5e6f7a8c 1"]
         c = join()
         got = stored(c)
-        check("later aankomen : krijgt de boom en het houtvuur, niet de raadselfakkel",
-              got == ["TREE 0 11223344 0.5 0 -0.8", "TRCH 0 55667788 1"] and not c.take("ODEL"), str(got))
+        check("later aankomen : boom, kapot voorwerp en houtvuur ; geen stam, los voorwerp of raadselfakkel",
+              got == gone + ["TRCH 0 55667788 1"], str(got))
+        got = stored(a)
+        check("doodgaan of laden : ook wie zelf hakte krijgt de lijst terug", got[:2] == gone, str(got))
+        got = stored(a)
+        check("doodgaan of laden : elke keer opnieuw", got[:2] == gone, str(got))
         a.send("TROF 55667788\nSAVED 3")
         c.expect("SAVED")
         got = stored(c)
-        check("later aankomen : een gedoofd vuur wordt vergeten", got == ["TREE 0 11223344 0.5 0 -0.8"], str(got))
+        check("later aankomen : een gedoofd vuur wordt vergeten", got == gone, str(got))
 
-        # Grens : de oudste gaat eruit, opnieuw melden maakt hem weer de nieuwste.
-        a.send("TREE a1 0 0 0\nTREE a2 0 0 0\nTREE 11223344 1 0 0\nTREE a3 0 0 0\nTRCH b1 1\nTRCH b2 1\nTRCH b3 1\nSAVED 4")
-        c.expect("SAVED")
-        got = stored(c)
-        check("later aankomen : vol, dan gaat de oudste eruit",
-              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "TRCH 0 b2 1", "TRCH 0 b3 1"], str(got))
-
-        for bad in ("TREE a4", "TREE a4 0 0", "TREE a4 nan 0 0", "TREE a4 1e9 0 0", "TREE 0 0 0 0", "TREE -1 0 0 0",
-                    "TREE zz 0 0 0", "TREE a4 0 0 0 0", "TRCH b4 2", "TRCH b4 x", "TROF b3 1"):
-            a.send(bad)
-        a.send("SAVED 5")
-        c.take("TROF")   # het doven van hierboven
-        c.expect("SAVED")
-        got = c.take("TREE") + c.take("TRCH") + c.take("TROF")
-        check("boom en vuur : ongeldige regels niet doorgegeven", not got, str(got))
-        check("boom en vuur : ongeldige regels niet onthouden", len(stored(c)) == 5, "")
-
-        # Bloedmaan : alles groeit weer aan.
-        a.send("TIME 10.0 5 0 2500.0\nTIME 11.0 5 0 1.0\nSAVED 6")
-        c.expect("SAVED")
-        got = stored(c)
-        check("later aankomen : na een bloedmaan is alles vergeten", not got, str(got))
-        a.send("TREE c1 0 0 0\nTRCH c2 1\nSAVED 7")
-        c.expect("SAVED")
-        check("later aankomen : na de bloedmaan wordt weer onthouden", len(stored(c)) == 2, "")
-        a.send("FLAGR bb000001 0\nSAVED 8")
-        c.expect("SAVED")
-        check("later aankomen : teruggezette bloedmaanvlag vergeet ook alles", not stored(c), "")
-
-        a.send("TREE d1 0 0 0\nTRCH d2 1\nSAVED 9")
+        a.send("TRCH b9 1\nSAVED 3")
         c.expect("SAVED")
         before = len(stored(c))
         time.sleep(4.2)
         got = stored(c)
-        check("later aankomen : verlopen bomen en vuren niet meer gegeven", before == 2 and not got, f"{before} {got}")
+        check("later aankomen : een vuur verloopt, een omgehakte boom niet", before == 3 and got == gone, f"{before} {got}")
+
+        a.send("FLAGR bb000001 0\nSAVED 4")
+        c.expect("SAVED")
+        got = stored(c)
+        check("oudere save geladen : een teruggezette vlag zonder bloedmaan vergeet niets", got == gone, str(got))
+
+        # Doodgaan en vanaf de laatste save verder, met een oudere timer en tijd : niets komt terug, bij niemand.
+        def after_death(name, *times):
+            for line in times:
+                a.send(line)
+            a.send("SAVED 4")
+            c.expect("SAVED")
+            wiped = world(c)
+            back, other = stored(a), stored(c)
+            check(f"doodgaan : {name}, dan blijft alles bij allebei weg", not wiped and back == gone and other == gone,
+                  f"{wiped} {back} {other}")
+        after_death("save van even terug", "TIME 200.0 3 0 300.0", "TIME 20.0 3 0 100.0")
+        after_death("save van voor de vorige bloedmaan", "TIME 200.0 3 0 2400.0", "TIME 20.0 1 0 50.0")
+        a.close()
+        c.expect(f"BYE {a.pid}")
+        a = join()
+        got = stored(a)
+        check("opnieuw verbinden : de lijst komt terug", got == gone, str(got))
+
+        # Grens : de oudste gaat eruit, opnieuw melden maakt hem weer de nieuwste.
+        a.send("TREE a1 0 0 0\nTREE a2 0 0 0\nTREE 11223344 1 0 0\nTREE a3 0 0 0\nTRCH b1 1\nTRCH b2 1\nTRCH b3 1\nSAVED 5")
+        c.expect("SAVED")
+        got = stored(c)
+        check("later aankomen : vol, dan gaat de oudste eruit",
+              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "ODEL 0 5e6f7a8c 1", "TRCH 0 b2 1", "TRCH 0 b3 1"],
+              str(got))
+
+        for bad in ("TREE a4", "TREE a4 0 0", "TREE a4 nan 0 0", "TREE a4 1e9 0 0", "TREE 0 0 0 0", "TREE -1 0 0 0",
+                    "TREE zz 0 0 0", "TREE a4 0 0 0 0", "TRNK 0", "TRNK zz", "TRNK a4 1", "ODEL 0", "ODEL 0 1", "ODEL a4 2",
+                    "ODEL a4 x", "ODEL -1 1", "TRCH b4 2", "TRCH b4 x"):
+            a.send(bad)
+        a.send("SAVED 6")
+        c.expect("SAVED")
+        got = world(c)
+        check("wereld : ongeldige regels niet doorgegeven", not got, str(got))
+        check("wereld : ongeldige regels niet onthouden", len(stored(c)) == 6, "")
+
+        # Schrijn : geldt zolang er iemand binnen is ; wie er alleen in komt, vindt een nieuwe zaal.
+        a.send(shrine)
+        a.send("ODEL d1 1\nSAVED 7")
+        c.expect("SAVED")
+        got = [line for line in stored(c) if line.startswith("ODEL")]
+        check("schrijn : wie buiten is krijgt het niet in zijn lijst", got == ["ODEL 0 5e6f7a8c 1"], str(got))
+        a.send(shrine)
+        got = [line for line in stored(b, shrine) if line.startswith("ODEL")]
+        check("schrijn : later binnen, dan is het ook daar kapot", got == ["ODEL 0 5e6f7a8c 1", "ODEL 0 000000d1 1"], str(got))
+        a.send(home)
+        b.send(home)
+        a.pump(0.2)
+        got = [line for line in stored(b, shrine) if line.startswith("ODEL")]
+        check("schrijn : iedereen eruit en alleen weer erin, dan staat alles er weer", got == ["ODEL 0 5e6f7a8c 1"], str(got))
+
+        # Herstart van de relay : de open wereld blijft bewaard.
+        time.sleep(6.0)
+        for peer in peers:
+            peer.close()
+        peers.clear()
+        relay.kill()
+        relay.wait()
+        with open(state, encoding="utf-8") as f:
+            saved = json.load(f)
+        saved["felled"] += ["zz 0 0 0", "a9 0 0", 7]
+        saved["broken"] += ["nee", None]
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+        relay = start_relay(port, state, limits=dict(limits, MAX_GONE=10))
+        a, c = join(), join()
+        got = stored(c)
+        check("herstart : bomen en kapotte voorwerpen teruggelezen, onzin overgeslagen",
+              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "ODEL 0 5e6f7a8c 1"], str(got))
+
+        # Bloedmaan : alles groeit weer aan, ook bij wie hem zelf nog niet had.
+        a.send("TIME 10.0 5 0 2500.0\nTIME 11.0 5 0 1.0\nSAVED 8")
+        c.expect("SAVED")
+        a.pump(0.3)
+        got = world(c)
+        check("bloedmaan : beide spelers maken hun lijst leeg", got == clear and world(a) == clear, str(got))
+        got = stored(c)
+        check("bloedmaan : daarna is alles vergeten", not got, str(got))
+        c.send("TIME 10.5 5 0 2500.0\nSAVED 9")
+        a.expect("SAVED")
+        a.send(home)
+        a.send("TREE c1 0 0 0\nODEL c3 1\nTRCH c2 1\nSAVED 9")
+        c.expect("SAVED")
+        check("bloedmaan : daarna wordt weer onthouden", len(stored(c)) == 3, "")
+        c.send("TIME 12.0 5 0 2.0\nSAVED 10")
+        a.expect("SAVED")
+        got = stored(a)
+        check("bloedmaan : die van de tweede speler wist niet nog eens", len(got) == 3, str(got))
+
+        # c valt weg voor zijn eigen bloedmaan en komt pas dagen later terug : wat intussen omging blijft om.
+        c.send("TIME 13.0 5 0 2500.0\nSAVED 11")
+        a.expect("SAVED")
+        c.close()
+        a.expect(f"BYE {c.pid}")
+        a.send("TIME 14.0 12 0 2500.0\nTIME 15.0 12 0 1.0\nSAVED 11")
+        a.pump(0.3)
+        a.send(home)
+        a.send("TREE d1 0 0 0\nODEL d3 1\nTIME 20.0 15 0 1100.0\nSAVED 11")
+        a.pump(0.3)
+        c = join()
+        got = stored(c)
+        check("bloedmaan : na een nieuwe wordt weer onthouden", got == ["TREE 0 d1 0 0 0", "ODEL 0 000000d3 1"], str(got))
+        c.send("TIME 21.0 15 0 2500.0\nTIME 22.0 15 0 1.0\nSAVED 12")
+        a.expect("SAVED")
+        got = stored(a)
+        check("bloedmaan : wie dagen weg was wist met zijn late bloedmaan niets", got == ["TREE 0 d1 0 0 0", "ODEL 0 000000d3 1"], str(got))
     finally:
         for peer in peers:
             peer.close()
         relay.kill()
         relay.wait()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def campfire_tests(check):
@@ -2254,6 +2845,312 @@ def rupee_tests(tmp, check):
         relay.wait()
 
 
+def friendly_fire_tests(check):
+    """De host kiest (--friendly-fire) : iedereen hoort de keuze na WELCOME, en uit houdt treffers tegen."""
+    for value, extra in (("0", ()), ("0", ("--friendly-fire", "0")), ("1", ("--friendly-fire", "1"))):
+        port = free_port()
+        relay = start_relay(port, None, *extra)
+        try:
+            a, b = Fake(port, password=""), Fake(port, password="")
+            rules = [p.expect("RULE FF ") for p in (a, b)]
+            check(f"RULE FF {value} voor iedereen ({' '.join(extra) or 'standaard'})", rules == [f"RULE FF {value}"] * 2, str(rules))
+            for kind in (1, 2, 3, 4):
+                a.send(f"PVP {kind} 22")
+            a.send("SAVED 0")
+            b.expect("SAVED")
+            got = b.take("PVP")
+            wanted = [f"PVP {a.pid} {k} 22" for k in ((1, 2, 3, 4) if value == "1" else (4,))]
+            check(f"treffers bij RULE FF {value}", got == wanted, str(got))
+            a.close()
+            b.close()
+        finally:
+            relay.kill()
+            relay.wait()
+
+
+def rescue_tests(tmp, check):
+    """De wachttijd hoort bij de redder ; de relay is de waarheid, ook na opnieuw verbinden of een herstart."""
+    state = os.path.join(tmp, "rescue.json")
+    limits = {"RESCUE_DELAY": 30.0, "STATE_SAVE_TICKS": 1}
+    port = free_port()
+
+    def join(name):
+        player = Fake(port, password="")
+        player.expect("WELCOME")
+        player.send(f"NICK {name.encode().hex()}")
+        return player
+
+    def left(player, pid):
+        """Laatst gemelde stand van de klok van pid."""
+        player.pump(0.5)
+        got = [int(l.split()[2]) for l in player.take(f"RCLK {pid} ")]
+        return got[-1] if got else None
+
+    relay = start_relay(port, state, limits=limits)
+    try:
+        a = join("Een")
+        b = join("Twee")
+        check("redden : bij binnenkomst staan beide klokken op 0",
+              [left(p, q.pid) for p in (a, b) for q in (a, b)] == [0, 0, 0, 0])
+        a.send("SAVED 12")
+        got = b.expect("SAVED")
+        check("redding doorgegeven aan de redder", got == f"SAVED {a.pid} 12", got)
+        clocks = [left(p, b.pid) for p in (a, b)]
+        check("de klok loopt bij de redder, en beiden zien hem", all(c is not None and 28 <= c <= 30 for c in clocks), str(clocks))
+        check("de geredde kan zelf nog redden", left(a, a.pid) is None and left(b, a.pid) is None)
+        b.send("SAVED 0")
+        clocks = [left(p, a.pid) for p in (a, b)]
+        check("andersom loopt een eigen klok", all(c is not None and 28 <= c <= 30 for c in clocks), str(clocks))
+
+        b.close()
+        a.expect("BYE")
+        time.sleep(1.2)
+        b = join("Twee")
+        again = left(b, b.pid)
+        check("opnieuw verbinden zet de klok niet terug", again is not None and 20 <= again <= 29, str(again))
+
+        # Nieuwe lijn terwijl de oude nog openstaat : zelfde bijnaam twee keer, daarna weer uniek.
+        ghost, b = b, join("Twee")
+        b.pump(0.3)
+        b.take("RCLK")
+        ghost.close()
+        again = left(b, b.pid)
+        check("klok terug zodra de oude lijn weg is", again is not None and 15 <= again <= 29, str(again))
+        time.sleep(0.6)
+        for player in (a, b):
+            player.close()
+    finally:
+        relay.kill()
+        relay.wait()
+    with open(state, encoding="utf-8") as f:
+        text = f.read()
+    check("geen bijnaam in het geheugenbestand", "Twee" not in text and "Twee".encode().hex() not in text and len(json.loads(text)["rescues"]) == 2, text)
+
+    relay = start_relay(port, state, limits=limits)
+    try:
+        b = join("Twee")
+        again = left(b, b.pid)
+        check("herstart van de relay houdt de klok", again is not None and 10 <= again <= 28, str(again))
+        other = join("Drie")
+        check("een andere speler begint op 0", left(other, other.pid) == 0)
+        b.close()
+        other.close()
+    finally:
+        relay.kill()
+        relay.wait()
+
+    relay = start_relay(port, None, limits={"RESCUE_DELAY": 1.0})
+    try:
+        a, b = Fake(port, password=""), Fake(port, password="")
+        a.send("SAVED 1")
+        started = left(b, b.pid)
+        time.sleep(0.8)
+        b.send("NICK " + "Twee".encode().hex())
+        check("na de wachttijd staat de klok op 0", started == 1 and left(a, b.pid) == 0)
+        a.close()
+        b.close()
+    finally:
+        relay.kill()
+        relay.wait()
+
+
+def busy_state_tests(tmp, check):
+    """Een ander programma leest het bestand net bij het afsluiten : even wachten, en anders code 1 met het oude bestand heel."""
+    for held, code in ((0.5, 0), (4.0, 1)):
+        state = os.path.join(tmp, f"occupe{code}.json")
+        with open(state, "w", encoding="utf-8") as f:
+            f.write('{"flags": ["5ead8888"], "moon_flags": []}')
+        port = free_port()
+        relay = start_relay(port, state, limits={"STATE_SAVE_TICKS": 10**9}, shutdown_stdin=True)
+        peers = []
+        try:
+            for _ in range(2):
+                peers.append(Fake(port))
+            a, b = peers
+            a.send("FLAG 5ead9990 1")
+            b.expect(f"FLAG {a.pid} 5ead9990")
+            with open(state, encoding="utf-8"):
+                relay.stdin.write(b"SHUTDOWN\r\n")
+                relay.stdin.flush()
+                end = time.monotonic() + held
+                while time.monotonic() < end and relay.poll() is None:
+                    time.sleep(0.02)
+                during = relay.poll()
+            result = relay.wait(timeout=5)
+            with open(state, encoding="utf-8") as f:
+                text = f.read()
+            check(f"etat occupe {held} s a l'arret : {'sauve ensuite' if code == 0 else 'code 1, ancien etat intact'}",
+                  result == code and during == (None if code == 0 else 1) and "5ead8888" in text
+                  and ("5ead9990" in text) == (code == 0), f"{during} {result} {text}")
+        finally:
+            for peer in peers:
+                peer.close()
+            relay.stdin.close()
+            if relay.poll() is None:
+                relay.kill()
+                relay.wait()
+
+
+def seat_tests(check):
+    """Hooguit twee spelers, en wie terugkomt krijgt altijd zijn plek."""
+    def join(port, name, source=None):
+        p = Fake(port, source=source)
+        p.send("AUTH 0")
+        p.expect("WELCOME")
+        if name:
+            p.send("NICK " + name.encode().hex())
+        return p
+
+    def inside(p, seconds=8.0):
+        try:
+            return p.expect("RULE FF", seconds) == "RULE FF 0"
+        except (AssertionError, OSError):
+            return False
+
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "2", limits={"SEAT_KEEP": 3.0})
+    peers = []
+    try:
+        a, b = join(port, "Een"), join(port, "Twee", "127.0.0.2")
+        peers += [a, b]
+        check("vol : twee spelers komen binnen", inside(a) and inside(b))
+        a.pump(0.3), b.pump(0.3)
+        c = join(port, "Drie", "127.0.0.3")
+        peers.append(c)
+        c.send("HP 7 16")
+        check("vol : de derde krijgt FULL en wordt afgesloten", c.expect("FULL") == "FULL 2" and c.closed(), str(c.lines))
+        a.pump(0.3)
+        check("vol : de anderen merken niets van de derde", not a.take("NICK 3") and not a.take("HP") and not a.take("BYE") and not a.take("CAP"), str(a.lines))
+        d = join(port, None, "127.0.0.3")   # zonder bijnaam : na even wachten
+        peers.append(d)
+        check("vol : een derde zonder bijnaam ook", d.expect("FULL", 8) == "FULL 2")
+        a.send("TPQ 1")
+        check("twee spelers : bericht letterlijk gelijk", b.expect("TPQ") == "TPQ 1 1")
+
+        # b valt weg zonder afscheid : de oude verbinding blijft open, hij komt terug vanaf een ander adres.
+        time.sleep(3.2)
+        a.send("HP 9 16")
+        again = join(port, "Twee", "127.0.0.4")
+        peers.append(again)
+        again.send("HP 5 16")
+        check("half open : zelfde bijnaam komt binnen", inside(again))
+        check("half open : de oude verbinding is weg voor de ander", a.expect("BYE") == f"BYE {b.pid}")
+        check("half open : wat hij tijdens het wachten stuurde komt aan", a.expect("HP") == f"HP {again.pid} 5 16")
+        check("half open : bijnaam doorgegeven", a.expect(f"NICK {again.pid}").endswith("Twee".encode().hex()))
+
+        # Meteen opnieuw verbinden (de oude lijn was net nog actief) : even wachten, dan binnen.
+        again.send("HP 6 16")
+        fast = join(port, "Twee", "127.0.0.4")
+        peers.append(fast)
+        check("half open : ook als de oude net nog iets stuurde", inside(fast))
+
+        # Een ander op hetzelfde adres (huisgenoot) verdringt een stille speler niet.
+        time.sleep(3.2)
+        mate = join(port, "Huisgenoot", "127.0.0.4")
+        peers.append(mate)
+        check("zelfde adres, andere bijnaam : geen verdringing", mate.expect("FULL", 8) == "FULL 2" and not fast.closed(0.3))
+
+        # Zonder bijnaam : het adres telt. Hij verbreekt net en komt meteen terug, daarna half open.
+        fast.close()
+        time.sleep(0.2)
+        nameless = join(port, None, "127.0.0.4")
+        peers.append(nameless)
+        check("net weg : terug zonder bijnaam, zelfde adres, komt binnen", inside(nameless))
+        time.sleep(3.2)
+        nameless2 = join(port, None, "127.0.0.4")
+        peers.append(nameless2)
+        check("half open : zelfde adres zonder bijnaam komt binnen", inside(nameless2))
+
+        # Netjes weg : de plek blijft even voor hem, een vreemde komt er pas daarna in.
+        nameless2.close()
+        time.sleep(0.2)
+        e = join(port, "Drie", "127.0.0.3")
+        peers.append(e)
+        check("net weg : zijn plek blijft even vrij", e.expect("FULL", 8) == "FULL 2")
+        back = join(port, "Twee", "127.0.0.4")
+        peers.append(back)
+        check("net weg : zelf mag hij er meteen in", inside(back))
+        back.close()
+        time.sleep(3.3)
+        f = join(port, "Drie", "127.0.0.3")
+        peers.append(f)
+        check("daarna mag een ander erin", inside(f))
+
+        # Zelfde bijnaam als iemand die gewoon speelt : geen verdringing.
+        g = join(port, "Drie", "127.0.0.5")
+        peers.append(g)
+        refused = None
+        for _ in range(80):
+            f.send("HP 4 16")
+            g.pump(0.1)
+            refused = refused or next(iter(g.take("FULL")), None)
+            if refused:
+                break
+        check("zelfde bijnaam als een actieve speler : geweigerd, niet verdrongen", refused == "FULL 2" and not f.closed(0.3))
+    except (AssertionError, OSError) as exc:
+        check("grens van twee spelers", False, f"{exc} (regel {exc.__traceback__.tb_lineno}, relay {'draait' if relay.poll() is None else 'gestopt'})")
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+    # Met wachtwoord : zelfde regels, en de proef van de launcher neemt geen plek in.
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "2", "--password", "geheim")
+    peers = []
+    try:
+        probes = [Fake(port, version=None) for _ in range(3)]
+        peers += probes
+        a, b, c = (Fake(port, password="geheim") for _ in range(3))
+        peers += [a, b, c]
+        c.send("NICK " + "Drie".encode().hex())
+        check("vol met wachtwoord : proefverbindingen tellen niet", inside(a) and inside(b))
+        a.send("NICK " + "Een".encode().hex()), b.send("NICK " + "Twee".encode().hex())
+    except (AssertionError, OSError) as exc:
+        check("grens met wachtwoord", False, str(exc))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+    # Drie spelers toegestaan : ontvanger achter persoonlijke berichten.
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "3")
+    peers = []
+    try:
+        for name in ("Een", "Twee", "Drie"):
+            peers.append(join(port, name))
+            inside(peers[-1])
+        a, b, c = peers
+        check("drie spelers : iedereen krijgt CAP TO", all(p.expect("CAP TO") == "CAP TO 1" for p in peers))
+        for line, got in (("TPQ 1", "TPQ 1 1"), ("TPR 1", "TPR 1 1"), ("GIVE 5 7 Item_Fruit_A 1 0 0 0", None), ("GIVR 5 6 1", "GIVR 1 5 6 1"),
+                          ("GIVD 5 6 1", "GIVD 1 5 6 1")):
+            verb = line.split()[0]
+            a.send(f"{line} {c.pid}")
+            c.pump(0.3), b.pump(0.3)
+            mine = c.take(verb)
+            check(f"{verb} : alleen de ontvanger, zonder zijn nummer", mine == [got or f"{verb} 1 {line.split(' ', 1)[1]}"] and not b.take(verb), str(mine))
+        a.send("TPQ 2 9"), a.send(f"TPQ 2 {a.pid}"), a.send("TPQ 2 x")
+        b.pump(0.3), c.pump(0.3)
+        check("onbekende ontvanger : niet doorgegeven", not b.take("TPQ") and not c.take("TPQ"))
+        a.send("TPR 0")
+        check("zonder ontvanger (oudere mod) : naar iedereen", b.expect("TPR") == c.expect("TPR") == "TPR 1 0")
+        b.take("RCLK"), c.take("RCLK")
+        a.send(f"SAVED 12 {c.pid}")
+        check("gered : alleen de redder hoort het", c.expect("SAVED") == "SAVED 1 12")
+        clock = b.expect("RCLK").split()
+        check("gered : de klok van de juiste redder loopt", clock[1] == str(c.pid) and int(clock[2]) > 0 and not b.take("SAVED"), str(clock))
+    except (AssertionError, OSError) as exc:
+        check("ontvanger bij drie spelers", False, str(exc))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def main():
     results = []
 
@@ -2343,13 +3240,20 @@ def main():
         a.send(wpn)
         line = b.expect("WPN")
         check("objet porte retransmis avec l'identifiant", line == "WPN 1 " + wpn[4:], line)
-        for slot in (9, -1, 6):
+        for slot in (9, -1, 8):
             a.send(f"WPN {slot} 0badf00d " + " ".join(["0.100"] * 12))
         a.send("ACT 99")
         b.expect("ACT")
-        check("WPN emplacement 9 (ou hors de 0..5) non retransmis", not b.take("WPN"), str(b.lines))
+        check("WPN emplacement 9 (ou hors de 0..7) non retransmis", not b.take("WPN"), str(b.lines))
         a.send("WPN 5 0badf00d " + " ".join(["0.100"] * 12))
         check("WPN emplacement 5 toujours accepte", b.expect("WPN").startswith("WPN 1 5 "))
+        a.send("WPN 6 0badf00d " + " ".join(["0.100"] * 12))
+        check("WPN plek 6 (Sheikah Slate) doorgegeven", b.expect("WPN").startswith("WPN 1 6 "))
+        a.send("WPN 7 783fbc7f " + " ".join(["0.100"] * 12) + " 2")
+        line = b.expect("WPN")
+        check("WPN plek 7 (pijl op de boog) met de hand doorgegeven", line.startswith("WPN 1 7 783fbc7f") and line.endswith(" 2"), line)
+        a.send("WPN 7 783fbc7f " + " ".join(["0.100"] * 12) + " x")
+        check("WPN met een onzinhand niet doorgegeven", not b.take("WPN"), str(b.lines))
         # Revenir a des poses fraiches sur la meme carte apres les tests de MTX.
         a.send(MTX)
         b.expect("MTX 1 ")
@@ -2398,6 +3302,65 @@ def main():
         b.expect("SAVED")
         check("ICE hors des emplacements 0..2, present different de 0/1, non fini ou trop court non retransmis",
               not b.take("ICE"), str(b.lines))
+
+        # Magnesis en Stasis : een voorwerp heeft een leider tegelijk, wie het eerst pakt wint.
+        held = "1.0000 0.0000 0.0000 10.000 0.0000 1.0000 0.0000 20.000 0.0000 0.0000 1.0000 30.000"
+
+        def rune_done(sender, receiver):
+            sender.send("SAVED 14")
+            receiver.expect("SAVED")
+            return receiver.take("RUNE")
+
+        a.send(f"RUNE 1 0badf00d 4294967295 {held} MainField")
+        got = b.expect("RUNE")
+        check("vastgehouden voorwerp doorgegeven met afzender", got == f"RUNE 1 1 0badf00d 4294967295 {held} MainField", got)
+        b.send(f"RUNE 1 0badf00d 5 {held} MainField")
+        check("tweede speler op hetzelfde voorwerp geweigerd", not rune_done(b, a), str(a.lines))
+        b.send(f"RUNE 2 0badf00e 5 {held} MainField")
+        check("ander voorwerp mag wel", a.expect("RUNE").startswith("RUNE 2 2 0badf00e "))
+        b.send(f"RUNE 0 0badf00e 6 {held} MainField")
+        a.expect("RUNE")
+        a.send(f"RUNE 3 0badf00d 7 {held} MainField")
+        b.expect("RUNE")
+        b.send(f"RUNE 3 0badf00d 8 {held} MainField")
+        check("uitrollend voorwerp: alleen vastpakken neemt over", not rune_done(b, a), str(a.lines))
+        b.send(f"RUNE 1 0badf00d 9 {held} MainField")
+        check("losgelaten voorwerp overgenomen", a.expect("RUNE").startswith("RUNE 2 1 0badf00d 9 "))
+        a.send(f"RUNE 0 0badf00d 10 {held} MainField")
+        check("de vorige houder kan het niet meer beeindigen", not rune_done(a, b), str(b.lines))
+        b.send(f"RUNE 0 0badf00d 11 {held} MainField")
+        a.expect("RUNE")
+        a.send(f"RUNE 1 0badf00d 12 {held} MainField")
+        check("na het einde weer vrij", b.expect("RUNE").startswith("RUNE 1 1 0badf00d 12 "))
+        time.sleep(1.7)
+        a.send(MTX)  # wie zo lang geen stand stuurt telt niet meer mee in de scene
+        b.expect("MTX 1 ")
+        b.send(MTX)
+        a.expect("MTX 2 ")
+        b.send(f"RUNE 1 0badf00d 13 {held} MainField")
+        check("na 1,5 s stilte weer vrij", a.expect("RUNE").startswith("RUNE 2 1 0badf00d 13 "))
+        b.send(f"RUNE 0 0badf00d 14 {held} MainField")
+        a.expect("RUNE")
+        rest = " ".join(held.split()[1:])
+        for bad in (f"RUNE 4 0badf00d 1 {held} MainField", f"RUNE -1 0badf00d 1 {held} MainField",
+                    f"RUNE 1 00000000 1 {held} MainField", f"RUNE 1 0badf00d -1 {held} MainField",
+                    f"RUNE 1 0badf00d 4294967296 {held} MainField", f"RUNE 1 0badf00d 1 nan {rest} MainField",
+                    f"RUNE 1 0badf00d 1 11 {rest} MainField", f"RUNE 1 0badf00d 1 {rest} MainField",
+                    f"RUNE 1 0badf00d 1 {held}", f"RUNE 1 0badf00d 1 {held} CDungeon/Dungeon038", "RUNE"):
+            a.send(bad)
+        check("RUNE met verkeerde soort, tijd, plek, lengte of scene niet doorgegeven", not rune_done(a, b), str(b.lines))
+        hit = "RIMP 0badf00d 400.0 100.0 0.0 10.0 20.0 30.0 0 1 0 5 MainField"
+        a.send(hit)
+        got = b.expect("RIMP")
+        check("klap op een stilgezet voorwerp doorgegeven", got == "RIMP 1 " + hit[5:], got)
+        a.send(hit.replace(" 5 M", " -1 M"))
+        check("klap zonder wapensoort (-1) doorgegeven", b.expect("RIMP").endswith(" -1 MainField"))
+        for bad in (hit.replace("400.0", "inf"), hit.replace("400.0", "2000000"), hit.replace("0badf00d", "00000000"),
+                    hit.replace("30.0", "20001"), hit.replace(" 5 M", " 256 M"), hit.replace(" 5 M", " -2 M"), hit.replace(" 5 M", " M")):
+            a.send(bad)
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        check("ongeldige RIMP niet doorgegeven", not b.take("RIMP"), str(b.lines))
 
         # Geparkeerde motor : soort 0/1, wereldmatrix en scene ; alleen naar wie in dezelfde scene is.
         spot = "1.000 0.000 0.000 -1130.250 0.000 1.000 0.000 238.500 0.000 0.000 1.000 1890.750"
@@ -2595,13 +3558,15 @@ def main():
         b.expect("SAVED")
         check("MPIN / MSTP hors bornes non retransmis", not b.take("MPIN") and not b.take("MSTP"), str(b.lines))
         # Elkaar raken (pvp.hpp) en gedeelde kleding (item_share.hpp).
-        a.send("PVP 1 22")
+        # Standaard uit (geen --friendly-fire) : alleen een steen of kist (soort 4) komt aan.
+        for off in ("PVP 1 22", "PVP 2 22", "PVP 3 22", "PVP 4 22"):
+            a.send(off)
         got = b.expect("PVP")
-        check("coup retransmis avec l'identifiant", got == "PVP 1 1 22", got)
+        check("elkaar raken uit : alleen soort 4 retransmis", got == "PVP 1 4 22" and not b.take("PVP"), got)
         a.send("ARMR Armor_001_Upper")
         got = b.expect("ARMR")
         check("kleding retransmise avec l'identifiant", got == "ARMR 1 Armor_001_Upper", got)
-        for bad in ("PVP 4 10", "PVP 1 0", "PVP 1 401", "PVP 1", "PVP 1 2 3", "PVP 1 x", "ARMR Weapon_Sword_001",
+        for bad in ("PVP 5 10", "PVP 4 0", "PVP 4 401", "PVP 1 0", "PVP 1 401", "PVP 1", "PVP 1 2 3", "PVP 1 x", "ARMR Weapon_Sword_001",
                     "ARMR Armor_001 extra", "ARMR Armor-001"):
             a.send(bad)
         a.send("SAVED 16")
@@ -2614,11 +3579,14 @@ def main():
         a.send("TPR 1")
         got = b.expect("TPR")
         check("antwoord retransmis avec l'identifiant", got == "TPR 1 1", got)
-        for bad in ("TPQ 0", "TPQ 3", "TPQ", "TPQ 1 1", "TPR 2", "TPR x", "TPR"):
+        a.send("TPH 1 1 657")
+        got = b.expect("TPH")
+        check("houden van de stick gemeld", got == "TPH 1 1 1 657", got)
+        for bad in ("TPH 3 0 0", "TPH 1 4 0", "TPH 1 1 -1", "TPH 1 1", "TPQ 0", "TPQ 3", "TPQ", "TPQ 1 1", "TPR 2", "TPR x", "TPR"):
             a.send(bad)
         a.send("SAVED 16")
         b.expect("SAVED")
-        check("TPQ / TPR hors bornes non retransmis", not b.take("TPQ") and not b.take("TPR"), str(b.lines))
+        check("TPQ / TPR hors bornes non retransmis", not b.take("TPQ") and not b.take("TPR") and not b.take("TPH"), str(b.lines))
         # Dezelfde vraag meteen nog eens (dubbel verzonden) : een keer doorgegeven ; intrekken (TPR 0) gaat wel door.
         a.send("TPQ 1")
         a.send("TPQ 1")
@@ -2637,6 +3605,19 @@ def main():
         a.send("GIVE 4099 2 BombArrow 999 0 0 0")
         got = b.expect("GIVE")
         check("aanbod pijlen tot 999 retransmis", got == "GIVE 1 4099 2 BombArrow 999 0 0 0", got)
+        # Vanuit het menu : kleding (kleur 0..15) en een gekookt gerecht (GIVK vlak voor zijn GIVE, in die volgorde).
+        a.send("GIVE 4101 5 Armor_001_Upper 1 7 0 0")
+        got = b.expect("GIVE")
+        check("aanbod kleding met kleur retransmis", got == "GIVE 1 4101 5 Armor_001_Upper 1 7 0 0", got)
+        a.send("GIVK 4102 20 180 45 -1 0 Item_Fruit_A Item_Mushroom_A")
+        a.send("GIVE 4102 8 Item_Cook_A_01 1 0 0 0")
+        got = b.expect("GIVE")
+        cook = b.take("GIVK")
+        check("gekookt gerecht retransmis", got == "GIVE 1 4102 8 Item_Cook_A_01 1 0 0 0"
+              and cook == ["GIVK 1 4102 20 180 45 -1 0 Item_Fruit_A Item_Mushroom_A"], f"{got} {cook}")
+        a.send("GIVK 4103 20 180 45 13 2")
+        got = b.expect("GIVK")
+        check("gerecht zonder ingredienten retransmis", got == "GIVK 1 4103 20 180 45 13 2", got)
         b.send("GIVR 1 4097 1")
         got = a.expect("GIVR")
         check("antwoord geven retransmis avec l'identifiant", got == "GIVR 2 1 4097 1", got)
@@ -2647,12 +3628,16 @@ def main():
         got = b.expect("GIVD")
         check("verlopen aanbod (ontvanger 0) retransmis", got == "GIVD 1 4099 0 0", got)
         for bad in ("GIVE 4100 7 Item_Fruit_A 0 0 0 0", "GIVE 4100 7 Item_Fruit_A 1000 0 0 0",
-                    "GIVE 4100 9 Obj_KeySmall 1 0 0 0", "GIVE 4100 5 Armor_001_Upper 1 0 0 0",
+                    "GIVE 4100 9 Obj_KeySmall 1 0 0 0", "GIVE 4100 5 Armor_001_Upper 1 16 0 0",
+                    "GIVE 4100 5 Armor_001_Upper 2 0 0 0", "GIVE 4100 5 Item_Fruit_A 1 0 0 0",
                     "GIVE 4100 7 Item-Fruit 1 0 0 0", "GIVE 4100 7 Item_Fruit_A 1 5 0 0",
                     "GIVE 4100 7 Item_Fruit_A 1 0 1 0", "GIVE 4100 0 Weapon_Sword_043 2 800 0 0",
                     "GIVE 4100 0 Weapon_Sword_043 1 0 0 0", "GIVE 0 7 Item_Fruit_A 1 0 0 0",
                     "GIVE 1_0 7 Item_Fruit_A 1 0 0 0", "GIVE 4100 7 Item_Fruit_A +5 0 0 0",
                     "GIVE 4100 7 Item_Fruit_A 1 0 0", "GIVE 4100 7 Item_Fruit_A 1 0 0 0 0"):
+            a.send(bad)
+        for bad in ("GIVK 4100 20 180 45 -2 0", "GIVK 4100 -1 180 45 0 0", "GIVK 0 20 180 45 0 0", "GIVK 4100 20 180 45 0",
+                    "GIVK 4100 1001 180 45 0 0", "GIVK 4100 20 180 45 0 0 Item-Fruit", "GIVK 4100 20 180 45 0 0 A B C D E F"):
             a.send(bad)
         for bad in ("GIVR 1 4097 2", "GIVR 0 4097 1", "GIVR 1 0 1", "GIVR 1 4097", "GIVR x 4097 1"):
             b.send(bad)
@@ -2662,8 +3647,8 @@ def main():
         b.expect("SAVED")
         b.send("SAVED 17")
         a.expect("SAVED")
-        check("GIVE / GIVR / GIVD hors bornes non retransmis",
-              not b.take("GIVE") and not a.take("GIVR") and not b.take("GIVD"), str(a.lines + b.lines))
+        check("GIVE / GIVK / GIVR / GIVD hors bornes non retransmis",
+              not b.take("GIVE") and not b.take("GIVK") and not a.take("GIVR") and not b.take("GIVD"), str(a.lines + b.lines))
         # Objets detruits (NOTES 6.28) : un HashId hexadecimal.
         a.send("ODEL 5e6f7a8b")
         got = b.expect("ODEL")
@@ -3243,10 +4228,16 @@ def main():
         relay.kill()
         relay.wait()
 
+    friendly_fire_tests(check)
+    rescue_tests(tmp, check)
     robustness_tests(tmp, check)
     relay_survival_tests(tmp, check)
     resume_tests(tmp, check)
     night_enemy_tests(check)
+    presence_tests(check)
+    shared_item_tests(check)
+    with tempfile.TemporaryDirectory() as quest_tmp:
+        quest_tests(quest_tmp, check)
     beast_angle_tests(check)
     life_scene_tests(check)
     world_event_tests(check)
@@ -3272,6 +4263,8 @@ def main():
     blood_moon_tests(check)
     moon_renumber_tests(check)
     rupee_tests(tmp, check)
+    mail_tests(tmp, check)
+    seat_tests(check)
 
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} / {len(results)} essais passes")

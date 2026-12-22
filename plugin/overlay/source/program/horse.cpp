@@ -551,7 +551,7 @@ namespace coop::horse {
         constexpr const char* Gaits[] = { "Wait", "G1", "G2", "G3", "Top" };
         int GaitOf(float speed) { return speed < 0.5f ? 0 : speed < 3.6f ? 1 : speed < 8.0f ? 2 : speed < 12.3f ? 3 : 4; }
 
-        /* Reeks van het paard bij die van de ruiter ; iets anders (een slag met het zwaard) laat het paard doorlopen. */
+        /* Reeks van het paard bij die van de ruiter, met of zonder iets van zijn bovenlijf erachter ("HorseG2_Aim") ; iets anders (een slag met het zwaard) laat het paard doorlopen. */
         const char* HorseSequence(const char* rider) {
             struct Pair { const char* m_Rider; const char* m_Horse; };
             constexpr Pair Pairs[] = {
@@ -560,7 +560,7 @@ namespace coop::horse {
             };
             if (rider != nullptr)
                 for (const Pair& p : Pairs)
-                    if (std::strcmp(rider, p.m_Rider) == 0)
+                    if (const std::size_t n = std::strlen(p.m_Rider); std::strncmp(rider, p.m_Rider, n) == 0 && (rider[n] == '\0' || rider[n] == '_'))
                         return p.m_Horse;
             return s_Sequence;
         }

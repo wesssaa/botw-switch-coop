@@ -32,6 +32,9 @@ static class Experiments
         new("partner_enemy_safe", true, "Vijand alleen boos op je vriend", "Enemy only angry at your friend",
             "Is een vijand alleen boos op je vriend, dan raakt hij jou niet.",
             "When an enemy is only angry at your friend, it can't hurt you."),
+        new("rune_share", true, "Magnesis en Stasis samen", "Shared Magnesis and Stasis",
+            "Tilt je vriend iets op met Magnesis of zet hij iets stil met Stasis, dan zie je dat ook bij jou.",
+            "When your friend lifts something with Magnesis or freezes something with Stasis, you see it in your game too."),
     };
 
     /// <summary>De keuze van de gebruiker, of de standaard zolang hij dit vinkje nooit heeft omgezet.</summary>

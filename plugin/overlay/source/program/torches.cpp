@@ -1,6 +1,7 @@
 #include "torches.hpp"
 
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "game.hpp"
 
 #include "lib.hpp"
@@ -120,6 +121,7 @@ namespace coop::torches {
                     t.m_RemoteLit = -1;
                     t.m_AnnouncePending = false;
                     t.m_LocalLit = false;
+                    coop::cutscene::NoteWorldChange(true);
                     if (Log())
                         Logging.Log("[botw-coop] fakkel : %08x %s voor de partner (niet teruggestuurd)", t.m_Hash,
                             lit == 1 ? "aan" : "uit");
@@ -127,6 +129,7 @@ namespace coop::torches {
                     t.m_AnnouncePending = !t.m_Fireplace
                         || (lit == 1 && (t.m_AnnouncedAt == 0 || s_Frames - t.m_AnnouncedAt >= FireplaceEvery));
                     t.m_LocalLit = lit == 1 && !t.m_Fireplace;
+                    coop::cutscene::NoteWorldChange(false);
                     if (lit == 0)
                         t.m_IgnoreIgnitionUntil = s_Frames + OffGrace;
                 }

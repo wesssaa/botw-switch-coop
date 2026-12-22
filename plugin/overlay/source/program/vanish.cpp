@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "puzzle_names.hpp"
+#include "world_list.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -24,6 +25,7 @@ namespace coop::vanish {
             float          m_Pos[3] = {};
             bool           m_Seen = false;
             bool           m_Far = false; /* vu mais hors du rayon : oublie sans annonce */
+            std::uint8_t   m_Missed = 0;  /* rondes achter elkaar niet in de lijst */
             char           m_Name[40] = {};
         };
         constexpr int MaxTracked = 256;
@@ -42,16 +44,29 @@ namespace coop::vanish {
             std::uint32_t m_Hash = 0;
             std::uint64_t m_Frame = 0;
         };
-        constexpr int MaxRemoved = 32;
+        constexpr int MaxRemoved = 64;
         Removed s_Removed[MaxRemoved];
         int s_NextRemoved = 0;
+
+        /* Blijvend kapot, door wie dan ook. In een zaal (geen MainField) alleen toegepast zo lang na het laden. */
+        coop::world_list::HashSet s_Gone;
+        constexpr std::uint64_t RoomFrames = 450;
+        std::uint64_t s_ReadySince = 0; /* 0 = wereld niet klaar */
+        bool s_ApplyGone = false;
+        struct Victim {
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Hash = 0;
+            char           m_Name[40] = {};
+        };
+        Victim s_Victims[MaxRemoved / 2];
+        int s_NumVictims = 0;
 
         std::uint64_t s_Frames = 0;
         float s_PlayerPos[3] = {};
         bool s_ReadyLastScan = false;
         int s_Logs = 0;
 
-        bool Log() { return s_Logs++ < 80; }
+        bool Log() { return s_Logs++ < 200; }
 
         float Dist2(const float a[3], const float b[3]) {
             const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
@@ -69,7 +84,8 @@ namespace coop::vanish {
                Essai rdn9 : J1 franchit la porte de Rudania, son terminal d'entree sort de la liste a 4 m et etait
                annonce comme detruit ; J2 perdait son terminal (porte de voyage). */
             static const char* const Fixtures[] = { "Terminal", "Shutter", "Door", "Reactor", "Elevator", "WarpPoint",
-                "Ibutsu", "Remains", "Switch", "MapModel", "Rotate", "Gate" };
+                "Ibutsu", "Remains", "Switch", "MapModel", "Rotate", "Gate",
+                "GoalExit" /* sessie 22-12-2026 : weg bij het verlaten van een schrijn */ };
             for (const char* fixture : Fixtures)
                 if (std::strstr(name, fixture) != nullptr)
                     return false;
@@ -84,10 +100,21 @@ namespace coop::vanish {
             return false;
         }
 
+        void NoteRemoved(std::uint32_t hash) {
+            Removed& r = s_Removed[s_NextRemoved];
+            s_NextRemoved = (s_NextRemoved + 1) % MaxRemoved;
+            r.m_Hash = hash;
+            r.m_Frame = s_Frames;
+        }
+
         void Announce(const Tracked& t) {
             Msg m;
             m.m_Hash = t.m_Hash;
             m.m_Frame = s_Frames;
+            m.m_Keep = coop::puzzle_names::IsRemembered(t.m_Name);
+            m.m_Field = std::strcmp(coop::game::ReadLoadedStage().m_Key, "MainField") == 0;
+            if (m.m_Keep)
+                s_Gone.Add(t.m_Hash);
             const bool queued = g_Outgoing.Push(m);
             if (Log())
                 Logging.Log("[botw-coop] vernietigd object : %s %08x verdwenen op (%.1f, %.1f, %.1f), %s", t.m_Name, t.m_Hash,
@@ -114,9 +141,23 @@ namespace coop::vanish {
                 t = s_Tracked[--s_Count];
                 break;
             }
-            if (info.m_HashId == 0 || info.m_Name == nullptr || !Watched(info.m_Name))
+            if (info.m_HashId == 0 || info.m_Name == nullptr)
                 return false;
-            if (Dist2(info.m_Pos, s_PlayerPos) > Radius * Radius)
+            /* Eerst wat goedkoop is : de namen vergelijken kost het meest, en bijna alles is te ver weg. */
+            const bool near = Dist2(info.m_Pos, s_PlayerPos) <= Radius * Radius, gone = s_ApplyGone && s_Gone.Has(info.m_HashId);
+            if ((!near && !gone) || !Watched(info.m_Name))
+                return false;
+            /* Net geladen, maar al kapot in de gezamenlijke wereld : weg, hoe ver ook. */
+            if (gone && coop::puzzle_names::IsRemembered(info.m_Name)) {
+                if (s_NumVictims < static_cast<int>(sizeof(s_Victims) / sizeof(s_Victims[0])) && coop::game::GetActorState(info.m_Actor) != 3) {
+                    Victim& v = s_Victims[s_NumVictims++];
+                    v.m_Actor = info.m_Actor;
+                    v.m_Hash = info.m_HashId;
+                    std::snprintf(v.m_Name, sizeof(v.m_Name), "%s", info.m_Name);
+                }
+                return false;
+            }
+            if (!near)
                 return false;
             if (s_Count >= MaxTracked) {
                 s_TableFull = true;
@@ -136,9 +177,17 @@ namespace coop::vanish {
             for (int i = 0; i < s_Count; i++)
                 s_Tracked[i].m_Seen = false;
             coop::game::ForEachListedActor(OnScan, nullptr);
+            const bool complete = coop::game::ActorListComplete();
             for (int i = 0; i < s_Count;) {
                 Tracked& t = s_Tracked[i];
                 if (t.m_Seen && !t.m_Far) {
+                    t.m_Missed = 0;
+                    i++;
+                    continue;
+                }
+                /* Een acteur kan een beeld in de lijst ontbreken (leftovers.hpp) : pas de tweede keer telt, en alleen in een
+                   hele lijst. Anders was het voorwerp voor allebei voorgoed weg. */
+                if (!t.m_Seen && s_ReadyLastScan && (!complete || ++t.m_Missed < 2)) {
                     i++;
                     continue;
                 }
@@ -148,6 +197,15 @@ namespace coop::vanish {
                     Announce(t);
                 t = s_Tracked[--s_Count];
             }
+            for (int i = 0; i < s_NumVictims; i++) {
+                const Victim& v = s_Victims[i];
+                const bool ok = coop::game::DeleteActor(v.m_Actor);
+                NoteRemoved(v.m_Hash);
+                if (Log())
+                    Logging.Log("[botw-coop] vernietigd object : %s %08x was al kapot, meteen weggehaald %s", v.m_Name, v.m_Hash,
+                        ok ? "" : "(verdween al)");
+            }
+            s_NumVictims = 0;
         }
 
         struct FindCtx {
@@ -155,19 +213,20 @@ namespace coop::vanish {
         };
 
         bool OnRemove(const coop::game::ActorInfo& info, void* user) {
-            if (info.m_HashId == 0 || info.m_Name == nullptr || !Watched(info.m_Name))
+            bool wanted = false;
+            for (const Pending& p : s_Pending)
+                wanted |= p.m_Hash != 0 && p.m_Hash == info.m_HashId;
+            if (!wanted || info.m_Name == nullptr || !Watched(info.m_Name))
                 return false;
             for (Pending& p : s_Pending) {
                 if (p.m_Hash == 0 || p.m_Hash != info.m_HashId)
                     continue;
                 const bool ok = coop::game::DeleteActor(info.m_Actor);
-                Removed& r = s_Removed[s_NextRemoved];
-                s_NextRemoved = (s_NextRemoved + 1) % MaxRemoved;
-                r.m_Hash = p.m_Hash;
-                r.m_Frame = s_Frames;
+                NoteRemoved(p.m_Hash);
                 if (Log())
                     Logging.Log("[botw-coop] vernietigd object : %s %08x vernietigd bij de partner, hier verwijderd %s",
-                        info.m_Name != nullptr ? info.m_Name : "?", p.m_Hash, ok ? "" : "(GEWEIGERD)");
+                        info.m_Name != nullptr ? info.m_Name : "?", p.m_Hash,
+                        ok ? "" : "(verdween al)"); /* deleteLater weigert alleen wat het spel zelf al weghaalt (main+0x1514bac) */
                 p = Pending {};
                 static_cast<FindCtx*>(user)->m_Removed++;
             }
@@ -193,7 +252,13 @@ namespace coop::vanish {
             Msg in;
             if (slot == nullptr || !g_Incoming.Pop(in))
                 break;
-            if (s_Frames - in.m_Frame > PendingFrames)
+            if (in.m_Hash == 0) {
+                s_Gone.Clear();
+                continue;
+            }
+            if (in.m_Keep)
+                s_Gone.Add(in.m_Hash);
+            if (!in.m_Live || s_Frames - in.m_Frame > PendingFrames)
                 continue; /* trop vieux : l'objet a pu etre recharge depuis */
             slot->m_Hash = in.m_Hash;
             slot->m_Frame = in.m_Frame;
@@ -201,6 +266,7 @@ namespace coop::vanish {
         if (!coop::game::IsWorldReady()) {
             s_Count = 0;
             s_ReadyLastScan = false;
+            s_ReadySince = 0;
             return;
         }
         coop::game::PlayerState st;
@@ -209,6 +275,9 @@ namespace coop::vanish {
             return;
         }
         std::memcpy(s_PlayerPos, st.m_Pos, sizeof(s_PlayerPos));
+        if (s_ReadySince == 0)
+            s_ReadySince = s_Frames;
+        s_ApplyGone = s_Frames - s_ReadySince < RoomFrames || std::strcmp(coop::game::ReadLoadedStage().m_Key, "MainField") == 0;
 
         bool anyPending = false;
         for (const Pending& p : s_Pending)
@@ -243,13 +312,17 @@ namespace coop::vanish {
         }
 #endif
 
-        if (s_Frames % ScanEvery == 0) {
+        if (s_Frames % ScanEvery == ScanEvery - 1) { /* niet samen met de rondes van de vijanden */
             Scan();
             if (s_TableFull && Log())
                 Logging.Log("[botw-coop] vernietigd object : meer dan %d gevolgde objecten, de volgende worden genegeerd", MaxTracked);
             s_TableFull = false;
             s_ReadyLastScan = true;
         }
+    }
+
+    void OnBloodMoon() {
+        s_Gone.Clear();
     }
 
 }

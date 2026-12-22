@@ -1,6 +1,7 @@
 #include "map_marker.hpp"
 #include <cmath>
 #include "input_inject.hpp"
+#include "map_arrow.hpp"
 
 #include "clock.hpp"
 #include "config.hpp"
@@ -121,6 +122,14 @@ namespace coop::map_marker {
         int s_ShownIcon = Icon;
         int s_WantIcon = Icon;
 
+        /* Elk beeld, ook met de kaart open : de pijl kijkt mee met de partner. De punt aan de rand niet, die is rond. */
+        void TurnArrow() {
+            coop::session::Sample prev, last;
+            std::uint64_t updates = 0;
+            const bool arrow = s_Stamp != 0 && s_ShownIcon == Icon && coop::session::g_Remote.Snapshot(prev, last, updates);
+            coop::map_arrow::Set(arrow ? s_Stamp : 0, last.m_Mtx[2], last.m_Mtx[10]);
+        }
+
     }
 
     bool IsPartnerStamp(const coop::game::MapStamp& s) {
@@ -151,6 +160,7 @@ namespace coop::map_marker {
             else if (s_Frames >= s_RetireAt)
                 FinishRetire();
         }
+        TurnArrow();
         if (!flip && !mapKey && s_Frames % (paused ? EveryFrames : 3) != 0)
             return;
         if (!coop::game::IsWorldReady()) {

@@ -2,12 +2,15 @@
 
 #include "clock.hpp"
 #include "game.hpp"
+#include "pvp.hpp"
+
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
 
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 /*
  * Treffer van de partner als echte klap van het spel (1.9.0, alles nagekeken in de disassembly) :
@@ -203,15 +206,38 @@ namespace coop::player_damage {
          */
         constexpr std::uintptr_t PlayerIgnoreAttacker = 0xcc51dc;
 
+        /* De pop van de partner en alles wat bij hem hoort (Coop* : wapens, kleding, paard, motor), en zijn bom als
+           elkaar raken uit staat. */
+        bool IsPartnerActor(std::uintptr_t actor) {
+            const char* name = coop::game::GetActorName(actor);
+            if (name != nullptr && std::strncmp(name, "Coop", 4) == 0)
+                return true;
+            if (coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed) || name == nullptr || std::strncmp(name, "RemoteBomb", 10) != 0)
+                return false;
+            for (const auto& bomb : g_PartnerBombs)
+                if (bomb.load(std::memory_order_relaxed) == actor)
+                    return true;
+            return false;
+        }
+
         HOOK_DEFINE_TRAMPOLINE(PlayerIgnoreAttackerHook) {
             static bool Callback(std::uintptr_t dm, std::uintptr_t link) {
                 if (Orig(dm, link))
                     return true;
-                if (link == 0 || g_Harmless[0].load(std::memory_order_acquire) == 0)
+                if (link == 0)
                     return false;
                 const auto attacker = coop::game::ReadLinkedActor(link);
                 if (attacker == 0)
                     return false;
+                if (IsPartnerActor(attacker)) {
+                    static std::atomic<std::uint64_t> s_PartnerLogMs { 0 };
+                    const auto now = coop::clock::NowMs();
+                    if (now - s_PartnerLogMs.load(std::memory_order_relaxed) > 1000 && LogAllowed()) {
+                        s_PartnerLogMs.store(now, std::memory_order_relaxed);
+                        Logging.Log("[botw-coop] elkaar raken : klap van %s van de partner genegeerd", coop::game::GetActorName(attacker));
+                    }
+                    return true;
+                }
                 for (const auto& harmless : g_Harmless)
                     if (harmless.load(std::memory_order_relaxed) == attacker) {
                         static std::atomic<std::uint64_t> s_LogMs { 0 };
@@ -233,7 +259,7 @@ namespace coop::player_damage {
                 return damage >= 20 ? ReactMedium : ReactLight;
             if (damage >= 20)
                 return ReactHeavy;
-            if (damage >= 8 || kind == 3) /* voorwerp : altijd minstens middel */
+            if (damage >= 8 || kind >= 3) /* voorwerp : altijd minstens middel */
                 return ReactMedium;
             return ReactLight;
         }

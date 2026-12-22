@@ -1,8 +1,10 @@
 #include "notify.hpp"
 
 #include "clock.hpp"
+#include "config.hpp"
 #include "dialogue.hpp"
 #include "game.hpp"
+#include "tpa.hpp"
 #ifdef COOP_DIALOGUE_TRACE
 #include "cutscene.hpp"
 #endif
@@ -118,6 +120,7 @@ namespace coop::notify {
         }
 
         char16_t s_Text[MaxChars + 1];
+        char s_Shown[sizeof(Slot::m_Text)] = {};  /* dezelfde tekst in UTF-8 (UpdateShownText) */
         std::uint32_t s_TextLen = 0;
         std::atomic<std::uint64_t> s_OverrideUntil { 0 };
         /* Waar zodra het spel onze tekst echt heeft opgehaald. Anders toonde het de vorige tekst opnieuw
@@ -125,7 +128,7 @@ namespace coop::notify {
         std::atomic<bool> s_Served { true };
         /* Tijdstip waarop het spel onze tekst voor het eerst ophaalde (GetMessageHook) ; OnFrame neemt het over. */
         std::atomic<std::uint64_t> s_ServedAt { 0 };
-        std::uint64_t s_CloseAt = 0;  /* fil du jeu : wanneer onze banner vroeg dicht moet ; 0 : niets te doen */
+        std::atomic<std::uint64_t> s_CloseAt { 0 };  /* fil du jeu : wanneer onze banner vroeg dicht moet ; 0 : niets te doen */
         int s_Retries = 0;
         bool s_Retry = false;
         std::uint64_t s_NextShow = 0;
@@ -199,6 +202,28 @@ namespace coop::notify {
             Logging.Log("[botw-coop] berichten : banner vroeg gesloten (teller %.0f -> %.0f van %.0f beelden)",
                 static_cast<double>(before), static_cast<double>(end - 1.0f), static_cast<double>(end));
             return true;
+        }
+
+        /* Het Information-deel als onze banner er rustig in staat en het spel zelf niets wil tonen ; anders 0. */
+        std::uintptr_t StandingInfo(std::uintptr_t base) {
+            using MainScreenFn = std::uintptr_t (*)();
+            const auto screen = reinterpret_cast<MainScreenFn>(base + MainScreen)();
+            if (screen == 0 || !coop::game::CanReadMemory(screen + MainScreenInfo, sizeof(std::uintptr_t)))
+                return 0;
+            const auto info = *reinterpret_cast<const std::uintptr_t*>(screen + MainScreenInfo);
+            if (!coop::game::CanReadMemory(info, InfoTextStage + 1) || *reinterpret_cast<const std::uintptr_t*>(info) != base + InfoVtable
+                || *reinterpret_cast<const int*>(info + InfoShownIndex) != InfoIndex || *reinterpret_cast<const int*>(info + InfoQueued) != 0
+                || *reinterpret_cast<const int*>(info + InfoState) != InfoStateShown || *reinterpret_cast<const std::uint8_t*>(info + InfoTextStage) != 0)
+                return 0;
+            return info;
+        }
+
+        /* Fil du jeu. Onze banner laten staan : de teller terug naar het begin, zoals het spel bij een nieuwe tekst doet. */
+        bool HoldOpen(std::uintptr_t base) {
+            const auto info = StandingInfo(base);
+            if (info != 0)
+                *reinterpret_cast<float*>(info + InfoTimerCur) = 0.0f;
+            return info != 0;
         }
 
         bool Is(const SafeString* s, const char* text) {
@@ -449,6 +474,10 @@ namespace coop::notify {
     void Post(const char* text, int tag) {
         if (text == nullptr || text[0] == '\0')
             return;
+        if (tag == TagExtra && !coop::config::g_ExtraMessages) {
+            Logging.Log("[botw-coop] berichten : \"%s\" alleen in het logboek", text);
+            return;
+        }
         if (tag == TagNoPartner) {
             /* Speltest 21-12-2026 : « geen partner online » kwam twee keer (twee sticks, tpa en warp, en een herhaling). */
             static std::atomic<std::uint64_t> s_LastNoPartner { 0 };
@@ -467,7 +496,28 @@ namespace coop::notify {
             if (s_Queue[i].m_Tag == tag && std::strcmp(s_Queue[i].m_Text, copy) == 0)
                 duplicate = true;
         const int next = (head + 1) % QueueSize;
-        if (!duplicate && next != s_Tail.load(std::memory_order_relaxed)) {
+        if (!duplicate && tag == TagTpaIn) {
+            /* Iemand wacht op ons antwoord : voor de gewone berichten, en nooit weg door een volle wachtrij (dan valt het
+               laatste gewone bericht af). */
+            Slot kept[QueueSize];
+            int n = 0;
+            const auto take = [&](bool question) {
+                for (int i = s_Tail.load(std::memory_order_relaxed); i != head && n < QueueSize - 1; i = (i + 1) % QueueSize)
+                    if (s_Queue[i].m_Text[0] != '\0' && (s_Queue[i].m_Tag == TagTpaIn) == question)
+                        kept[n++] = s_Queue[i];
+            };
+            take(true);
+            if (n < QueueSize - 1) {
+                std::memcpy(kept[n].m_Text, copy, sizeof(copy));
+                kept[n++].m_Tag = tag;
+                added = true;
+            }
+            take(false);
+            for (int i = 0; i < n; i++)
+                s_Queue[i] = kept[i];
+            s_Tail.store(0, std::memory_order_relaxed);
+            s_Head.store(n, std::memory_order_release);
+        } else if (!duplicate && next != s_Tail.load(std::memory_order_relaxed)) {
             std::memcpy(s_Queue[head].m_Text, copy, sizeof(copy));
             s_Queue[head].m_Tag = tag;
             s_Head.store(next, std::memory_order_release);
@@ -497,6 +547,39 @@ namespace coop::notify {
         if (dropped > 0 || wasShown)
             Logging.Log("[botw-coop] berichten : soort %d ingetrokken (%d uit de wachtrij%s)", tag, dropped,
                 wasShown ? ", niet opnieuw tonen" : "");
+    }
+
+    bool IsShowing(int tag) {
+        return s_CloseAt != 0 && s_ShownTag.load(std::memory_order_relaxed) == tag;
+    }
+
+    void UpdateShownText() {
+        /* Zoals het spel zijn eigen tekst zet (main+0xe84940, layout op +0x20, "T_Text_00"), maar dan met UTF-8. */
+        constexpr std::uintptr_t SetTextById = 0xe849a0, InfoLayout = 0x20;
+        static char s_Last[32] = {};  /* voortgang die er nu staat ; leeg : de gewone tekst */
+        const bool standing = IsShowing(TagTpaIn);
+        if (!standing)
+            s_Last[0] = '\0';
+        char hold[sizeof(s_Last)] = {};
+        if (!standing || (coop::tpa::HoldText(hold, sizeof(hold)), std::strcmp(hold, s_Last) == 0))
+            return;
+        const auto base = exl::util::GetMainModuleInfo().m_Total.m_Start;
+        const auto info = StandingInfo(base);
+        const auto vtable = s_SafeStringVtable.load(std::memory_order_relaxed);
+        if (info == 0 || vtable == 0)
+            return;
+        const auto layout = *reinterpret_cast<const std::uintptr_t*>(info + InfoLayout);
+        if (!coop::game::CanReadMemory(layout, sizeof(std::uintptr_t)))
+            return;
+        const SafeString id { vtable, "T_Text_00" }, text { vtable, hold[0] != '\0' ? hold : s_Shown };
+        using SetTextFn = int (*)(std::uintptr_t, const SafeString*, const SafeString*);
+        const int result = reinterpret_cast<SetTextFn>(base + SetTextById)(layout, &id, &text);
+        static bool s_Logged = false;
+        if (!s_Logged) {
+            s_Logged = true;
+            Logging.Log("[botw-coop] berichten : voortgang van het vasthouden in de staande banner (resultaat %d)", result);
+        }
+        std::memcpy(s_Last, hold, sizeof(s_Last));
     }
 
     void OnFrame() {
@@ -543,9 +626,14 @@ namespace coop::notify {
            (bij 20 a 30 fps onder Ryujinx 3 a 4,5 s, plus In en Out). */
         if (const auto served = s_ServedAt.exchange(0, std::memory_order_relaxed); served != 0)
             s_CloseAt = served + CloseAfterMs;
-        if (s_CloseAt != 0 && now >= s_CloseAt &&
-            CloseEarly(exl::util::GetMainModuleInfo().m_Total.m_Start, now))
-            s_CloseAt = 0;
+        if (s_CloseAt != 0 && now >= s_CloseAt) {
+            const auto main = exl::util::GetMainModuleInfo().m_Total.m_Start;
+            /* Een open teleportvraag blijft staan (de teller loopt 3 s) tot het antwoord, of tot er een ander bericht wacht. */
+            if (s_ShownTag.load(std::memory_order_relaxed) == TagTpaIn && !HasWaiting() && HoldOpen(main))
+                s_CloseAt = now + 1000;
+            else if (CloseEarly(main, now))
+                s_CloseAt = 0;
+        }
         /* Vorige banner : tekst niet opgehaald (oude banner nog zichtbaar, het spel toonde de vorige tekst) :
            dezelfde tekst nog eens, pas na een volle tussenpoos, hoogstens twee keer, en niet als het bericht
            intussen is ingetrokken (beantwoorde teleportvraag : anders bleef die vraag terugkomen). */
@@ -615,6 +703,7 @@ namespace coop::notify {
             return;  /* intussen ingetrokken */
         s_ShownTag.store(tag, std::memory_order_relaxed);
         s_TextLen = ToUtf16(text, s_Text, MaxChars + 1);
+        std::memcpy(s_Shown, text, sizeof(s_Shown));
         s_Retries = 0;
         s_Served.store(false, std::memory_order_relaxed);
         s_OverrideUntil.store(now + OverrideMs, std::memory_order_relaxed);

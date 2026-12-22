@@ -225,6 +225,19 @@ class WhitelistGeneration(unittest.TestCase):
         self.assertEqual({scene: (int(placement, 16), flag) for scene, placement, flag in placements},
                          {scene: (placement, names[scene]) for scene, (_, placement) in bosses.items()})
 
+    def test_items_that_grow_back_are_not_kept_forever(self):
+        def group(name, reset, revival=""):
+            return bsf.group_of({**row(name), "ResetType": reset, "Revival": revival})
+
+        self.assertEqual(group("MainField_Item_Fruit_H_1", "0", "RevivalRandom"), 10)
+        self.assertEqual(group("MainField_Barrel_2", "0", "RevivalRandomForDrop"), 10)
+        self.assertEqual(group("MainField_Item_Fruit_A_3", "3", "RevivalRandom"), 10)      # winkel, om middernacht
+        self.assertEqual(group("MainField_Animal_RupeeRabbit_A_4", "4", "RevivalUnderGodTime"), 10)
+        self.assertEqual(group("MainField_WallCrack_5", "0", "RevivalNone"), 2)
+        self.assertEqual(group("MainField_Enemy_Bokoblin_Junior_6", "1", "RevivalBloodyMoon"), 2)
+        self.assertEqual(group("MainField_TBox_Field_Iron_7", "0", "RevivalRandom"), 4)
+        self.assertEqual(group("MainField_Item_Fruit_H_8", "0"), 2)                       # oude tabel zonder kolom
+
     def test_incomplete_audit_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             tsv = self._catalog(d, list(bsf.KNOWN_QUEST_OBJECTS) + bsf.GUARDS)
@@ -237,6 +250,30 @@ class WhitelistGeneration(unittest.TestCase):
             tsv = self._catalog(d, bsf.GUARDS)
             with self.assertRaises(SystemExit):
                 bsf.main(tsv, os.path.join(d, "x.bin"))
+
+
+class QuestSteps(unittest.TestCase):
+    """Groep 5 : welke queststappen gaan naar de ander (build_sync_flags.quest_step_shared)."""
+
+    def _step(self, quest, name, save="True", once="True", reset="0"):
+        return bsf.quest_step_shared(quest, {"name": name, "type": "bool_data", "IsSave": save, "IsOneTrigger": once,
+                                             "ResetType": reset})
+
+    def test_permanent_steps_are_shared(self):
+        self.assertTrue(self._step("Find_Impa", "Find_Impa_Activated"))
+        self.assertTrue(self._step("Water_Relic", "Water_Relic_Step1"))
+        self.assertTrue(self._step("Electric_Relic", "Electric_Relic_Finished", once="False"))
+
+    def test_temporary_steps_stay_local(self):
+        self.assertFalse(self._step("Wind_Relic", "Wind_Relic_BattlePlaying", once="False"))
+        self.assertFalse(self._step("Wind_Relic", "Wind_Relic_ParashawlFailed", save="False", once="False"))
+        self.assertFalse(self._step("FirstOhenro", "FirstOhenro_Step1", save="False", reset="2"))
+
+    def test_quests_that_take_the_bag_and_minigames_stay_local(self):
+        for quest in ("Gaman", "100enemy", "MiniGame_Bowling", "SunazarashiRace_mini", "FirstTower", "TutorialDungeon"):
+            self.assertFalse(self._step(quest, quest + "_Finish"), quest)
+        self.assertTrue(self._step("isso_treasure_mini", "isso_treasure_mini_Finish"))
+        self.assertFalse(self._step("GanonQuest", "GanonQuest_Finished"))
 
 
 def inc_hashes(name="QuestLocalFlags"):

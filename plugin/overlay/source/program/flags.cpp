@@ -4,7 +4,9 @@
 #include "cutscene.hpp"
 #include "enemy_life.hpp"
 #include "trees.hpp"
+#include "item_share.hpp"
 #include "objects.hpp"
+#include "quest_share.hpp"
 #include "saves.hpp"
 #ifdef COOP_TEST_SETLOCAL
 #include "session.hpp"
@@ -182,6 +184,9 @@ namespace coop::flags {
         constexpr std::uint8_t Prop_Writable = 0x2; /* FlagProperties::PropertyFlag (gdtFlag.h) */
         constexpr std::uint8_t Prop_Save     = 0x4;
 
+        /* Queststappen (tools/build_sync_flags.py, groep 5). */
+        constexpr int GroupQuest = 5;
+
         /*
          * Partageable : dans la liste blanche (groupe actif), sauvegarde, modifiable par le
          * programme (sauf groupe 1 : les tours ne sont posees que par un evenement), pas
@@ -202,7 +207,7 @@ namespace coop::flags {
                 if (boss.m_Removal == hash)
                     return false;
             std::uint8_t props = 0;
-            const std::uint8_t need = group == 1 ? Prop_Save : (Prop_Save | Prop_Writable);
+            const std::uint8_t need = group == 1 || group == GroupQuest ? Prop_Save : (Prop_Save | Prop_Writable);
             if (!Read(flag + 0x9, props) || (props & need) != need)
                 return false;
             if (index >= 0 && index < MaxBools && s_Toggles[index])
@@ -213,12 +218,46 @@ namespace coop::flags {
             return true;
         }
 
+        /* Queststappen die op een rustig moment wachten : midden in een gesprek of filmpje zou het spel er zelf in vastlopen
+           of een melding overslaan. */
+        std::uint32_t s_QuestWait[512];
+        int s_QuestWaitCount = 0;
+
+        /*
+         * Vlaggen met een beloning (Korok, schrijn, Goddelijk Beest) wachten ook op een rustig moment : zijn beide spelers
+         * tegelijk bij dezelfde Korok of monnik, dan kwam de vlag van de ander midden in ons eigen gesprek. Dan gaven wij de
+         * noot of het teken, en daarna het spel nog een keer. Na ons gesprek staat onze eigen vlag er en is er niets te geven.
+         * Ook niet in de tas van een proef (Eventide, Zwaardproef) : die verdwijnt daarna, met de beloning.
+         */
+        std::uint32_t s_RewardWait[1200];
+        int s_RewardWaitCount = 0;
+        bool s_WaitFull = false;                   /* iets paste niet : later opnieuw aan de server vragen */
+        std::uint64_t s_EventMs = 0;               /* laatste beeld met een gesprek of filmpje */
+        constexpr std::uint64_t RewardQuietMs = 1500;
+
+        /* true : staat er nu in (of al) ; vol : straks opnieuw vragen. */
+        template <std::size_t N>
+        void Hold(std::uint32_t (&list)[N], int& count, std::uint32_t hash) {
+            for (int i = 0; i < count; i++)
+                if (list[i] == hash)
+                    return;
+            if (count < static_cast<int>(N))
+                list[count++] = hash;
+            else
+                s_WaitFull = true;
+        }
+
         /* FlagProperties::mFlags : les bits 5 a 7 portent le ResetType (gdtFlag.h) ;
            1 = ResetOnBloodMoon. Mesure (essai e1) : 0x27 / 0x37 pour les drapeaux
            MainField_Enemy_*, 0x07 / 0x17 pour les coffres. */
         bool IsBloodMoonFlag(std::uintptr_t flag) {
             std::uint8_t props = 0;
             return Read(flag + 0x9, props) && (props >> 5) == 1;
+        }
+
+        /* Komt vanzelf terug zonder bloedmaan (fruit, erts, dieren, vaten...) : alleen delen op het moment zelf. */
+        bool Regrows(std::uint32_t hash) {
+            return coop::config::SyncFlagGroup(hash) == 10;
         }
 
         /* Les drapeaux sont tries par hachage (TriggerParam::getBoolIdx cherche par dichotomie). */
@@ -560,6 +599,25 @@ namespace coop::flags {
                 if (h == hash)
                     return true;
             return false;
+        }
+
+        bool HasReward(std::uint32_t hash) {
+            if (coop::config::SyncFlagGroup(hash) == 6 || IsShrineCleared(hash))
+                return true;
+            for (const auto& r : s_BeastRewards)
+                if (r.m_Flag == hash)
+                    return true;
+            return false;
+        }
+
+        /* Wij staan zelf in de schrijn van deze vlag : de monnik is er nog en geeft zijn teken straks zelf. */
+        bool InShrineOf(std::uint32_t hash, const char* stage) {
+            constexpr char Prefix[] = "CDungeon/Dungeon";
+            if (std::strncmp(stage, Prefix, sizeof(Prefix) - 1) != 0)
+                return false;
+            char name[40];
+            std::snprintf(name, sizeof(name), "Clear_Dungeon%.8s", stage + sizeof(Prefix) - 1);
+            return Crc32(name) == hash;
         }
 
         void GiveReward(const PtrArray& bools, std::uint32_t hash) {
@@ -1213,6 +1271,9 @@ namespace coop::flags {
             if (s_WasInGame || s_Frames % 900 == 0)
                 std::memset(s_Toggles, 0, sizeof(s_Toggles));
             s_ResyncCursor = -1;
+            s_QuestWaitCount = 0;
+            s_RewardWaitCount = 0;
+            s_WaitFull = false;
         }
         s_WasInGame = inGame;
 
@@ -1385,8 +1446,22 @@ namespace coop::flags {
                         s_HeldClear[b] = 0;
                     }
             Change in {};
+            const bool questQuiet = !coop::cutscene::IsEventActive() && !coop::saves::SaveBusy();
+            int questTake = questQuiet ? s_QuestWaitCount : 0;
+            const auto quietNow = coop::clock::NowMs();
+            if (!questQuiet)
+                s_EventMs = quietNow;
+            const bool rewardQuiet = questQuiet && quietNow - s_EventMs >= RewardQuietMs && !coop::game::IsPouchTemporary();
+            int rewardTake = rewardQuiet ? s_RewardWaitCount : 0;
+            if (s_WaitFull && rewardQuiet && s_QuestWaitCount == 0 && s_RewardWaitCount == 0) {
+                s_WaitFull = false;
+                g_StateRequested.store(true);
+            }
             for (int n = 0; n < 256 && s_HaveSnapshot && inGame
-                    && (n < replayCount ? (in = replay[n], true) : g_Incoming.Pop(in)); n++) {
+                    && (n < replayCount ? (in = replay[n], true)
+                        : questTake > 0 ? (in = Change { s_QuestWait[--questTake], Change_Set }, s_QuestWaitCount--, true)
+                        : rewardTake > 0 ? (in = Change { s_RewardWait[--rewardTake], Change_Set }, s_RewardWaitCount--, true)
+                        : g_Incoming.Pop(in)); n++) {
                 if (n >= replayCount && in.m_Value == Change_Set) {
                     const int b = ClearedBeastIndex(in.m_Hash);
                     if (b >= 0 && stageNow.m_Revision != 0 && std::strcmp(stageNow.m_Key, BeastMaps[b].m_Scene) == 0) {
@@ -1411,6 +1486,8 @@ namespace coop::flags {
                             idx >= 0 && idx < MaxBools ? s_Toggles[idx] : -1);
                     continue;
                 }
+                if (in.m_Saved && !in.m_Live && Regrows(in.m_Hash))
+                    continue; /* bewaard door een oudere versie : het kan hier allang terug zijn */
                 if (hasGlider != 1 && in.m_Hash == FirstTowerActivation) {
                     s_FirstTowerPending = true;
                     continue;
@@ -1419,6 +1496,28 @@ namespace coop::flags {
                     if (cur == 0 && s_HeldProgress++ < 5)
                         Logging.Log("[botw-coop] vlag ontvangen : hash=%08x in de wacht gezet (geen zweefdoek)", in.m_Hash);
                     continue;
+                }
+                const bool quest = coop::config::SyncFlagGroup(in.m_Hash) == GroupQuest;
+                if (quest && hasGlider != 1) {
+                    /* Het Grote Plateau doet ieder zelf : FindDungeon_Activated haalt de plek weg waar de oude man begint te
+                       praten, en FindDungeon_AllClear de oude man zelf. Zonder die gesprekken komt de zweefdoek er nooit. */
+                    if (cur == 0 && s_HeldProgress++ < 5)
+                        Logging.Log("[botw-coop] vlag ontvangen : queststap %08x in de wacht gezet (geen zweefdoek)", in.m_Hash);
+                    continue;
+                }
+                if (quest && cur == 0 && !questQuiet) {
+                    Hold(s_QuestWait, s_QuestWaitCount, in.m_Hash);
+                    continue;
+                }
+                if (cur == 0 && HasReward(in.m_Hash)) {
+                    if (InShrineOf(in.m_Hash, stageNow.m_Key)) {
+                        Logging.Log("[botw-coop] vlag ontvangen : %08x is de schrijn waar we zelf in zijn, wacht tot we eruit zijn", in.m_Hash);
+                        continue;   /* de server stuurt hem opnieuw zodra de volgende kaart geladen is */
+                    }
+                    if (!rewardQuiet) {
+                        Hold(s_RewardWait, s_RewardWaitCount, in.m_Hash);
+                        continue;
+                    }
                 }
                 if (cur == 1) {
                     /* Reprise d'une sauvegarde qui a deja recu la carte sans le point de voyage. */
@@ -1433,6 +1532,12 @@ namespace coop::flags {
                 coop::objects::OnRemoteFlagSet(in.m_Hash, in.m_Saved); /* objet de carte deja charge ? */
                 UnlockSharedTower(in.m_Hash, deferTravelPoint);
                 GiveReward(bools, in.m_Hash);
+                if (quest) {
+                    coop::quest_share::OnRemoteStep(in.m_Hash);
+                    static int s_QuestLogs = 0;
+                    if (s_QuestLogs++ < 400)
+                        Logging.Log("[botw-coop] quest : stap %08x van de partner hier ook gezet", in.m_Hash);
+                }
                 s_Applied++;
                 if (s_Applied <= 60) {
                     std::uint8_t raw = 0;
@@ -1455,7 +1560,8 @@ namespace coop::flags {
                         continue;
                     std::uintptr_t flag = 0;
                     std::uint32_t hash = 0;
-                    if (!Read(bools.m_Buffer + 8ull * i, flag) || !Read(flag + s_HashOffset, hash) || !Shareable(flag, i, hash))
+                    if (!Read(bools.m_Buffer + 8ull * i, flag) || !Read(flag + s_HashOffset, hash) || !Shareable(flag, i, hash)
+                        || Regrows(hash))
                         continue;
                     if (!g_Outgoing.Push({ hash, IsBloodMoonFlag(flag) ? Change_MoonSet : Change_Set })) {
                         s_ResyncCursor--; /* file pleine : on reprendra a la prochaine passe */
@@ -1497,20 +1603,26 @@ namespace coop::flags {
                 const bool moon = IsBloodMoonFlag(flag);
                 bool unset = false;
                 if (s_LastBool[i] == 1 && value == 0) {
-                    if (moon) {
+                    if (moon)
                         coop::enemy_life::OnBloodMoon();
-                        coop::trees::OnBloodMoon();
-                    }
                     if (moon && Shareable(flag, i, hash)) {
                         unset = g_Outgoing.Push({ hash, Change_MoonReset });
                         s_Dropped += !unset;
-                    } else if (!moon) {
+                    } else if (!moon && !Regrows(hash)) {
                         s_Toggles[i] = 1;
                     }
                 }
                 const bool share = s_LastBool[i] == 0 && value == 1 && Shareable(flag, i, hash);
+                if (s_LastBool[i] == 0 && value == 1 && coop::config::SyncFlagGroup(hash) == 4) {
+                    coop::item_share::OnChestOpened(hash);
+                    coop::quest_share::OnChestOpened();
+                }
+                if (s_LastBool[i] == 0 && value == 1 && coop::config::SyncFlagGroup(hash) == GroupQuest && Shareable(flag, i, hash)) {
+                    coop::quest_share::OnLocalStep(hash);
+                    Logging.Log("[botw-coop] quest : stap %08x hier gezet, ook voor de partner", hash);
+                }
                 if (share) {
-                    if (g_Outgoing.Push({ hash, moon ? Change_MoonSet : Change_Set }))
+                    if (g_Outgoing.Push({ hash, moon ? Change_MoonSet : Regrows(hash) ? Change_Live : Change_Set }))
                         s_Sent++;
                     else
                         s_Dropped++;

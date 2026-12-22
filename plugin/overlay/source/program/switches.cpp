@@ -1,6 +1,7 @@
 #include "switches.hpp"
 
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "game.hpp"
 
 #include "lib.hpp"
@@ -164,6 +165,7 @@ namespace coop::switches {
                 if (!Announce(*e, local))
                     return false; /* file pleine : retente a l'image suivante (relecture Codex) */
                 e->m_LocalPressed = local;
+                coop::cutscene::NoteWorldChange(false);
                 if (Log())
                     Logging.Log("[botw-coop] schakelaar : %s %08x %s bij ons (spelstatus %d, indrukking %.2f m)", info.m_Name,
                         info.m_HashId, local ? "ingedrukt" : "losgelaten", gamePressed, static_cast<double>(depth));
@@ -177,6 +179,7 @@ namespace coop::switches {
             const bool force = remote && !e->m_LocalPressed;
             if (force != e->m_Forcing) {
                 e->m_Forcing = force;
+                coop::cutscene::NoteWorldChange(true);
                 if (!force)
                     e->m_SettleUntil = s_Frames + SettleFrames;
                 if (Log())

@@ -141,7 +141,7 @@ namespace coop::gyro {
                 t = Tracked {};
             return;
         }
-        if (!coop::config::g_GyroSync || s_Frames % ScanEvery != 0)
+        if (!coop::config::g_GyroSync || s_Frames % ScanEvery != 1) /* om en om met vuur en fakkels */
             return;
         /* Les adresses suivies ne sont lues que juste apres un releve (meme regle que torches.cpp). */
         Scan();

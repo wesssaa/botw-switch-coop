@@ -327,7 +327,7 @@ namespace coop::campfire {
         if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
             return;
         std::memcpy(s_PlayerPos, st.m_Pos, sizeof(s_PlayerPos));
-        if (s_Frames % ScanEvery == 0) {
+        if (s_Frames % ScanEvery == 2) { /* niet samen met de rondes van de vijanden */
             ScanLocal();
             for (Copy& c : s_Copies)
                 if (c.m_State == CopyState::Alive)

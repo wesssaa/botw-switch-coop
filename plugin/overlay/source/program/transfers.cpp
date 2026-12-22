@@ -5,11 +5,15 @@
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "item_share.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
+#include "quest_share.hpp"
 #include "saves.hpp"
+#include "seqvalue.hpp"
 #include "session.hpp"
 #include "sha256.hpp"
+#include "tpa.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -49,7 +53,7 @@ namespace coop::transfers {
             }
         };
         LineQueue s_In, s_Out;
-        LineQueue s_QuickOut;  /* snel geven (GIVE, GIVR, GIVD) : ook zonder logboek verzonden */
+        LineQueue s_QuickOut;  /* snel geven (GIVE, GIVK, GIVR, GIVD) : ook zonder logboek verzonden */
 
         constexpr int MaterialType = 7;
         constexpr int MaxEntries = 32;
@@ -65,14 +69,29 @@ namespace coop::transfers {
         constexpr int ArrowType = 2, FoodType = 8;
         constexpr std::uint32_t QuickTypes = TradeTypes | (1u << ArrowType) | (1u << FoodType);
         constexpr int MaxQuickBatch = 999;
+        /* Vanuit het menu ook kleding (4, 5, 6) en gekookte gerechten. */
+        constexpr std::uint32_t GiveTypes = QuickTypes | (1u << 4) | (1u << 5) | (1u << 6);
+
+        bool IsArmor(int type) {
+            return type >= 4 && type <= 6;
+        }
 
         bool Stackable(int type) {
             return type == MaterialType || type == ArrowType || type == FoodType;
         }
 
-        /* Gekookte gerechten en elixers (Item_Cook_*) dragen hartjes en effect die we niet kunnen meesturen : niet geven. */
+        /* L+R+Y : geen gekookte gerechten (die gaan vanuit het menu, met hun hartjes en effect : GIVK). */
         bool Giftable(int type, const char* name) {
-            return type != FoodType || std::strncmp(name, "Item_Cook_", 10) != 0;
+            return !coop::game::IsCooked(type, name);
+        }
+
+        /* Wat het spel maar een keer geeft of bij een proef hoort : Meesterzwaard, eenklapsknuppel, Lichtboog. */
+        bool IsBound(const char* name) {
+            for (const char* bound : { "Weapon_Sword_070", "Weapon_Sword_080", "Weapon_Sword_081", "Weapon_Sword_502",
+                                       "Weapon_Sword_503", "Weapon_Bow_071" })
+                if (std::strcmp(name, bound) == 0)
+                    return true;
+            return false;
         }
 
         /* Partner in de sessie (id van de relay), 0 als er niemand is. */
@@ -109,6 +128,9 @@ namespace coop::transfers {
             int m_Value = 0;                 /* equipement : durabilite (0 : materiau) */
             std::uint32_t m_ModFlags = 0;    /* equipement : bonus */
             std::int32_t m_ModValue = 0;
+            int m_Type = -1;                 /* snel geven : soort ; kleding heeft in m_Value zijn kleur */
+            coop::game::CookData m_Cook;     /* snel geven : gekookt gerecht */
+            char m_Ingredients[coop::game::CookIngredients][48] = {};
         };
         Entry s_Entries[MaxEntries];
         std::uint32_t s_Counter = 0;
@@ -216,30 +238,39 @@ namespace coop::transfers {
         coop::game::PouchEntry s_Pouch[PouchLimit];
 
         /* Exemplaires de l'objet dans l'inventaire : pile d'un materiau, ou equipements de meme nom, durabilite et bonus. */
-        int CountOf(const char* name, int value, std::uint32_t modFlags, std::int32_t modValue) {
-            const int n = coop::game::ReadPouch(s_Pouch, PouchLimit, QuickTypes);
+        int CountOf(const Entry& e) {
+            const int n = coop::game::ReadPouch(s_Pouch, PouchLimit, GiveTypes);
             if (n < 0)
                 return -1;
             int count = 0;
             for (int i = 0; i < n; i++) {
                 const auto& p = s_Pouch[i];
-                if (std::strcmp(p.m_Name, name) != 0)
+                if (!p.m_InInventory || std::strcmp(p.m_Name, e.m_Name) != 0)
                     continue;
-                if (Stackable(p.m_Type) && value == 0)
+                if (coop::game::IsCooked(p.m_Type, p.m_Name))
+                    count += p.m_Cook == e.m_Cook;
+                else if (IsArmor(p.m_Type))
+                    count += p.m_Value == e.m_Value;
+                else if (Stackable(p.m_Type) && e.m_Value == 0)
                     count += p.m_Value;
-                else if (!Stackable(p.m_Type) && value > 0 && p.m_Value == value && p.m_Bonus.m_Flags == modFlags
-                         && p.m_Bonus.m_Value == modValue)
+                else if (!Stackable(p.m_Type) && e.m_Value > 0 && p.m_Value == e.m_Value && p.m_Bonus.m_Flags == e.m_ModFlags
+                         && p.m_Bonus.m_Value == e.m_ModValue)
                     count++;
             }
             return count;
         }
 
-        int CountOf(const Entry& e) {
-            return CountOf(e.m_Name, e.m_Value, e.m_ModFlags, e.m_ModValue);
+        int CountOf(const char* name, int value, std::uint32_t modFlags, std::int32_t modValue) {
+            Entry e;
+            std::snprintf(e.m_Name, sizeof(e.m_Name), "%s", name);
+            e.m_Value = value;
+            e.m_ModFlags = modFlags;
+            e.m_ModValue = modValue;
+            return CountOf(e);
         }
 
         bool SameItem(const coop::game::PouchEntry& a, const coop::game::PouchEntry& b) {
-            return std::strcmp(a.m_Name, b.m_Name) == 0 && a.m_Type == b.m_Type
+            return std::strcmp(a.m_Name, b.m_Name) == 0 && a.m_Type == b.m_Type && a.m_Cook == b.m_Cook
                    && (Stackable(a.m_Type) || (a.m_Value == b.m_Value && a.m_Bonus.m_Flags == b.m_Bonus.m_Flags
                                                     && a.m_Bonus.m_Value == b.m_Bonus.m_Value));
         }
@@ -258,7 +289,7 @@ namespace coop::transfers {
             for (int i = 0; i < n; i++) {
                 const auto& p = s_Pouch[i];
                 /* Een uitgeruste pijlenstapel mag : de stapel wordt alleen kleiner. */
-                if (GiveLimit(p) < 1 || (p.m_Equipped && !Stackable(p.m_Type)) || !ValidName(p.m_Name) || !Giftable(p.m_Type, p.m_Name))
+                if (!p.m_InInventory || IsBound(p.m_Name) || GiveLimit(p) < 1 || (p.m_Equipped && !Stackable(p.m_Type)) || !ValidName(p.m_Name) || !Giftable(p.m_Type, p.m_Name))
                     continue;
                 s_Pouch[available] = p;
                 if (SameItem(s_Sel, p))
@@ -405,8 +436,26 @@ namespace coop::transfers {
                 return false;
             e.m_RetryAt = now + 2000;
             const int before = CountOf(e);
+            const bool cooked = coop::game::IsCooked(e.m_Type, e.m_Name);
+            if (before >= 0 && (cooked || IsArmor(e.m_Type))) {
+                /* Een stuk per keer : gelukt zodra de tas een voorwerp meer heeft. Dan nooit nog eens proberen, ook niet als
+                   de kleur of een waarde niet klopt. */
+                int b = -1, a = -1;
+                if (cooked)
+                    coop::game::AddCookedItem(e.m_Name, e.m_Cook, e.m_Ingredients, b, a);
+                else if (coop::game::AddInventoryItem(e.m_Name, e.m_Value, b, a) && a > b)
+                    coop::game::SetLastAddedValue(e.m_Name, e.m_Value);
+                if (a > b) {
+                    coop::game::SavePouchToGameData();
+                    if (!cooked)
+                        coop::item_share::MarkKnown(e.m_Name);  /* anders stuurt "kleding delen" hem meteen terug */
+                    if (const int after = CountOf(e); after != before + 1)
+                        Logging.Log("[botw-coop] geven : %s toegevoegd, maar niet precies gelijk (%d -> %d)", e.m_Name, before, after);
+                    return true;
+                }
+            }
             const bool equipment = e.m_Value > 0;
-            if (before >= 0 && (equipment || before + e.m_Count <= 999)) {
+            if (before >= 0 && !cooked && !IsArmor(e.m_Type) && (equipment || before + e.m_Count <= 999)) {
                 int b = -1, a = -1;
                 const coop::game::WeaponBonus bonus { e.m_ModFlags, e.m_ModValue };
                 std::uintptr_t known[32];
@@ -537,17 +586,27 @@ namespace coop::transfers {
         /* ---- Snel geven : het aanbod gaat meteen naar de partner, zonder save en zonder logboek ----
          *  gever     : GIVE <nr> <type> <naam> <aantal> <duurz.> <bonus hex> <bonuswaarde> ; het voorwerp blijft nog in
          *              zijn inventaris (anders gaf een save laden tijdens het wachten het voorwerp dubbel) ;
-         *  ontvanger : banner, L+R+A -> GIVR <gever> <nr> 1, L+R+B -> GIVR <gever> <nr> 0 ;
+         *              Voor een gekookt gerecht gaat eerst GIVK <nr> <kwarten> <duur> <prijs> <effect> <sterkte> [ingredienten] ;
+         *  ontvanger : banner, linker stick 1,5 s ingedrukt houden (of L+R+A) -> GIVR <gever> <nr> 1, rechter stick (of L+R+B) ->
+         *              GIVR <gever> <nr> 0. Tijdens een teleportvraag zijn de sticks eerst voor die vraag ;
          *  gever     : op GIVR 1 binnen 60 s -> voorwerp uit de inventaris, dan GIVD <nr> <ontvanger> 1 (de ontvanger
          *              voegt het dan pas toe) ; op nee, na 60 s, of als de partner weggaat vervalt het aanbod
          *              (GIVD <nr> 0 0 bij verlopen, of als het voorwerp er niet meer is).
          *  De relay zet het id van de afzender voor elke regel. Pas na GIVD 1 krijgt de ontvanger het voorwerp :
-         *  een te laat ja geeft geen dubbel voorwerp. */
-        constexpr int QuickSlots = 8;
+         *  een te laat ja geeft geen dubbel voorwerp.
+         *  Kan de relay post bewaren (mail::g_Cap), dan vervangt GIVO <nr> dat besluit : de gever stuurt het als het
+         *  voorwerp er nog is, en haalt nog niets weg. De relay legt de gift vast en geeft allebei een opdracht die blijft
+         *  staan tot hij in een save staat : GIVX (toevoegen) en GIVT (weghalen). GIVF <nr> = gaat niet door, niets
+         *  veranderd. Wie er ook wegvalt, het voorwerp raakt niet kwijt. */
+        /* Bundel (tot 5 voorwerpen in een keer) : gewone losse aanbiedingen, met in het volgnummer bundel x 64 + plek x 8 +
+           aantal - 1. De ontvanger ziet ze als een vraag en zegt een keer ja ; elk voorwerp blijft apart veilig. */
+        constexpr int MaxBundle = 5;
+        constexpr int QuickSlots = 16;
         constexpr std::uint64_t QuickTimeoutMs = 60000;
         constexpr std::uint64_t QuickDebitMs = 40000;   /* na het ja : korter dan de ontvanger op ons besluit wacht (oudere versie : 60 s) */
         constexpr std::uint64_t QuickAcceptMs = 120000; /* ontvanger : zo lang na zijn ja ; de gever hapert misschien */
-        enum class QStep : std::uint8_t { Free, Sent, Agreed, Commit, Return, Offered, Accepting, Credit };
+        constexpr std::uint64_t OfferRepeatMs = 15000;  /* de vraag komt terug zolang er geen antwoord is */
+        enum class QStep : std::uint8_t { Free, Sent, Agreed, Commit, Return, Decided, Take, Offered, Accepting, Credit };
         struct Quick {
             Entry m_Item;                  /* naam, aantal, duurzaamheid, bonus ; m_RetryAt / m_BlockedShown voor AddItems ;
                                               m_LoadEpoch : laadbeurten bij het aanbieden */
@@ -558,10 +617,14 @@ namespace coop::transfers {
             std::uint32_t m_Serial = 0;
             std::uint64_t m_SinceMs = 0;
             bool m_Shown = false;          /* ontvanger : banner getoond */
+            std::uint64_t m_ShownAt = 0;
+            bool m_Yes = false;            /* ontvanger : ja gezegd in het menu, gaat weg zodra het menu dicht is */
+            bool m_HeldShown = false;      /* gever : al gezegd dat het voorwerp eerst terug moet */
             char m_From[40] = {};          /* naam van de andere speler, voor de banners */
+            std::uint64_t m_Mail = 0;      /* Take, Credit : opdracht van de relay, melden als het gebeurd is */
         };
         Quick s_Quick[QuickSlots];
-        std::uint32_t s_QuickSerial = 0;
+        std::uint32_t s_QuickBundle = 0;
         std::atomic<bool> s_QuickReset { false };  /* fil reseau -> fil du jeu : verbinding verbroken */
 
         /* Gever, stap Commit : GIVD <nr> <ontvanger> 1 staat in de wachtrij. Het voorwerp is pas weg als de regel echt
@@ -611,17 +674,39 @@ namespace coop::transfers {
         }
 
         void QuickDescribe(const Quick& q, char* out, std::size_t cap) {
-            DescribeItem(out, cap, Label(q.m_Item.m_Name), q.m_Item.m_Count, q.m_Item.m_Value, q.m_Item.m_ModFlags,
-                         q.m_Item.m_ModValue, coop::config::g_English);
+            DescribeItem(out, cap, Label(q.m_Item.m_Name), q.m_Item.m_Count, IsArmor(q.m_Type) ? 0 : q.m_Item.m_Value,
+                         q.m_Item.m_ModFlags, q.m_Item.m_ModValue, coop::config::g_English);
         }
 
-        /* Lengte in tekens (UTF-8), zoals de banner telt. */
-        std::size_t Utf8Length(const char* s) {
-            std::size_t n = 0;
-            for (; *s; ++s)
-                if ((static_cast<unsigned char>(*s) & 0xc0) != 0x80)
-                    n++;
-            return n;
+        /* Ook net na het sluiten : het inventarisscherm mag niet meer lopen als er een voorwerp verdwijnt. */
+        bool MenuOpen() {
+            return (coop::game::PauseReasons() & coop::game::PauseMenu) != 0
+                   || coop::clock::NowMs() - g_InventoryMs.load(std::memory_order_relaxed) < 500;
+        }
+
+        /* Bericht in het open menu (partner_ui.cpp, onderaan) ; banners komen pas als de wereld weer loopt. */
+        char s_MenuSay[288] = {};
+        std::uint64_t s_MenuSayUntil = 0;
+
+        void SayInMenu(const char* text) {
+            std::snprintf(s_MenuSay, sizeof(s_MenuSay), "%s", text);
+            s_MenuSayUntil = coop::clock::NowMs() + 4000;
+        }
+
+        void Say(const char* text) {
+            SayInMenu(text);
+            coop::notify::Post(text);
+        }
+
+        /* "3 × Appel", "3 × Appel en 1 × Eikel", "3 × Appel en nog 4" */
+        void AddToList(char* out, std::size_t cap, int index, int total, const char* what) {
+            const std::size_t n = std::strlen(out);
+            if (index == 0)
+                std::snprintf(out, cap, "%s", what);
+            else if (index == 1 && total == 2)
+                std::snprintf(out + n, cap - n, "%s%s", Tr(" en ", " and "), what);
+            else if (index == 1)
+                std::snprintf(out + n, cap - n, Tr(" en nog %d", " and %d more"), total - 1);
         }
 
         Quick* QuickFree() {
@@ -631,12 +716,38 @@ namespace coop::transfers {
             return nullptr;
         }
 
+        bool IsOwn(const Quick& q) {
+            return q.m_Step >= QStep::Sent && q.m_Step <= QStep::Take;
+        }
+
+        int BundleSize(const Quick& q) {
+            return static_cast<int>(q.m_Serial & 7u) + 1;
+        }
+
+        bool SameBundle(const Quick& a, const Quick& b) {
+            return a.m_Step != QStep::Free && b.m_Step != QStep::Free && a.m_Peer == b.m_Peer && IsOwn(a) == IsOwn(b)
+                   && a.m_Serial >> 6 == b.m_Serial >> 6;
+        }
+
+        /* Voor een bericht over q : het voorwerp, of "de voorwerpen" bij de laatste van een bundel. Onwaar : er loopt nog
+           een ander deel van dezelfde bundel, dan nog niets zeggen. */
+        bool BundleDescribe(const Quick& q, char* out, std::size_t cap) {
+            if (BundleSize(q) == 1) {
+                QuickDescribe(q, out, cap);
+                return true;
+            }
+            for (const Quick& o : s_Quick)
+                if (&o != &q && SameBundle(o, q))
+                    return false;
+            std::snprintf(out, cap, "%s", Tr("de voorwerpen", "the items"));
+            return true;
+        }
+
         Quick* QuickFind(bool giver, int peer, std::uint32_t serial) {
             for (Quick& q : s_Quick) {
                 if (q.m_Step == QStep::Free || q.m_Serial != serial)
                     continue;
-                const bool own = q.m_Step == QStep::Sent || q.m_Step == QStep::Agreed || q.m_Step == QStep::Commit || q.m_Step == QStep::Return;
-                if (own == giver && (giver || q.m_Peer == peer))
+                if (IsOwn(q) == giver && (giver || q.m_Peer == peer))
                     return &q;
             }
             return nullptr;
@@ -646,14 +757,29 @@ namespace coop::transfers {
         Quick* QuickFirstOffer() {
             Quick* first = nullptr;
             for (Quick& q : s_Quick)
-                if (q.m_Step == QStep::Offered && (first == nullptr || q.m_SinceMs < first->m_SinceMs))
+                if (q.m_Step == QStep::Offered && !q.m_Yes && (first == nullptr || q.m_SinceMs < first->m_SinceMs))
                     first = &q;
             return first;
         }
 
         /* Gever : het voorwerp uit de inventaris halen, het exacte wapen (niet uitgerust, zelfde duurzaamheid en bonus) of
            een deel van de stapel. Onwaar : niets veranderd (niet meer aanwezig, of teruggezet). */
-        bool QuickDebit(const Entry& e) {
+        bool QuickDebit(const Entry& e, bool& held) {
+            held = false;
+            const bool menu = MenuOpen();
+            if (menu || IsArmor(e.m_Type) || coop::game::IsCooked(e.m_Type, e.m_Name)) {
+                coop::game::PouchEntry want;
+                std::snprintf(want.m_Name, sizeof(want.m_Name), "%s", e.m_Name);
+                want.m_Type = e.m_Type;
+                want.m_Value = e.m_Value;
+                want.m_Bonus = { e.m_ModFlags, e.m_ModValue };
+                want.m_Cook = e.m_Cook;
+                const auto result = coop::game::TakePouchItem(want, e.m_Count, !menu);
+                held = result == coop::game::TakeResult::Held;
+                if (result == coop::game::TakeResult::Taken && menu)
+                    g_InventoryChanged.store(true, std::memory_order_release);
+                return result == coop::game::TakeResult::Taken;
+            }
             const bool equipment = e.m_Value > 0;
             const coop::game::WeaponBonus bonus { e.m_ModFlags, e.m_ModValue };
             const int before = CountOf(e);
@@ -684,70 +810,221 @@ namespace coop::transfers {
         /* Aanbod van ons vervalt voor het afschrijven : het voorwerp is nooit weg geweest. */
         void QuickKept(Quick& q, const char* format) {
             char what[128], msg[192];
-            QuickDescribe(q, what, sizeof(what));
-            std::snprintf(msg, sizeof(msg), format, what);
-            coop::notify::Post(msg);
+            if (BundleDescribe(q, what, sizeof(what))) {
+                std::snprintf(msg, sizeof(msg), format, what);
+                Say(msg);
+            }
             q = Quick {};
         }
 
-        void QuickGive() {
-            const int partner = PartnerId();
-            const auto* sel = SelectItem(0);
-            if (sel == nullptr) {
-                coop::notify::Post(Tr("Geen voorwerp om te geven", "No item to give"));
-                return;
-            }
-            const coop::game::PouchEntry item = *sel;
-            const bool equipment = !Stackable(item.m_Type);
-            int count = equipment ? 1 : (s_Quantity < GiveLimit(item) ? s_Quantity : GiveLimit(item));
-            if (count > MaxQuickBatch)
-                count = MaxQuickBatch;
-            const int value = equipment ? item.m_Value : 0;
-            const auto flags = equipment ? item.m_Bonus.m_Flags : 0u;
-            const auto modValue = equipment ? item.m_Bonus.m_Value : 0;
-            Quick* q = QuickFree();
-            if (q == nullptr) {
-                coop::notify::Post(Tr("Te veel cadeaus tegelijk · even wachten", "Too many gifts at once · wait a bit"));
-                return;
-            }
-            const int have = CountOf(item.m_Name, value, flags, modValue) - (item.m_Value - GiveLimit(item));
-            if (count < 1 || have < count)
-                return;
-            /* Wat al aangeboden is, ligt nog in de inventaris : niet nog eens aanbieden. */
+        /* Al aangeboden aantal van dit voorwerp : dat ligt nog in de inventaris. */
+        int OfferedCount(const Entry& e) {
             int offered = 0;
             for (const Quick& o : s_Quick)
-                if ((o.m_Step == QStep::Sent || o.m_Step == QStep::Agreed) && std::strcmp(o.m_Item.m_Name, item.m_Name) == 0
-                        && o.m_Item.m_Value == value && o.m_Item.m_ModFlags == flags && o.m_Item.m_ModValue == modValue)
+                if ((o.m_Step == QStep::Sent || o.m_Step == QStep::Agreed || o.m_Step == QStep::Decided || o.m_Step == QStep::Take)
+                        && std::strcmp(o.m_Item.m_Name, e.m_Name) == 0
+                        && o.m_Item.m_Value == e.m_Value && o.m_Item.m_ModFlags == e.m_ModFlags && o.m_Item.m_ModValue == e.m_ModValue
+                        && o.m_Item.m_Cook == e.m_Cook)
                     offered += o.m_Item.m_Count;
-            if (have - offered < count) {
-                coop::notify::Post(Tr("Al aangeboden · wacht op antwoord", "Already offered · awaiting answer"));
-                return;
+            return offered;
+        }
+
+        /* Hoeveel er nu weg kan : van een uitgeruste stapel blijft er een over. Een uitgerust wapen telt mee (dat moet eerst
+           af). -1 : tas niet leesbaar. */
+        int Takeable(const Entry& e) {
+            const int count = CountOf(e);
+            if (count <= 0 || !Stackable(e.m_Type) || coop::game::IsCooked(e.m_Type, e.m_Name))
+                return count;
+            const int n = coop::game::ReadPouch(s_Pouch, PouchLimit, 1u << e.m_Type);
+            for (int i = 0; i < n; i++)
+                if (s_Pouch[i].m_InInventory && s_Pouch[i].m_Equipped && std::strcmp(s_Pouch[i].m_Name, e.m_Name) == 0)
+                    return count - 1;
+            return n < 0 ? -1 : count;
+        }
+
+        /* Volgnummer van het eerste voorwerp van een nieuwe bundel ; steeds onder 2^31 (relay). */
+        std::uint32_t NewBundle(int size) {
+            if (s_QuickBundle == 0)
+                s_QuickBundle = static_cast<std::uint32_t>(coop::clock::NowMs() % 16000000u);
+            return ++s_QuickBundle * 64u + static_cast<std::uint32_t>(size - 1);
+        }
+
+        /* Een voorwerp aanbieden ; onwaar : niets veranderd. what : beschrijving voor de berichten. */
+        bool QuickOffer(const coop::game::PouchEntry& item, int count, std::uint32_t serial, char (&what)[128]) {
+            const int partner = PartnerId();
+            const bool cooked = coop::game::IsCooked(item.m_Type, item.m_Name);
+            const bool stack = Stackable(item.m_Type) && !cooked;
+            Quick* q = QuickFree();
+            if (partner == 0 || q == nullptr)
+                return false;
+            Entry e;
+            std::snprintf(e.m_Name, sizeof(e.m_Name), "%s", item.m_Name);
+            e.m_Type = item.m_Type;
+            e.m_Count = stack ? count : 1;
+            if (cooked) {
+                e.m_Cook = item.m_Cook;
+                coop::game::ReadIngredients(item.m_Item, e.m_Ingredients);
+            } else if (!stack) {
+                e.m_Value = item.m_Value;
+                if (!IsArmor(item.m_Type)) {
+                    e.m_ModFlags = item.m_Bonus.m_Flags;
+                    e.m_ModValue = item.m_Bonus.m_Value;
+                }
+            }
+            const int have = CountOf(e) - (stack ? item.m_Value - GiveLimit(item) : 0);
+            if (e.m_Count < 1 || have < e.m_Count)
+                return false;
+            /* Wat al aangeboden is, ligt nog in de inventaris : niet nog eens aanbieden. */
+            if (have - OfferedCount(e) < e.m_Count) {
+                Say(Tr("Al aangeboden · wacht op antwoord", "Already offered · awaiting answer"));
+                return false;
             }
             *q = Quick {};
-            std::snprintf(q->m_Item.m_Name, sizeof(q->m_Item.m_Name), "%s", item.m_Name);
-            q->m_Item.m_Count = count;
-            q->m_Item.m_Value = value;
-            q->m_Item.m_ModFlags = flags;
-            q->m_Item.m_ModValue = modValue;
+            q->m_Item = e;
             q->m_Type = item.m_Type;
             q->m_Peer = partner;
-            if (s_QuickSerial == 0)
-                s_QuickSerial = static_cast<std::uint32_t>(coop::clock::NowMs() % 1000000u) * 16u;
-            q->m_Serial = ++s_QuickSerial;
+            q->m_Serial = serial;
             q->m_SinceMs = coop::clock::NowMs();
             q->m_Item.m_LoadEpoch = coop::saves::ReadEvents().m_Loaded;
             q->m_Step = QStep::Sent;
             std::snprintf(q->m_From, sizeof(q->m_From), "%s", coop::net_probe::Name(partner).c);
             std::snprintf(q->m_Item.m_Id, sizeof(q->m_Item.m_Id), "geef%u", q->m_Serial);
-            QuickSend("GIVE %u %d %s %d %d %x %d\n", q->m_Serial, q->m_Type, item.m_Name, count, value, flags, modValue);
-            if (!equipment)
-                s_Quantity = 1;
+            if (cooked) {
+                char line[160];
+                std::size_t n = std::snprintf(line, sizeof(line), "GIVK %u %d %d %d %d %d", serial, e.m_Cook.m_Hearts,
+                                              e.m_Cook.m_Seconds, e.m_Cook.m_Price, e.m_Cook.m_Effect, e.m_Cook.m_Level);
+                for (const auto& ingredient : e.m_Ingredients)
+                    if (ValidName(ingredient) && n + 2 + std::strlen(ingredient) < sizeof(line))
+                        n += std::snprintf(line + n, sizeof(line) - n, " %s", ingredient);
+                QuickSend("%s\n", line);
+            }
+            QuickSend("GIVE %u %d %s %d %d %x %d\n", q->m_Serial, q->m_Type, e.m_Name, e.m_Count, e.m_Value, e.m_ModFlags, e.m_ModValue);
             Logging.Log("[botw-coop] geven : aanbod %u aan J%d: %s x%d (duurzaamheid %d, bonus %x/%d)", q->m_Serial, partner,
-                        item.m_Name, count, value, flags, modValue);
-            char what[128], msg[192];
+                        e.m_Name, e.m_Count, e.m_Value, e.m_ModFlags, e.m_ModValue);
             QuickDescribe(*q, what, sizeof(what));
-            std::snprintf(msg, sizeof(msg), Tr("%s voor %s · wacht op ja", "%s for %s · awaiting yes"), what, q->m_From);
-            coop::notify::Post(msg);
+            return true;
+        }
+
+        void SayOffered(const char* what) {
+            char msg[288];
+            std::snprintf(msg, sizeof(msg), Tr("%s voor %s · wacht op ja", "%s for %s · awaiting yes"), what,
+                          coop::net_probe::Name(PartnerId()).c);
+            Say(msg);
+        }
+
+        /* L+R+Y */
+        void QuickGive() {
+            const auto* sel = SelectItem(0);
+            if (sel == nullptr) {
+                Say(Tr("Geen voorwerp om te geven", "No item to give"));
+                return;
+            }
+            if (QuickFree() == nullptr) {
+                Say(Tr("Te veel cadeaus tegelijk · even wachten", "Too many gifts at once · wait a bit"));
+                return;
+            }
+            const coop::game::PouchEntry item = *sel;
+            int count = s_Quantity < GiveLimit(item) ? s_Quantity : GiveLimit(item);
+            if (count > MaxQuickBatch)
+                count = MaxQuickBatch;
+            char what[128];
+            if (!QuickOffer(item, count, NewBundle(1), what))
+                return;
+            if (Stackable(item.m_Type))
+                s_Quantity = 1;
+            SayOffered(what);
+        }
+
+        /* ---- Geven vanuit het inventarismenu (menu_give.cpp) : keuzes verzamelen en als een aanbod versturen ---- */
+        struct PickQueue {
+            static constexpr std::uint32_t Size = 16;
+            MenuPick m_Items[Size];
+            std::atomic<std::uint32_t> m_Head { 0 }, m_Tail { 0 };
+        };
+        PickQueue s_Picks;   /* draad van het menu -> speldraad */
+
+        constexpr std::uint64_t BasketWaitMs = 1200;   /* nog eens drukken = een meer ; daarna gaat het aanbod weg */
+        struct BasketItem {
+            coop::game::PouchEntry m_Item;
+            int m_Count = 0;
+        };
+        BasketItem s_Basket[MaxBundle];
+        int s_BasketCount = 0;
+        std::uint64_t s_BasketSendAt = 0;
+
+        void BasketSend() {
+            const int total = s_BasketCount;
+            s_BasketCount = 0;
+            int free = 0;
+            for (const Quick& q : s_Quick)
+                free += q.m_Step == QStep::Free;
+            if (free < total) {
+                Say(Tr("Te veel cadeaus tegelijk · even wachten", "Too many gifts at once · wait a bit"));
+                return;
+            }
+            const std::uint32_t serial = NewBundle(total);
+            char list[192] = {};
+            int sent = 0;
+            for (int i = 0; i < total; i++) {
+                char what[128];
+                if (QuickOffer(s_Basket[i].m_Item, s_Basket[i].m_Count, serial + static_cast<std::uint32_t>(i) * 8u, what))
+                    AddToList(list, sizeof(list), sent++, total, what);
+            }
+            if (sent > 0)
+                SayOffered(list);
+        }
+
+        void BasketAdd(const MenuPick& pick) {
+            const auto& item = pick.m_Item;
+            const char* refusal = PartnerId() == 0 ? Tr("Geven kan niet: partner niet verbonden", "Can't give: partner not connected")
+                                                   : WhyNotGive(item);
+            if (refusal != nullptr) {
+                SayInMenu(refusal);
+                return;
+            }
+            const bool stack = Stackable(item.m_Type) && !coop::game::IsCooked(item.m_Type, item.m_Name);
+            BasketItem* slot = nullptr;
+            for (int i = 0; i < s_BasketCount && slot == nullptr; i++)
+                if (stack ? SameItem(s_Basket[i].m_Item, item) : s_Basket[i].m_Item.m_Item == item.m_Item)
+                    slot = &s_Basket[i];
+            if (slot == nullptr) {
+                if (s_BasketCount == MaxBundle)
+                    BasketSend();
+                slot = &s_Basket[s_BasketCount++];
+                slot->m_Count = 0;
+            }
+            slot->m_Item = item;
+            const int limit = GiveLimit(item) < MaxQuickBatch ? GiveLimit(item) : MaxQuickBatch;
+            slot->m_Count = !stack ? 1 : slot->m_Count + pick.m_Count < limit ? slot->m_Count + pick.m_Count : limit;
+            s_BasketSendAt = coop::clock::NowMs() + BasketWaitMs;
+            char list[192] = {}, what[128], msg[288];
+            for (int i = 0; i < s_BasketCount; i++) {
+                const auto& b = s_Basket[i];
+                const bool weapon = !Stackable(b.m_Item.m_Type) && !IsArmor(b.m_Item.m_Type);
+                DescribeItem(what, sizeof(what), Label(b.m_Item.m_Name), b.m_Count, weapon ? b.m_Item.m_Value : 0,
+                             weapon ? b.m_Item.m_Bonus.m_Flags : 0, weapon ? b.m_Item.m_Bonus.m_Value : 0, coop::config::g_English);
+                AddToList(list, sizeof(list), i, s_BasketCount, what);
+            }
+            std::snprintf(msg, sizeof(msg), Tr("Aan %s: %s", "To %s: %s"), coop::net_probe::Name(PartnerId()).c, list);
+            SayInMenu(msg);
+        }
+
+        void BasketTick(bool canTouch) {
+            auto tail = s_Picks.m_Tail.load(std::memory_order_relaxed);
+            const auto head = s_Picks.m_Head.load(std::memory_order_acquire);
+            for (; tail != head; ++tail) {
+                const MenuPick pick = s_Picks.m_Items[tail % PickQueue::Size];
+                s_Picks.m_Tail.store(tail + 1, std::memory_order_release);
+                BasketAdd(pick);
+                if (pick.m_Now)
+                    s_BasketSendAt = 0;
+            }
+            if (s_BasketCount == 0)
+                return;
+            if (PartnerId() == 0)
+                s_BasketCount = 0;
+            else if (canTouch && coop::clock::NowMs() >= s_BasketSendAt)
+                BasketSend();
         }
 
         /* De banners van aanbiedingen die nog wachten, gaan weg (beantwoord, verlopen, gever weg) ; een ander open aanbod
@@ -759,33 +1036,138 @@ namespace coop::transfers {
                     o.m_Shown = false;
         }
 
-        void QuickAnswer(Quick& q, bool yes) {
-            /* Stapel die boven 999 zou komen : niet aannemen (het voorwerp zou bij ons blijven wachten en verloren gaan
-               als het spel sluit). Het aanbod blijft open : plek maken en opnieuw L+R+A, of nee zeggen. */
-            if (yes && Stackable(q.m_Type)) {
-                const int have = CountOf(q.m_Item);
-                if (have >= 0 && have + q.m_Item.m_Count > 999) {
-                    char msg[96];
-                    std::snprintf(msg, sizeof(msg), Tr("Geen plek: al %d, max 999", "No room: have %d, max 999"), have);
-                    coop::notify::Post(msg);
-                    Logging.Log("[botw-coop] geven : aanbod %u niet aangenomen, %s %d + %d > 999", q.m_Serial, q.m_Item.m_Name,
-                                have, q.m_Item.m_Count);
-                    return;
+        /* Is er plek voor alles van deze bundel ? Het spel telt zelf (vakken voor wapens, stapels tot 999). */
+        bool HasRoom(const Quick& first) {
+            for (const Quick& q : s_Quick) {
+                if (q.m_Step != QStep::Offered || !SameBundle(q, first))
+                    continue;
+                int kind = 0;  /* wapens, kleding en gerechten : elk stuk een eigen vak, dus samen tellen */
+                for (const Quick& o : s_Quick)
+                    kind += o.m_Step == QStep::Offered && SameBundle(o, first)
+                            && (o.m_Type == q.m_Type || (IsArmor(o.m_Type) && IsArmor(q.m_Type)));
+                if (coop::game::IsCooked(q.m_Type, q.m_Item.m_Name)) {
+                    const int n = coop::game::ReadPouch(s_Pouch, PouchLimit, 1u << FoodType);
+                    int food = 0;
+                    for (int i = 0; i < n; i++)
+                        food += s_Pouch[i].m_InInventory;
+                    if (n < 0 || food + kind > 60)
+                        return false;
+                } else if (coop::game::CannotGetItem(q.m_Item.m_Name, Stackable(q.m_Type) ? q.m_Item.m_Count : kind)) {
+                    return false;
                 }
             }
-            QuickSend("GIVR %d %u %d\n", q.m_Peer, q.m_Serial, yes ? 1 : 0);
-            QuickOfferBannersDone();
-            Logging.Log("[botw-coop] geven : aanbod %u van J%d %s", q.m_Serial, q.m_Peer, yes ? "aangenomen" : "geweigerd");
-            char msg[96];
-            if (yes) {
-                q.m_Step = QStep::Accepting;
-                q.m_SinceMs = coop::clock::NowMs();
-                coop::notify::Post(Tr("Aangenomen · even wachten", "Accepted · one moment"));
-            } else {
-                std::snprintf(msg, sizeof(msg), Tr("Geweigerd · terug naar %s", "Declined · back to %s"), q.m_From);
-                coop::notify::Post(msg);
-                q = Quick {};
+            return true;
+        }
+
+        /* Antwoord op de hele bundel van `first`. */
+        void QuickAnswer(const Quick& first, bool yes) {
+            /* Geen plek : niet aannemen (het voorwerp zou bij ons blijven wachten en verloren gaan als het spel sluit). Het
+               aanbod blijft open : plek maken en opnieuw ja, of nee zeggen. */
+            if (yes && !HasRoom(first)) {
+                Say(Tr("Geen plek in je tas · maak eerst ruimte", "No room in your bag · make space first"));
+                Logging.Log("[botw-coop] geven : aanbod %u niet aangenomen, geen plek", first.m_Serial);
+                return;
             }
+            /* In het menu gaat ons ja pas weg als het menu dicht is : dan kunnen we het voorwerp meteen toevoegen. Stopt de
+               speler in het menu met spelen, dan heeft de gever het nog. */
+            const bool wait = yes && MenuOpen();
+            const Quick lead = first;
+            for (Quick& q : s_Quick) {
+                if (q.m_Step != QStep::Offered || !SameBundle(q, lead))
+                    continue;
+                q.m_Yes = wait;
+                if (wait)
+                    continue;
+                QuickSend("GIVR %d %u %d\n", q.m_Peer, q.m_Serial, yes ? 1 : 0);
+                Logging.Log("[botw-coop] geven : aanbod %u van J%d %s", q.m_Serial, q.m_Peer, yes ? "aangenomen" : "geweigerd");
+                if (yes) {
+                    q.m_Step = QStep::Accepting;
+                    q.m_SinceMs = coop::clock::NowMs();
+                } else {
+                    q = Quick {};
+                }
+            }
+            QuickOfferBannersDone();
+            char msg[96];
+            if (wait) {
+                Logging.Log("[botw-coop] geven : ja op aanbod %u, verzonden zodra het menu dicht is", lead.m_Serial);
+                SayInMenu(Tr("Aangenomen · je krijgt het als je het menu sluit", "Accepted · you get it when you close the menu"));
+            } else if (yes) {
+                Say(Tr("Aangenomen · even wachten", "Accepted · one moment"));
+            } else {
+                std::snprintf(msg, sizeof(msg), Tr("Geweigerd · terug naar %s", "Declined · back to %s"), lead.m_From);
+                Say(msg);
+            }
+        }
+
+        /* Oudste open vraag, als alle delen van de bundel er zijn (of na 0,7 s). */
+        Quick* OpenOffer() {
+            Quick* first = QuickFirstOffer();
+            if (first == nullptr)
+                return nullptr;
+            int parts = 0;
+            for (const Quick& q : s_Quick)
+                parts += q.m_Step == QStep::Offered && SameBundle(q, *first);
+            return parts >= BundleSize(*first) || coop::clock::NowMs() - first->m_SinceMs > 700 ? first : nullptr;
+        }
+
+        void OfferText(const Quick& first, char* out, std::size_t cap) {
+            char list[192] = {}, what[128];
+            int total = 0, index = 0;
+            for (const Quick& q : s_Quick)
+                total += q.m_Step == QStep::Offered && SameBundle(q, first);
+            for (const Quick& q : s_Quick)
+                if (q.m_Step == QStep::Offered && SameBundle(q, first)) {
+                    QuickDescribe(q, what, sizeof(what));
+                    AddToList(list, sizeof(list), index++, total, what);
+                }
+            std::snprintf(out, cap, Tr("%s geeft je %s", "%s gives you %s"), first.m_From, list);
+        }
+
+        /* Gekookt gerecht : GIVK komt vlak voor zijn GIVE. */
+        struct CookNote {
+            int m_From = 0;
+            unsigned m_Serial = 0;
+            coop::game::CookData m_Cook;
+            char m_Ingredients[coop::game::CookIngredients][48] = {};
+        };
+        CookNote s_CookNote;
+
+        bool ValidCook(const coop::game::CookData& c) {
+            return c.m_Hearts >= 0 && c.m_Hearts <= 1000 && c.m_Seconds >= 0 && c.m_Seconds <= 100000 && c.m_Price >= 0
+                   && c.m_Price <= 100000 && c.m_Effect >= -1 && c.m_Effect <= 100 && c.m_Level >= 0 && c.m_Level <= 10000;
+        }
+
+        /* "<kwarten> <duur> <prijs> <effect> <sterkte> [ingredienten]" */
+        bool ReadCook(const char* text, coop::game::CookData& c, char (&in)[coop::game::CookIngredients][48]) {
+            int hearts = 0, seconds = 0, price = 0, effect = 0, level = 0;
+            if (std::sscanf(text, "%d %d %d %d %d %47s %47s %47s %47s %47s", &hearts, &seconds, &price, &effect, &level,
+                            in[0], in[1], in[2], in[3], in[4]) < 5)
+                return false;
+            c = { hearts, seconds, price, effect, level };
+            for (const auto& name : in)
+                if (name[0] != '\0' && !ValidName(name))
+                    return false;
+            return ValidCook(c);
+        }
+
+        void HandleCookNote(const char* line) {
+            CookNote note;
+            int end = 0;
+            if (std::sscanf(line, "GIVK %d %u%n", &note.m_From, &note.m_Serial, &end) == 2
+                    && ReadCook(line + end, note.m_Cook, note.m_Ingredients))
+                s_CookNote = note;
+        }
+
+        /* Kan dit gegeven worden ? (het gerecht zelf : ReadCook) */
+        bool ValidGift(int type, const char* name, int count, int durability, unsigned modFlags, int modValue) {
+            if (type < 0 || type > 31 || (GiveTypes & (1u << type)) == 0 || !ValidName(name) || IsBound(name) || count < 1
+                    || count > MaxQuickBatch || (coop::game::IsCooked(type, name) && count != 1))
+                return false;
+            if (IsArmor(type))
+                return count == 1 && std::strncmp(name, "Armor_", 6) == 0 && durability >= 0 && durability <= 15 && modFlags == 0
+                       && modValue == 0;
+            return Stackable(type) ? durability == 0 && modFlags == 0 && modValue == 0 : count == 1 && durability > 0;
         }
 
         /* GIVE, GIVR, GIVD van de relay (met het id van de afzender ervoor). Waar als de regel van ons is. */
@@ -794,14 +1176,17 @@ namespace coop::transfers {
             unsigned serial = 0, modFlags = 0;
             char name[48] = {};
             const int local = coop::session::g_LocalId;
+            if (std::strncmp(line, "GIVK ", 5) == 0) {
+                HandleCookNote(line);
+                return true;
+            }
             if (std::strncmp(line, "GIVE ", 5) == 0) {
                 if (std::sscanf(line, "GIVE %d %u %d %47s %d %d %x %d%n", &from, &serial, &type, name, &count, &durability,
                                 &modFlags, &modValue, &end) != 8 || line[end] != '\0')
                     return true;
-                const bool equipment = !Stackable(type);
-                if (from <= 0 || from == local || serial == 0 || type < 0 || type > 31 || (QuickTypes & (1u << type)) == 0
-                        || !ValidName(name) || !Giftable(type, name) || count < 1 || count > MaxQuickBatch
-                        || (equipment && (count != 1 || durability <= 0)) || (!equipment && (durability != 0 || modFlags != 0 || modValue != 0)))
+                const bool cooked = coop::game::IsCooked(type, name);
+                if (from <= 0 || from == local || serial == 0 || !ValidGift(type, name, count, durability, modFlags, modValue)
+                        || (cooked && (s_CookNote.m_From != from || s_CookNote.m_Serial != serial)))
                     return true;
                 if (QuickFind(false, from, serial) != nullptr)
                     return true;
@@ -818,6 +1203,11 @@ namespace coop::transfers {
                 q->m_Item.m_Value = durability;
                 q->m_Item.m_ModFlags = modFlags;
                 q->m_Item.m_ModValue = modValue;
+                q->m_Item.m_Type = type;
+                if (cooked) {
+                    q->m_Item.m_Cook = s_CookNote.m_Cook;
+                    std::memcpy(q->m_Item.m_Ingredients, s_CookNote.m_Ingredients, sizeof(q->m_Item.m_Ingredients));
+                }
                 q->m_Type = type;
                 q->m_Peer = from;
                 q->m_Serial = serial;
@@ -834,7 +1224,8 @@ namespace coop::transfers {
                     return true;
                 Quick* q = QuickFind(true, from, serial);
                 /* Het ja is al verwerkt : een dubbel antwoord mag het besluit niet intrekken. */
-                if (q != nullptr && q->m_Peer == from && (q->m_Step == QStep::Agreed || q->m_Step == QStep::Commit))
+                if (q != nullptr && q->m_Peer == from && (q->m_Step == QStep::Agreed || q->m_Step == QStep::Commit
+                                                              || q->m_Step == QStep::Decided || q->m_Step == QStep::Take))
                     return true;
                 if (q == nullptr || q->m_Step != QStep::Sent || q->m_Peer != from) {
                     if (answer == 1)
@@ -849,6 +1240,16 @@ namespace coop::transfers {
                 } else {
                     Logging.Log("[botw-coop] geven : aanbod %u geweigerd door J%d, voorwerp blijft bij ons", serial, from);
                     QuickKept(*q, Tr("Geweigerd, je houdt: %s", "Declined, you keep: %s"));
+                }
+                return true;
+            }
+            if (std::strncmp(line, "GIVF ", 5) == 0) {
+                /* GIVF <nr> : de relay kon onze gift niet vastleggen. Er is nog niets weggehaald. */
+                if (std::sscanf(line, "GIVF %u%n", &serial, &end) != 1 || line[end] != '\0')
+                    return true;
+                if (Quick* q = QuickFind(true, 0, serial); q != nullptr && q->m_Step == QStep::Decided) {
+                    Logging.Log("[botw-coop] geven : aanbod %u gaat niet door (server), voorwerp blijft bij ons", serial);
+                    QuickKept(*q, Tr("Niet gegeven: %s", "Not given: %s"));
                 }
                 return true;
             }
@@ -872,7 +1273,7 @@ namespace coop::transfers {
                 *q = Quick {};
                 if (offered)
                     QuickOfferBannersDone();
-                coop::notify::Post(msg);
+                Say(msg);
                 return true;
             }
             return false;
@@ -881,6 +1282,8 @@ namespace coop::transfers {
         /* Fil du jeu, chaque image : banners, termijnen, teruggeven en toevoegen (alleen als canTouch). */
         void QuickTick(bool canTouch) {
             const auto now = coop::clock::NowMs();
+            /* Toevoegen alleen zonder open menu : dat wijst naar de voorwerpen en vakken van daarvoor. */
+            const bool canAdd = canTouch && !MenuOpen();
             const int partner = PartnerId();
             /* Save gelezen, maar de oude wereld staat er nog : wat nu in de tas komt, gaat bij het laden verloren. */
             static std::uint32_t s_Loads = 0;
@@ -901,12 +1304,13 @@ namespace coop::transfers {
                         if (q.m_Step != QStep::Commit || q.m_Serial != serial)
                             continue;
                         char what[128], msg[192];
-                        QuickDescribe(q, what, sizeof(what));
                         if (pass == 0) {
                             Logging.Log("[botw-coop] geven : besluit %u verzonden, %s x%d is van J%d", serial, q.m_Item.m_Name,
                                         q.m_Item.m_Count, q.m_Peer);
-                            std::snprintf(msg, sizeof(msg), Tr("%s nam %s aan", "%s accepted %s"), q.m_From, what);
-                            coop::notify::Post(msg);
+                            if (BundleDescribe(q, what, sizeof(what))) {
+                                std::snprintf(msg, sizeof(msg), Tr("%s nam %s aan", "%s accepted %s"), q.m_From, what);
+                                Say(msg);
+                            }
                             q = Quick {};
                         } else {
                             Logging.Log("[botw-coop] geven : besluit %u niet verzonden (verbinding weg), voorwerp gaat terug", serial);
@@ -938,8 +1342,28 @@ namespace coop::transfers {
                             Logging.Log("[botw-coop] geven : aanbod %u verlopen, voorwerp blijft bij ons", q.m_Serial);
                             QuickSend("GIVD %u 0 0\n", q.m_Serial);
                             QuickKept(q, kept);
+                        } else if (agreed && canTouch && coop::mail::g_Cap.load(std::memory_order_acquire)) {
+                            if (const int have = Takeable(q.m_Item); have >= 0 && have < q.m_Item.m_Count) {
+                                Logging.Log("[botw-coop] geven : aanbod %u vervalt, %s x%d niet meer aanwezig", q.m_Serial,
+                                            q.m_Item.m_Name, q.m_Item.m_Count);
+                                QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                                QuickKept(q, Tr("Geven mislukt: %s", "Giving failed: %s"));
+                            } else if (have >= 0) {
+                                q.m_Step = QStep::Decided;
+                                q.m_SinceMs = now;
+                                q.m_Item.m_RetryAt = 0;
+                                Logging.Log("[botw-coop] geven : aanbod %u, de server legt de gift vast", q.m_Serial);
+                            }
                         } else if (agreed && canTouch) {
-                            if (!QuickDebit(q.m_Item)) {
+                            bool held = false;
+                            if (!QuickDebit(q.m_Item, held)) {
+                                if (held) {
+                                    /* Link heeft dit voorwerp nu in zijn handen : wachten tot het terug is, of tot de termijn om is. */
+                                    if (!q.m_HeldShown)
+                                        SayInMenu(Tr("Leg eerst terug wat je vasthoudt", "First put back what you are holding"));
+                                    q.m_HeldShown = true;
+                                    break;
+                                }
                                 Logging.Log("[botw-coop] geven : aanbod %u vervalt, %s x%d niet meer aanwezig", q.m_Serial,
                                             q.m_Item.m_Name, q.m_Item.m_Count);
                                 QuickSend("GIVD %u 0 0\n", q.m_Serial);
@@ -978,7 +1402,7 @@ namespace coop::transfers {
                             q = Quick {};
                             break;
                         }
-                        if (!canTouch || oldWorld || !AddItems(q.m_Item))
+                        if (!canAdd || oldWorld || !AddItems(q.m_Item))
                             break;
                         Logging.Log("[botw-coop] geven : %s x%d teruggegeven (aanbod %u)", q.m_Item.m_Name, q.m_Item.m_Count, q.m_Serial);
                         QuickDescribe(q, what, sizeof(what));
@@ -986,6 +1410,54 @@ namespace coop::transfers {
                         coop::notify::Post(msg);
                         q = Quick {};
                         break;
+                    case QStep::Decided: {
+                        /* Het voorwerp is nog bij ons. Herhalen mag : de relay legt een gift een keer vast. */
+                        const bool cap = coop::mail::g_Cap.load(std::memory_order_acquire);
+                        if (cap || partner == 0)
+                            q.m_SinceMs = now;
+                        if (cap && now >= q.m_Item.m_RetryAt) {
+                            q.m_Item.m_RetryAt = now + 5000;
+                            QuickSend("GIVO %u\n", q.m_Serial);
+                        } else if (now - q.m_SinceMs > 60000) {
+                            Logging.Log("[botw-coop] geven : aanbod %u vervalt, deze server legt niets vast", q.m_Serial);
+                            QuickKept(q, Tr("Niet gegeven: %s", "Not given: %s"));
+                        }
+                        break;
+                    }
+                    case QStep::Take: {
+                        if (!canTouch || oldWorld || now < q.m_Item.m_RetryAt)
+                            break;
+                        q.m_Item.m_RetryAt = now + 1000;
+                        const int have = Takeable(q.m_Item);
+                        if (have < 0)
+                            break;
+                        if (have < q.m_Item.m_Count)
+                            Logging.Log("[botw-coop] geven : opdracht %u, nog %d van %d x %s aanwezig", q.m_Serial, have,
+                                        q.m_Item.m_Count, q.m_Item.m_Name);
+                        q.m_Item.m_Count = have < q.m_Item.m_Count ? have : q.m_Item.m_Count;
+                        bool held = false;
+                        if (have > 0 && !QuickDebit(q.m_Item, held)) {
+                            /* In zijn handen of uitgerust : het is al van de ander, dus wachten tot het weg kan. */
+                            if (!q.m_HeldShown) {
+                                QuickDescribe(q, what, sizeof(what));
+                                std::snprintf(msg, sizeof(msg), Tr("Leg eerst weg: %s", "Put this away first: %s"), what);
+                                Say(msg);
+                                Logging.Log("[botw-coop] geven : opdracht %u wacht, %s is in gebruik", q.m_Serial, q.m_Item.m_Name);
+                            }
+                            q.m_HeldShown = true;
+                            break;
+                        }
+                        if (have > 0) {
+                            Logging.Log("[botw-coop] geven : opdracht %u, %s x%d weggehaald", q.m_Serial, q.m_Item.m_Name, q.m_Item.m_Count);
+                            if (BundleDescribe(q, what, sizeof(what))) {
+                                std::snprintf(msg, sizeof(msg), Tr("%s nam %s aan", "%s accepted %s"), q.m_From, what);
+                                Say(msg);
+                            }
+                        }
+                        coop::mail::Done(q.m_Mail);
+                        q = Quick {};
+                        break;
+                    }
                     case QStep::Offered:
                     case QStep::Accepting:
                         if (reset || partner != q.m_Peer) {
@@ -1005,31 +1477,90 @@ namespace coop::transfers {
                             if (offered)
                                 QuickOfferBannersDone();
                             coop::notify::Post(msg);
-                        } else if (q.m_Step == QStep::Offered && !q.m_Shown && canTouch) {
+                        } else if (q.m_Step == QStep::Offered && q.m_Yes && canAdd) {
+                            QuickAnswer(q, true);
+                        } else if (canAdd && &q == OpenOffer() && !coop::tpa::HasIncoming()
+                                   && (!q.m_Shown || now - q.m_ShownAt >= OfferRepeatMs)) {
                             q.m_Shown = true;
-                            QuickDescribe(q, what, sizeof(what));
-                            std::snprintf(msg, sizeof(msg), Tr("%s geeft je %s · L+R+A ja · L+R+B nee", "%s gives you %s · L+R+A yes · L+R+B no"),
-                                          q.m_From, what);
-                            if (Utf8Length(msg) <= 46) {
-                                coop::notify::Post(msg, coop::notify::TagGiveOffer);
-                            } else {
-                                std::snprintf(msg, sizeof(msg), Tr("%s geeft je %s", "%s gives you %s"), q.m_From, what);
-                                coop::notify::Post(msg, coop::notify::TagGiveOffer);
-                                coop::notify::Post(Tr("Aannemen: L+R+A · weigeren: L+R+B", "Accept: L+R+A · decline: L+R+B"),
-                                                   coop::notify::TagGiveOffer);
-                            }
+                            q.m_ShownAt = now;
+                            char offer[288];
+                            OfferText(q, offer, sizeof(offer));
+                            coop::notify::Post(offer, coop::notify::TagGiveOffer);
+                            coop::notify::Post(Tr("Houd ingedrukt: links = ja, rechts = nee", "Hold a stick in: left = yes, right = no"),
+                                               coop::notify::TagGiveOffer);
                         }
                         break;
                     case QStep::Credit:
-                        if (!canTouch || oldWorld || !AddItems(q.m_Item))
+                        if (!canAdd || oldWorld || !AddItems(q.m_Item))
                             break;
                         Logging.Log("[botw-coop] geven : %s x%d ontvangen van J%d (aanbod %u)", q.m_Item.m_Name, q.m_Item.m_Count, q.m_Peer, q.m_Serial);
-                        QuickDescribe(q, what, sizeof(what));
-                        std::snprintf(msg, sizeof(msg), Tr("Ontvangen: %s", "Received: %s"), what);
-                        coop::notify::Post(msg);
+                        if (BundleDescribe(q, what, sizeof(what))) {
+                            std::snprintf(msg, sizeof(msg), Tr("Ontvangen: %s", "Received: %s"), what);
+                            Say(msg);
+                        }
+                        coop::mail::Done(q.m_Mail);
                         q = Quick {};
                         break;
                 }
+            }
+        }
+
+        /* ---- Sticks als antwoord, en de regel onderaan in het menu ---- */
+        std::atomic<bool> s_Answerable { false };   /* speldraad -> padlezing : een stick vasthouden is nu het antwoord */
+        std::atomic<bool> s_OfferVisible { false }; /* idem : er staat een aanbod open, ook als het nog net te kort in beeld is */
+        std::atomic<int> s_Answer { 0 };            /* padlezing -> speldraad : 1 ja, 2 nee */
+        std::atomic<bool> s_PadGive { false };      /* padlezing -> draad van het menu : rechter stick ingedrukt */
+
+        struct MenuLine {
+            char m_Text[128];
+        };
+        coop::SeqValue<MenuLine> s_MenuLine;
+
+        void AnswerTick(bool canTouch) {
+            const auto now = coop::clock::NowMs();
+            const bool menu = MenuOpen();
+            Quick* offer = OpenOffer();
+            /* Pas als de vraag een hele houdtijd in beeld is : anders was dit vasthouden voor iets anders begonnen. */
+            static std::uint32_t s_Serial = 0;
+            static std::uint64_t s_Since = 0;
+            const bool visible = offer != nullptr && canTouch && (menu || offer->m_Shown) && !coop::tpa::HasIncoming();
+            if (!visible || offer->m_Serial != s_Serial) {
+                s_Serial = visible ? offer->m_Serial : 0;
+                s_Since = now;
+            }
+            s_OfferVisible.store(visible, std::memory_order_relaxed);
+            s_Answerable.store(visible && now - s_Since >= coop::HoldButton::HoldMs, std::memory_order_relaxed);
+            if (const int answer = s_Answer.exchange(0, std::memory_order_acquire); answer != 0 && visible)
+                QuickAnswer(*offer, answer == 1);
+
+            char text[288] = {};
+            if (menu) {
+                offer = OpenOffer();
+                const bool inventory = now - g_InventoryMs.load(std::memory_order_relaxed) < 300;
+                if (now < s_MenuSayUntil) {
+                    std::snprintf(text, sizeof(text), "%s", s_MenuSay);
+                } else if (offer != nullptr && !coop::tpa::HasIncoming()) {
+                    if (now / 2500 % 2 == 0)
+                        OfferText(*offer, text, sizeof(text));
+                    else
+                        std::snprintf(text, sizeof(text), "%s", Tr("Houd linker stick: ja · Houd rechter stick: nee", "Hold left stick: yes · Hold right stick: no"));
+                } else if (inventory && PartnerId() != 0 && !coop::game::IsPouchTemporary()) {
+                    std::snprintf(text, sizeof(text), Tr("Klik rechter stick: aan %s geven", "Click right stick: give to %s"),
+                                  coop::net_probe::Name(PartnerId()).c);
+                }
+            }
+            /* Het tekstvak houdt 64 tekens ; nooit midden in een teken afkappen. */
+            MenuLine line {};
+            std::size_t n = 0;
+            for (int chars = 0; chars < 60 && text[n] != '\0' && n < sizeof(line.m_Text) - 5; chars++)
+                do {
+                    line.m_Text[n] = text[n];
+                    n++;
+                } while ((static_cast<unsigned char>(text[n]) & 0xc0) == 0x80);
+            static MenuLine s_Last {};
+            if (std::memcmp(&line, &s_Last, sizeof(line)) != 0) {
+                s_Last = line;
+                s_MenuLine.Store(line);
             }
         }
 
@@ -1142,6 +1673,103 @@ namespace coop::transfers {
         }
     }
 
+    coop::mail::Result OnMail(std::uint64_t id, const char* line) {
+        using coop::mail::Result;
+        const bool take = std::strncmp(line, "GIVT ", 5) == 0;
+        int from = 0, end = 0;
+        unsigned serial = 0, modFlags = 0;
+        Entry e;
+        if ((!take && std::strncmp(line, "GIVX ", 5) != 0)
+                || std::sscanf(line + 5, "%d %u %d %47s %d %d %x %d%n", &from, &serial, &e.m_Type, e.m_Name, &e.m_Count, &e.m_Value,
+                               &modFlags, &e.m_ModValue, &end) != 8
+                || !ValidGift(e.m_Type, e.m_Name, e.m_Count, e.m_Value, modFlags, e.m_ModValue)
+                || (coop::game::IsCooked(e.m_Type, e.m_Name) ? !ReadCook(line + 5 + end, e.m_Cook, e.m_Ingredients) : line[5 + end] != '\0')) {
+            Logging.Log("[botw-coop] geven : onleesbare opdracht van de server overgeslagen (%.60s)", line);
+            return Result::Done;
+        }
+        e.m_ModFlags = modFlags;
+        std::snprintf(e.m_Id, sizeof(e.m_Id), "%s%u", take ? "geef" : "krijg", serial);
+        /* Meestal ons eigen aanbod van daarnet ; na opnieuw starten of laden is er niets meer over. De partner kan intussen een
+           ander nummer hebben. */
+        Quick* q = nullptr;
+        for (Quick& o : s_Quick)
+            if (o.m_Step != QStep::Free && o.m_Serial == serial && o.m_Mail == 0 && IsOwn(o) == take && o.m_Step != QStep::Commit
+                    && o.m_Step != QStep::Return && o.m_Step != QStep::Credit && std::strcmp(o.m_Item.m_Name, e.m_Name) == 0)
+                q = &o;
+        const bool offered = q != nullptr && q->m_Step == QStep::Offered;
+        if (q == nullptr) {
+            q = QuickFree();
+            if (q == nullptr)
+                return Result::Later;
+            *q = Quick {};
+            q->m_Peer = from;
+            std::snprintf(q->m_From, sizeof(q->m_From), "%s", from != 0 ? coop::net_probe::Name(from).c : Tr("Je partner", "Your partner"));
+        }
+        q->m_Item = e;
+        q->m_Type = e.m_Type;
+        q->m_Serial = serial;
+        q->m_SinceMs = coop::clock::NowMs();
+        q->m_HeldShown = false;
+        q->m_Mail = id;
+        q->m_Step = take ? QStep::Take : QStep::Credit;
+        if (offered)
+            QuickOfferBannersDone();
+        Logging.Log("[botw-coop] geven : opdracht %u, %s x%d %s", serial, e.m_Name, e.m_Count, take ? "is van de partner, weghalen" : "is voor ons, toevoegen");
+        return Result::Busy;
+    }
+
+    int QuickReceiver(const char* line) {
+        int first = 0, second = 0;
+        if (std::strncmp(line, "GIVE ", 5) == 0)
+            return PartnerId();
+        if (std::sscanf(line, "GIVR %d", &first) == 1)
+            return first;
+        if (std::sscanf(line, "GIVD %d %d", &first, &second) == 2)
+            return second != 0 ? second : PartnerId();
+        return 0;
+    }
+
+    const char* WhyNotGive(const coop::game::PouchEntry& item) {
+        if (item.m_Name[0] == '\0' || !item.m_InInventory)
+            return Tr("Wijs eerst een voorwerp aan", "Point at an item first");
+        const bool armor = IsArmor(item.m_Type), stack = Stackable(item.m_Type);
+        if (item.m_Type < 0 || item.m_Type > 31 || (GiveTypes & (1u << item.m_Type)) == 0 || IsBound(item.m_Name) || !ValidName(item.m_Name)
+                || (!stack && !armor && item.m_Value <= 0) || (armor && (item.m_Value < 0 || item.m_Value > 15))
+                || (coop::game::IsCooked(item.m_Type, item.m_Name) && !ValidCook(item.m_Cook)))
+            return Tr("Dit voorwerp kun je niet geven", "You can't give this item");
+        if (coop::game::IsPouchTemporary())
+            return Tr("Tijdens deze proef kun je niets geven", "You can't give items during this trial");
+        if (item.m_Equipped && !stack)
+            return Tr("Dit draag je nu · doe het eerst af", "You are using this · unequip it first");
+        if (GiveLimit(item) < 1 && !armor)
+            return Tr("Hier heb je er te weinig van", "You don't have enough of this");
+        return nullptr;
+    }
+
+    bool PushMenuPick(const MenuPick& pick) {
+        const auto head = s_Picks.m_Head.load(std::memory_order_relaxed);
+        if (head - s_Picks.m_Tail.load(std::memory_order_acquire) >= PickQueue::Size)
+            return false;
+        s_Picks.m_Items[head % PickQueue::Size] = pick;
+        s_Picks.m_Head.store(head + 1, std::memory_order_release);
+        return true;
+    }
+
+    bool TakePadGive() {
+        return s_PadGive.exchange(false, std::memory_order_acquire);
+    }
+
+    bool MenuText(char* out, std::size_t cap) {
+        static MenuLine s_Shown {};
+        MenuLine line;
+        if (s_MenuLine.TryLoad(line))
+            s_Shown = line;
+        if (s_Shown.m_Text[0] == '\0')
+            return false;
+        std::snprintf(out, cap, "%s", s_Shown.m_Text);
+        return true;
+    }
+
     LineResult OnLine(const char* line) {
         if (std::strncmp(line, "TXZ ", 4) == 0) {
             // Le relais confirme un solde déjà durable. Ce traitement ne touche pas à l'inventaire.
@@ -1152,7 +1780,8 @@ namespace coop::transfers {
                 Logging.Log("[botw-coop] transfers : markering %c %.8s afgehandeld, uit de volgende savegames gehaald", kind, id);
             return LineResult::Consumed;
         }
-        if (std::strncmp(line, "GIVE ", 5) == 0 || std::strncmp(line, "GIVR ", 5) == 0 || std::strncmp(line, "GIVD ", 5) == 0)
+        if (std::strncmp(line, "GIVE ", 5) == 0 || std::strncmp(line, "GIVK ", 5) == 0 || std::strncmp(line, "GIVR ", 5) == 0 || std::strncmp(line, "GIVD ", 5) == 0
+                || std::strncmp(line, "GIVF ", 5) == 0)
             return s_In.Push(line) ? LineResult::Consumed : LineResult::Retry;
         if (std::strncmp(line, "TXV ", 4) != 0 && std::strncmp(line, "TXA ", 4) != 0 && std::strncmp(line, "TXF ", 4) != 0
                 && std::strncmp(line, "TXR ", 4) != 0 && std::strncmp(line, "TXP ", 4) != 0
@@ -1187,7 +1816,35 @@ namespace coop::transfers {
         s_QuickReset.store(true, std::memory_order_release);
     }
 
+    namespace {
+        /* Rechter stick indrukken in het inventarismenu : geven. Die druk krijgt niemand anders, tot de stick los is. Staat
+           er een vraag open (aanbod of teleport), dan is de stick voor het antwoord. */
+        std::uint64_t FilterSticks(std::uint64_t buttons) {
+            constexpr std::uint64_t StickR = 0x20;
+            static std::uint64_t s_Down = 0, s_Taken = 0;
+            const std::uint64_t down = buttons & StickR, pressed = down & ~s_Down;
+            s_Down = down;
+            s_Taken &= down;
+            if (pressed != 0 && PartnerId() != 0 && !s_OfferVisible.load(std::memory_order_relaxed) && !coop::tpa::HasIncoming()
+                && coop::clock::NowMs() - g_InventoryMs.load(std::memory_order_relaxed) < 250) {
+                s_PadGive.store(true, std::memory_order_release);
+                s_Taken |= StickR;
+            }
+            return buttons & ~s_Taken;
+        }
+    }
+
+    bool OfferAnswerable() { return s_Answerable.load(std::memory_order_relaxed); }
+
+    bool AnswerHeld(bool yes) {
+        if (!OfferAnswerable() || coop::tpa::HasIncoming())
+            return false;
+        s_Answer.store(yes ? 1 : 2, std::memory_order_release);
+        return true;
+    }
+
     std::uint64_t FilterPad(std::uint64_t buttons) {
+        buttons = FilterSticks(buttons);
         /* Actief met logboek of met een partner in de sessie (snel geven). */
         const bool active = g_Ledger.load(std::memory_order_relaxed) || PartnerId() != 0;
         const auto actions = (buttons & TradeChord) == TradeChord && active ? buttons & ActionButtons : 0;
@@ -1206,8 +1863,11 @@ namespace coop::transfers {
         for (int guard = 0; guard < 16 && s_In.Pop(line, sizeof(line)); guard++)
             Handle(line);
         const auto action = s_Actions.exchange(0, std::memory_order_acquire);
-        const bool canTouch = CanTouchInventory();
+        /* Meet quest_share net wat een gesprek opleverde, dan zou een cadeau als beloning tellen. */
+        const bool canTouch = CanTouchInventory() && !coop::game::IsPouchTemporary() && !coop::quest_share::Measuring();
         QuickTick(canTouch);
+        BasketTick(canTouch);
+        AnswerTick(canTouch);
         if (!canTouch)
             return;
 #ifdef COOP_REMOTE_PAD
@@ -1225,8 +1885,8 @@ namespace coop::transfers {
             ChangeQuantity(action == More ? 1 : -1);
         } else if (action == Offer) {
             Give();
-        } else if ((action == Accept || action == Decline) && QuickFirstOffer() != nullptr) {
-            QuickAnswer(*QuickFirstOffer(), action == Accept);
+        } else if ((action == Accept || action == Decline) && OpenOffer() != nullptr) {
+            QuickAnswer(*OpenOffer(), action == Accept);
         } else if ((action == Accept || action == Decline) && !g_Ledger.load(std::memory_order_acquire)) {
             coop::notify::Post(Tr("Geen aanbod in afwachting", "No pending offer"));
         } else if (action == Accept || action == Decline || action == Reclaim) {

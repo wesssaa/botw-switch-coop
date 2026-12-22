@@ -99,27 +99,12 @@ namespace coop::gear {
         constexpr std::uint64_t RetryAfter = 300;
         constexpr int MaxFailures = 3;
 
-        struct ListedCtx {
-            std::uintptr_t m_Actors[Slots];
-            bool m_Listed[Slots];
-        };
-
-        bool CheckListed(const coop::game::ActorInfo& info, void* user) {
-            auto& ctx = *static_cast<ListedCtx*>(user);
-            for (int s = 0; s < Slots; s++)
-                if (ctx.m_Actors[s] != 0 && ctx.m_Actors[s] == info.m_Actor)
-                    ctx.m_Listed[s] = true;
-            return false;
-        }
-
-        /* Une seule traversee de la liste pour les trois pieces. */
+        /* Alleen adressen vergelijken : de acteurs zelf niet lezen, dit loopt elk beeld (drukke dorpen). */
         void RefreshListed(bool listed[Slots]) {
-            ListedCtx ctx {};
-            for (int s = 0; s < Slots; s++)
-                ctx.m_Actors[s] = s_Pieces[s].m_Actor;
-            coop::game::ForEachListedActor(CheckListed, &ctx);
-            for (int s = 0; s < Slots; s++)
-                listed[s] = ctx.m_Listed[s] && coop::game::GetActorState(s_Pieces[s].m_Actor) != 3;
+            for (int s = 0; s < Slots; s++) {
+                const auto actor = s_Pieces[s].m_Actor;
+                listed[s] = actor != 0 && coop::game::IsActorListed(actor) && coop::game::GetActorState(actor) != 3;
+            }
         }
 
     }

@@ -1,5 +1,6 @@
 #include "warp.hpp"
 #include "tpa.hpp"
+#include "transfers.hpp"
 
 #include "anim_state.hpp"
 #include "clock.hpp"
@@ -7,6 +8,7 @@
 #include "cutscene.hpp"
 #include "flags.hpp"
 #include "game.hpp"
+#include "hold_button.hpp"
 #include "notify.hpp"
 #include "partner_ui_text.hpp"
 #include "saves.hpp"
@@ -48,13 +50,10 @@ namespace coop::warp {
         constexpr std::uintptr_t Player_FallStartB = 0x20d0;
 
         constexpr std::uint64_t ButtonStickL = 0x10;   /* nn::hid : bit 4 (tools/drive.py, « LS ») */
-        constexpr std::uint64_t HoldMs = 1500;
         constexpr float BehindPartnerM = 1.2f;
         constexpr float MaxDistance = 250.0f;
         constexpr int HoldFrames = 10;                  /* ecritures repetees apres la teleportation */
 
-        std::uint64_t s_PressedSince = 0;
-        bool s_Fired = false;
         int s_HoldLeft = 0;
         std::uint64_t s_HoldTrack = 0; /* 0 pour un placement local */
         float s_Target[3] = {};
@@ -716,7 +715,8 @@ namespace coop::warp {
         }
 
         bool OnFoot(std::uint8_t state) {
-            return state == coop::anim_state::Ground || state == coop::anim_state::Guard || state == coop::anim_state::Sneak;
+            return state == coop::anim_state::Ground || state == coop::anim_state::Guard || state == coop::anim_state::Sneak
+                || (state >= coop::anim_state::Push && state <= coop::anim_state::Scope); /* duwen, kou, dragen, mikken, rune... */
         }
 
         bool Riding(std::uint8_t state) {
@@ -731,7 +731,7 @@ namespace coop::warp {
         bool PartnerOnGround(const coop::session::Sample& prev, const coop::session::Sample& last, bool far) {
             const std::uint8_t state = coop::anim_state::g_Remote.load();
             const std::uint64_t now = coop::clock::NowMs();
-            if ((!OnFoot(state) && !Riding(state)) || (far && std::fabs(last.m_Mtx[7] - prev.m_Mtx[7]) > 0.3f)) {
+            if ((!OnFoot(state) && !Riding(state)) || ((far || state == coop::anim_state::Aim) && std::fabs(last.m_Mtx[7] - prev.m_Mtx[7]) > 0.3f)) {
                 s_Req.m_PeerOkSince = 0;
                 return false;
             }
@@ -955,32 +955,106 @@ namespace coop::warp {
 
     }
 
+    namespace {
+        struct Return {
+            bool m_Active = false;
+            float m_Pos[3] = {};
+            std::uint64_t m_Since = 0;
+            std::uint64_t m_NextTry = 0;
+            std::uint32_t m_SaveLoads = 0;
+            int m_Travels = 0, m_Jumps = 0;
+        };
+        Return s_Return;
+        constexpr std::uint64_t ReturnLimitMs = 180000, ReturnRetryMs = 1000;
+        constexpr float ReturnedM = 5.0f;
+
+        void EndReturn(const char* why, bool arrived) {
+            Logging.Log("[botw-coop] terug na filmpje : %s (%lu ms, %d reizen, %d sprongen)", why, coop::clock::NowMs() - s_Return.m_Since,
+                s_Return.m_Travels, s_Return.m_Jumps);
+            s_Return = {};
+            if (!arrived)
+                coop::notify::Post(Tr("Terug naar je oude plek lukte niet", "Could not return to your old place"));
+        }
+
+        /* Zelfde wegen als naar de partner : kort zetten, ver springen, of eerst reizen. */
+        void FollowReturn(const coop::game::PlayerState& st) {
+            const std::uint64_t now = coop::clock::NowMs();
+            if (coop::saves::ReadEvents().m_Loaded != s_Return.m_SaveLoads || coop::status::g_LocalLife.load() == 0) {
+                s_Return = {};
+                return;
+            }
+            if (now - s_Return.m_Since > ReturnLimitMs) {
+                EndReturn("te lang geduurd", false);
+                return;
+            }
+            if (now < s_Return.m_NextTry)
+                return;
+            s_Return.m_NextTry = now + ReturnRetryMs;
+            char stage[64];
+            if (coop::cutscene::IsEventActive() || (coop::game::PauseReasons() & coop::game::PauseMenu) != 0
+                || !coop::game::ReadStageKey(stage) || !OnFoot(coop::anim_state::Local()))
+                return;
+            const float d = Dist(s_Return.m_Pos, st.m_Pos);
+            const bool outside = std::strcmp(stage, "MainField") == 0;
+            if (outside && d <= ReturnedM) {
+                EndReturn("weer op de oude plek", true);
+                return;
+            }
+            if (outside && d <= MaxDistance) {
+                if (s_Return.m_Jumps++ < 3 && PlaceAt(s_Return.m_Pos[0], s_Return.m_Pos[1] + 0.5f, s_Return.m_Pos[2], "terug na filmpje")) {
+                    GuardShort(st, st.m_Pos, s_Return.m_Pos, true);
+                    s_Far.m_Request = false; /* geen verzoek naar de partner */
+                } else if (s_Return.m_Jumps > 3)
+                    EndReturn("korte sprong mislukt", false);
+                return;
+            }
+            if (outside && coop::config::g_FarJump && d <= FarMaxDistance && s_Return.m_Jumps < 3) {
+                s_Return.m_Jumps++;
+                const float target[3] = { s_Return.m_Pos[0], s_Return.m_Pos[1] + 0.5f, s_Return.m_Pos[2] };
+                StartFar(st, target, target, "terug na filmpje");
+                return;
+            }
+            float dist = 0.0f;
+            bool known = false;
+            const int i = s_Return.m_Travels < 2
+                ? BestTravelPoint(s_Return.m_Pos, coop::config::g_FarJump ? FarMaxDistance : MaxDistance, dist, known) : -1;
+            if (i < 0 || (outside && dist + 50.0f >= d)) {
+                EndReturn("geen weg terug", false);
+                return;
+            }
+            if (StartTravel(i, st.m_Pos, "terug na filmpje"))
+                s_Return.m_Travels++;
+        }
+    }
+
+    void RequestReturn(const float pos[3]) {
+        if (s_Req.m_Active)
+            return; /* de speler wil zelf ergens heen */
+        s_Return = {};
+        s_Return.m_Active = true;
+        std::memcpy(s_Return.m_Pos, pos, sizeof(s_Return.m_Pos));
+        s_Return.m_Since = coop::clock::NowMs();
+        s_Return.m_SaveLoads = coop::saves::ReadEvents().m_Loaded;
+        Logging.Log("[botw-coop] terug na filmpje : naar (%.1f, %.1f, %.1f)", static_cast<double>(pos[0]), static_cast<double>(pos[1]),
+            static_cast<double>(pos[2]));
+    }
+
     std::uint64_t FilterPad(std::uint64_t buttons) {
-        constexpr std::uint64_t TapMs = 350;       /* relache avant : appui court rendu au jeu */
         constexpr std::uint64_t ReplayMs = 120;    /* duree de l'appui rendu */
         static std::uint64_t s_ReplayUntil = 0;
+        static coop::HoldButton s_Stick;
         const std::uint64_t now = coop::clock::NowMs();
-        if ((buttons & ButtonStickL) == 0) {
-            static int s_Logged = 0;
-            if (s_PressedSince != 0 && !s_Fired && now - s_PressedSince < TapMs) {
-                s_ReplayUntil = now + ReplayMs;
-                if (s_Logged++ < 10)
-                    Logging.Log("[botw-coop] teleportatie : korte druk (%lu ms) teruggegeven aan het spel", now - s_PressedSince);
-            } else if (s_PressedSince != 0 && !s_Fired && s_Logged++ < 10) {
-                Logging.Log("[botw-coop] teleportatie : klik losgelaten na %lu ms, geen korte druk en geen vasthouden", now - s_PressedSince);
-            }
-            s_PressedSince = 0;
-            s_Fired = false;
-            return now < s_ReplayUntil ? (buttons | ButtonStickL) : buttons;
-        }
-        if (s_PressedSince == 0)
-            s_PressedSince = now;
-        if (!s_Fired && now - s_PressedSince >= HoldMs) {
-            s_Fired = true;
+        const auto event = s_Stick.Feed((buttons & ButtonStickL) != 0, now);
+        coop::tpa::NoteHold(coop::tpa::Left, event, s_Stick);
+        if (event == coop::HoldButton::Event::Released && !s_Stick.Fired())
+            s_ReplayUntil = now + ReplayMs; /* losgelaten voor de 1,5 s : een gewone klik, terug naar het spel */
+        if (event == coop::HoldButton::Event::Fired) {
             /* tpa.hpp : met toestemming wordt het eerst een vraag aan de partner (behalve bij een uitnodiging naar een
                Divine Beast), en een open vraag van de partner wordt hiermee beantwoord. In de Proef van het Zwaard
                vragen we niets en zeggen we geen ja : de vraag van de partner verloopt dan of krijgt een nee. */
-            if (s_Req.m_Active && !coop::tpa::HasIncoming()) {
+            if (coop::transfers::AnswerHeld(true)) {
+                /* Ja op een aangeboden voorwerp (transfers.cpp). */
+            } else if (s_Req.m_Active && !coop::tpa::HasIncoming()) {
                 /* Nog eens lang drukken : het wachtende verzoek stoppen. Een sprong of reis die al loopt maakt zichzelf af. */
                 if (s_Travelling || s_Far.m_Phase != FarJump::None)
                     coop::notify::Post(Tr("Teleport is al bezig", "Teleport already in progress"));
@@ -996,7 +1070,7 @@ namespace coop::warp {
                 }
             }
         }
-        return buttons & ~ButtonStickL;
+        return !s_Stick.Active() && now < s_ReplayUntil ? buttons | ButtonStickL : buttons & ~ButtonStickL;
     }
 
     /* Fil du jeu : annonce une fois que le partenaire est entre dans une Creature divine. */
@@ -1036,6 +1110,7 @@ namespace coop::warp {
             return;
         }
         const std::uint64_t now = coop::clock::NowMs();
+        s_Return = {};
         if (!s_Req.m_Active || s_Req.m_Peer != peer) {
             s_Req = {};
             s_Req.m_Active = true;
@@ -1060,7 +1135,7 @@ namespace coop::warp {
     }
 
     bool IsBusy() {
-        return s_Req.m_Active || s_Travelling || s_HoldLeft > 0 || s_Far.m_Phase == FarJump::Hold;
+        return s_Req.m_Active || s_Return.m_Active || s_Travelling || s_HoldLeft > 0 || s_Far.m_Phase == FarJump::Hold;
     }
 
     void OnFrame() {
@@ -1117,6 +1192,8 @@ namespace coop::warp {
         }
         if (s_Req.m_Active)
             FollowRequest(st);
+        else if (s_Return.m_Active)
+            FollowReturn(st);
     }
 
     bool PlaceAt(float x, float y, float z, const char* why) {

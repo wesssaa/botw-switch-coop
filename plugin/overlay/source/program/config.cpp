@@ -70,6 +70,8 @@ namespace coop::config {
                 g_PlacedFireSync = flag != 0;
             if (std::sscanf(line, "ice=%u", &flag) == 1)
                 g_IceSync = flag != 0;
+            if (std::sscanf(line, "rune_share=%u", &flag) == 1)
+                g_RuneShare = flag != 0;
             if (std::sscanf(line, "switch=%u", &flag) == 1)
                 g_SwitchSync = flag != 0;
             if (std::sscanf(line, "vanish=%u", &flag) == 1)
@@ -88,6 +90,8 @@ namespace coop::config {
                 g_SwitchAiSync = flag != 0;
             if (std::sscanf(line, "night_enemies=%u", &flag) == 1)
                 g_NightEnemies = flag != 0;
+            if (std::sscanf(line, "enemy_copies=%u", &flag) == 1)
+                g_EnemyCopies = flag != 0;
             if (std::sscanf(line, "enemy_anim=%u", &flag) == 1 && flag <= 2)
                 g_EnemyAnim = flag;
             if (std::sscanf(line, "cutscene=%u", &flag) == 1)
@@ -112,8 +116,11 @@ namespace coop::config {
                 g_PartnerRangeM = static_cast<int>(flag);
             if (std::sscanf(line, "partner_hide=%u", &flag) == 1)
                 g_PartnerHide = flag != 0;
-            if (std::sscanf(line, "meal=%u", &flag) == 1)
+            /* Niet meer "meal=" : een oudere botw-coop.txt zet daar nog 1. */
+            if (std::sscanf(line, "meal_share=%u", &flag) == 1)
                 g_Meal = flag != 0;
+            if (std::sscanf(line, "extra_messages=%u", &flag) == 1)
+                g_ExtraMessages = flag != 0;
             if (std::sscanf(line, "map=%u", &flag) == 1)
                 g_Map = flag != 0;
             if (std::sscanf(line, "starter_kit=%u", &flag) == 1)
@@ -122,10 +129,11 @@ namespace coop::config {
                 g_MinimapEdgeM = static_cast<int>(flag);
             if (std::sscanf(line, "share_map=%u", &flag) == 1)
                 g_MapShare = flag != 0;
-            if (std::sscanf(line, "pvp=%u", &flag) == 1)
-                g_Pvp = flag != 0;
+            /* pvp= uit een oudere launcher telt niet meer : de host kiest (RULE FF, pvp.hpp). */
             if (std::sscanf(line, "share_armor=%u", &flag) == 1)
                 g_ShareArmor = flag != 0;
+            if (std::sscanf(line, "share_keyitems=%u", &flag) == 1)
+                g_ShareKeyItems = flag != 0;
             if (std::sscanf(line, "tp_consent=%u", &flag) == 1)
                 g_TpConsent = flag != 0;
             if (std::sscanf(line, "far_jump=%u", &flag) == 1)
@@ -142,14 +150,14 @@ namespace coop::config {
                 g_Revive = flag != 0;
             if (std::sscanf(line, "revive_delay=%u", &flag) == 1 && flag <= 3600)
                 g_ReviveDelayS = static_cast<int>(flag);
-            if (std::sscanf(line, "revive_range=%u", &flag) == 1 && flag <= 10000)
-                g_ReviveRangeM = static_cast<int>(flag);
             if (std::strncmp(line, "share_groups=", 13) == 0) {
                 std::uint32_t groups = 0;
                 for (const char* p = line + 13; *p != '\0'; p++)
                     if (*p >= '1' && *p <= '9')
                         groups |= 1u << (*p - '0');
-                g_ShareGroups = groups;
+                g_ShareGroups = groups & ~(1u << 4); /* kisten : ieder opent zijn eigen kist */
+                if (groups & (1u << 2))
+                    g_ShareGroups |= 1u << 10; /* kaartobjecten die vanzelf terugkomen horen bij groep 2 */
             }
         }
 
@@ -192,12 +200,12 @@ namespace coop::config {
                     Logging.Log("[botw-coop] config: witte lijst niet gesorteerd (item %u) : GEEN vlag wordt gedeeld", i);
                     return;
                 }
-            int perGroup[10] = {};
+            int perGroup[11] = {};
             for (std::uint32_t i = 0; i < n; i++)
-                perGroup[s_SyncGroups[i] < 10 ? s_SyncGroups[i] : 0]++;
+                perGroup[s_SyncGroups[i] < 11 ? s_SyncGroups[i] : 0]++;
             g_SyncFlagCount = static_cast<int>(n);
-            Logging.Log("[botw-coop] config: witte lijst gelezen : %u vlaggen (voortgang %d, kaartobjecten %d, logische poorten %d, kisten %d, Koroks %d, hartvaten %d, raadsels van de Goddelijke Beesten %d, unieke objecten %d), actieve groepen 0x%x",
-                n, perGroup[1], perGroup[2], perGroup[3], perGroup[4], perGroup[6], perGroup[7], perGroup[8], perGroup[9], g_ShareGroups);
+            Logging.Log("[botw-coop] config: witte lijst gelezen : %u vlaggen (voortgang %d, kaartobjecten %d, logische poorten %d, kisten %d, queststappen %d, Koroks %d, hartvaten %d, raadsels van de Goddelijke Beesten %d, unieke objecten %d, komt vanzelf terug %d), actieve groepen 0x%x",
+                n, perGroup[1], perGroup[2], perGroup[3], perGroup[4], perGroup[5], perGroup[6], perGroup[7], perGroup[8], perGroup[9], perGroup[10], g_ShareGroups);
         }
 
         /* Pieces d'armure / armes : signature, u32 n, n x u32 CRC32 du nom de piece (tries), n x nom

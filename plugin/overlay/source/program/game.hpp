@@ -172,6 +172,8 @@ namespace coop::game {
 
     /* Nombre d'acteurs de la liste d'ActorCreator (mesure). */
     int ListedActorCount();
+    /* Onwaar : de lijst van dit beeld brak af op een onleesbare acteur. "Staat er niet in" zegt dan niets. */
+    bool ActorListComplete();
 
     /* BaseProc::mState (0 Init, 1 Calc, 2 Sleep, 3 Delete), -1 si inconnu. */
     int GetActorState(std::uintptr_t actor);
@@ -211,6 +213,9 @@ namespace coop::game {
      * (-1 pas de corps, -2 pas d'accesseur, -3/-4/-5 controle de coherence echoue).
      */
     int SetActorBodyTransform(std::uintptr_t actor, const float mtx[12]);
+    /* Snelheid van het hoofdlichaam (m/s) en geen draaisnelheid : zo duwt een voorwerp dat we elk beeld verplaatsen gewoon
+       tegen wat het raakt. false zonder bruikbaar lichaam. */
+    bool SetActorBodyVelocity(std::uintptr_t actor, const float velocity[3]);
     /* Premier corps dynamique de l'acteur autre que le principal (ex. le bouton d'un interrupteur), 0 sinon (NOTES 6.27). */
     std::uintptr_t FindActorDynamicBody(std::uintptr_t actor);
     /* Corps physiques de l'acteur avec leur nom Havok (ex. WeakPoint00 de la Bete du Fleau ; nom vide s'il ne se lit
@@ -302,7 +307,7 @@ namespace coop::game {
     /* Ecrit cette meme valeur (meme pointeur rendu par getLife). value > 0. Fil du jeu. */
     bool SetActorLifeValue(std::uintptr_t actor, int value);
 
-    /* Laat een boom uit de kaart omvallen door de routine van het spel zelf (leven op 0), met stam en stronk. Spelthread,
+    /* Laat een boom uit de kaart omvallen door de routine van het spel zelf (zie game.cpp), met stam en stronk. Spelthread,
        alleen voor een actieve acteur. 1 = gevraagd, 0 = viel al, < 0 = kan niet. checkOnly : alleen kijken, niets wijzigen. */
     int FellTree(std::uintptr_t actor, bool checkOnly = false);
 
@@ -322,13 +327,48 @@ namespace coop::game {
 
     /* Un objet de l'inventaire (PouchItem du jeu). Type : 0 epee, 1 arc, 2 fleche, 3 bouclier,
        4-6 armure, 7 materiau, 8 plat, 9 objet cle. */
+    /* Gekookt gerecht of elixer (Item_Cook_*) : wat het spel per stuk bewaart (PouchItem +0x80..0x90 en +0xa0). */
+    struct CookData {
+        std::int32_t m_Hearts = 0;    /* kwarten */
+        std::int32_t m_Seconds = 0;   /* duur van het effect */
+        std::int32_t m_Price = 0;
+        std::int32_t m_Effect = -1;   /* -1 : geen */
+        std::int32_t m_Level = 0;
+
+        bool operator==(const CookData&) const = default;
+    };
+    constexpr int CookIngredients = 5;
+
     struct PouchEntry {
         char          m_Name[48] = {};
         int           m_Type = -1;
         int           m_Value = 0;   /* durabilite pour une arme, nombre pour une pile */
         bool          m_Equipped = false;
         WeaponBonus   m_Bonus;
+        bool          m_InInventory = true;  /* onwaar : in het open menu opgemaakt of weggelegd, het spel ruimt het nog op */
+        CookData      m_Cook;                /* alleen zinvol als IsCooked */
+        std::uintptr_t m_Item = 0;           /* PouchItem van het spel ; alleen om te vergelijken of meteen te lezen */
     };
+
+    bool IsCooked(int type, const char* name);
+    /* Een PouchItem van het spel lezen (zoals ReadPouch). */
+    bool ReadPouchItem(std::uintptr_t item, PouchEntry& out);
+    /* Namen van de ingredienten van een gerecht ; leeg als er geen is. */
+    void ReadIngredients(std::uintptr_t item, char (&out)[CookIngredients][48]);
+
+    enum class TakeResult { Taken, Missing, Held };
+    /* Zoals het menu van het spel een voorwerp gebruikt of weglegt (main+0xd97b84, main+0xd9784c) : aantal verlagen, op 0
+       alleen "niet meer in de tas" zetten. Het voorwerp zelf blijft bestaan, want een open menu wijst er nog naar ; het spel
+       ruimt het op bij het sluiten. cleanup : geen menu open, meteen opruimen. Held : Link heeft het nu in zijn handen.
+       Uitgeruste voorwerpen gaan nooit weg, behalve een deel van de pijlen. Fil du jeu. */
+    TakeResult TakePouchItem(const PouchEntry& want, int count, bool cleanup);
+    /* Het spel zelf zou dit nu niet kunnen oppakken (vak vol, stapel boven 999). */
+    bool CannotGetItem(const char* name, int count);
+    /* Tijdelijke tas (Proef van het Zwaard, Eventide) : het spel gooit die straks weg. */
+    bool IsPouchTemporary();
+    bool AddCookedItem(const char* name, const CookData& cook, const char (&ingredients)[CookIngredients][48], int& before, int& after);
+    /* Waarde (kleur bij kleding) van het laatst toegevoegde voorwerp, als het deze naam heeft. */
+    void SetLastAddedValue(const char* name, int value);
 
     /* Lit l'inventaire (au plus max objets, filtre facultatif par types : bit 1 << type).
        Renvoie le nombre d'objets lus, -1 si l'inventaire est illisible. Fil du jeu. */
@@ -427,6 +467,19 @@ namespace coop::game {
      * Fil du jeu.
      */
     bool PlayActorSequence(std::uintptr_t actor, const char* name, int slot = 0);
+
+    /*
+     * Bot van het model van een acteur (BOTW 1.9.0, gelezen in ModelBindInfo::calc, main+0x1097300) : actor+0x4e0 = modellen,
+     * +0x38 aantal, +0x40 lijst (-> ModelUnit*), +0x58 wereldmatrix ; ModelUnit vtable +0x38 zoekt een bot op naam (SafeString,
+     * -1 = niet gevonden), +0x70 geeft zijn wereldmatrix.
+     */
+    struct Bone {
+        std::uintptr_t m_Models = 0, m_Unit = 0;
+        int m_Index = -1;
+        const char* m_Name = nullptr;
+    };
+    /* Stand van de bot in het referentiekader van de acteur. Zoekt opnieuw als het model wisselde. Spelthread. */
+    bool ReadBone(std::uintptr_t actor, const char* name, Bone& bone, float rel[12]);
 
     /*
      * Diagnostic : cherche dans l'objet acteur du joueur ou se trouvent sa position

@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "game.hpp"
+#include "pvp.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -26,6 +27,7 @@ namespace coop::fire {
         constexpr int           MinScans = 2;            /* projectile vu au moins 2 releves : pas un acteur de passage */
         constexpr float         AnnounceRadius = 200.0f; /* impact a moins de 200 m de nous */
         constexpr float         CreateRadius = 150.0f;   /* depart de feu cree a moins de 150 m de nous */
+        constexpr float         NoFriendlyFire = 4.0f;   /* vuurpijl van de partner zo dicht bij ons, elkaar raken uit : geen haard */
         constexpr std::uint64_t CreateEvery = 4;         /* au plus une creation toutes les 4 images */
         constexpr std::uint64_t SlowCreate = 300;        /* creation pas prete apres 10 s : journalisee (jamais abandonnee) */
 
@@ -258,6 +260,12 @@ namespace coop::fire {
             if (!in.m_Scope.Matches(peerStage) || in.m_Kind >= KindCount
                 || Dist2(in.m_Pos, s_PlayerPos) > CreateRadius * CreateRadius)
                 continue;
+            if (!coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed)
+                && Dist2(in.m_Pos, s_PlayerPos) < NoFriendlyFire * NoFriendlyFire) {
+                if (s_Logs++ < 40)
+                    Logging.Log("[botw-coop] vuur : vuur van de partner vlak bij ons overgeslagen (elkaar raken uit)");
+                continue;
+            }
             const float at[3] = { in.m_Pos[0], in.m_Pos[1] + DropHeight, in.m_Pos[2] };
             *slot = Pending {};
             const bool ok = coop::game::RequestCreateActor(FieldActor, at, slot->m_Handle);

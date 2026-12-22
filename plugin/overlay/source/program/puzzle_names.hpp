@@ -60,4 +60,19 @@ namespace coop::puzzle_names {
         return false;
     }
 
+    /*
+     * Verdwijnt alleen als het kapot is (gehakt, verbrand, ontploft), nooit omdat het spel een zaal of deur wisselt : die
+     * blijven kapot, ook na het laden (vanish.hpp). Ze hebben geen eigen spelvlag (GameData 1.9.0), behalve Barrel.
+     */
+    inline bool IsRemembered(const char* name) {
+        static constexpr const char* Prefixes[] = {
+            "FldObj_HangedLamp", "FldObj_SignboardWood", "FldObj_ScaffoldWood", "FldObj_EnemyLookoutBanana",
+            "FldObj_FenceWoodDamage", "FldObj_SheepFence", "DgnObj_BoardWood", "DgnObj_HangedLamp",
+        };
+        for (const char* p : Prefixes)
+            if (std::strncmp(name, p, std::strlen(p)) == 0)
+                return true;
+        return IsExtraDestructible(name);
+    }
+
 }

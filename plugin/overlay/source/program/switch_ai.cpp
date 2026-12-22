@@ -789,7 +789,7 @@ namespace coop::switch_ai {
             return;
         std::memcpy(s_PlayerPos, st.m_Pos, sizeof(s_PlayerPos));
         /* Adresses suivies lues seulement juste apres un releve (meme regle que torches.cpp). */
-        if (s_Frames % ScanEvery != 0)
+        if (s_Frames % ScanEvery != 1) /* om en om met vuur en fakkels */
             return;
         Scan();
         if (s_TableFull && Log())

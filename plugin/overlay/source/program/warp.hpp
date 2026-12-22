@@ -28,6 +28,9 @@ namespace coop::warp {
        (NOTES 5.61). */
     constexpr std::uint64_t JoinLimitMs = 300000;
     void RequestJoinPartner(std::uint64_t limitMs = JoinLimitMs);
+    /* Speldraad : terug naar een plek in de buitenwereld (na een gedeeld filmpje waarvoor Link naar de partner ging). Een
+       eigen teleportverzoek of een geladen save gaat voor. */
+    void RequestReturn(const float pos[3]);
     /* Er loopt of wacht een teleport of reis. */
     bool IsBusy();
     /* Link wordt nu verplaatst of vastgehouden (reis, sprong) : geen filmpje starten. */

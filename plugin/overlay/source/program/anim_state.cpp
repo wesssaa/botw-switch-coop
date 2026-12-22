@@ -6,12 +6,15 @@
 #include "enemy_life.hpp"
 #include "game.hpp"
 
+#include "pvp.hpp"
+
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
 #include <lib/util/sys/modules.hpp>
 
 #include <bit>
 #include <cstring>
+#include <string_view>
 
 namespace coop::anim_state {
 
@@ -28,7 +31,6 @@ namespace coop::anim_state {
 
         std::atomic<std::uintptr_t> s_PlayerList { 0 };
         std::atomic<std::uint8_t> s_Local { Ground };
-        std::atomic<std::uint32_t> s_Seen { 0 };
 
         /* Sequence surveillee : compteur pair au repos, impair pendant l'ecriture (lecteurs sans verrou). */
         std::atomic<std::uintptr_t> s_WatchList { 0 };
@@ -101,11 +103,186 @@ namespace coop::anim_state {
                 return Fall;
             if (StartsWith(n, "Surfing"))
                 return Surf;
-            if (std::strcmp(n, "SquatWait") == 0 || std::strcmp(n, "SquatMove") == 0 || std::strcmp(n, "SquatAtnMove") == 0)
+            if (std::strcmp(n, "SquatWait") == 0 || std::strcmp(n, "SquatMove") == 0 || std::strcmp(n, "SquatAtnMove") == 0
+                || StartsWith(n, "SquatBow")) /* anders stond de pop op zodra Link gehurkt de boog spande (proef 22-12-2026) */
                 return Sneak;
             if (std::strcmp(n, "Slide") == 0 || std::strcmp(n, "SlideBrake") == 0)
                 return Slide;
             return Ground;
+        }
+
+        /*
+         * Standen die alleen de pop toont (Shown). Een houding staat bij de echte Link in een eigen sleuf naast het
+         * lopen (sleuf 0 = onderlichaam, 1 = bovenlichaam, 2 = een arm ; Player_Link.bmodellist), daarom leest OnFrame
+         * elk beeld welke reeks er in de sleuven 0..2 loopt. Namen : ASList Player van GameROMPlayer 1.9.0.
+         */
+        struct ShownName {
+            const char* m_Name;
+            std::uint8_t m_State;
+            bool m_Prefix = false;
+        };
+        constexpr ShownName ShownNames[] = {
+            { "SurfingAir", SurfAir },         { "SurfingJump", SurfAir },        { "SurfingOnFall", SurfAir },
+            { "SurfingOnPara", Glide },        { "Surfing", Surf, true },         { "CutShieldRide", Surf },
+            { "LadderWait", LadderWait },      { "LadderDown", LadderDown, true }, { "LadderUp", LadderUp, true },
+            { "LadderJump", LadderUp },        { "Push", Push },                  { "PushRoll", Push },
+            { "StaminaOut", Tired },           { "Freeze", Frozen },              { "SquatBowWait", SneakAim },
+            { "SquatBowTurn", SneakAim },      { "GrabPouchUpper", CarryItem },   { "GrabReady", Carry },
+            { "GrabUp", Carry },               { "GrabWait", Carry },             { "BowCharge", Aim },
+            { "ItemCommonReady", RuneReady },  { "ItemCommonStart", RuneReady },  { "ItemBombReady", RuneReady },
+            { "ItemBombStart", RuneReady },    { "ItemMagneCatchStart", RuneMagnesis }, { "MagneCatchWait", RuneMagnesis },
+            { "ItemScopeReady", Scope },       { "WaitHotCold", Cold },
+            { "WaitAttention", Lock },         { "MoveAttention", Lock },         { "TurnAttention", Lock },
+            { "CutChargeWait", Charging },     { "CutChargeMove", Charging },     { "CutChargeLswordSpin", Spin },
+            { "WeaponThrowCharge", ThrowAim }, { "HorseCall", Whistle },          { "CallComeon", Whistle },
+            { "CallStay", Whistle },           { "Talk", Talk },                  { "WaitDamage", Hurt },
+            { "WaitUnsteady", Unsteady },      { "SelfCameraPause", SelfCam },    { "SheikPadLookPad", PadLook },
+            { "SheikPadLookWaist", PadLook },  { "SheikPadLookPicture", PadPicture }, { "SheikPadLookPictureLoop", PadPicture },
+            { "SheikPadSet", PadSet },         { "SheikPadDownLoadReady", PadSet }, { "SwimWaterfallUp", Waterfall },
+            { "WakeBoarding", SandSeal },      { "WakeBoardAir", SandSeal },
+        };
+
+        std::uint8_t ShownFor(const char* n) {
+            for (const auto& s : ShownNames)
+                if (s.m_Prefix ? StartsWith(n, s.m_Name) : std::strcmp(n, s.m_Name) == 0)
+                    return s.m_State;
+            return Ground;
+        }
+
+        /* In welke sleuf fluiten loopt is niet gemeten : daarvoor kijken we in alle sleuven. */
+        constexpr int BodySlots = 3, AllSlots = 8;
+        bool IsCall(const char* n) { return ShownFor(n) == Whistle; }
+
+        /* Elke reeksnaam een keer in het log, met zijn sleuf : een totaalplafond was op voor het surfen begon. */
+        bool FirstTime(const char* name, int slot) {
+            static std::atomic<std::uint32_t> s_Known[512] = {};
+            std::uint32_t h = 2166136261u + static_cast<std::uint32_t>(slot);
+            for (const char* p = name; *p != '\0'; p++)
+                h = (h ^ static_cast<std::uint8_t>(*p)) * 16777619u;
+            h |= 1u;
+            for (std::uint32_t i = 0; i < 512; i++) {
+                std::uint32_t seen = 0;
+                if (s_Known[(h + i) % 512].compare_exchange_strong(seen, h, std::memory_order_relaxed))
+                    return true;
+                if (seen == h)
+                    return false;
+            }
+            return false;
+        }
+
+        /*
+         * Naam van de reeks die nu loopt in sleuf slot, bank bank ; leeg als er geen is. Zoals main+0x149f1f0 (stoppen) en
+         * main+0x14bb0bc (naam) : lijst+0xb8 aantal sleuven, +0xc0 sleuven van 0x50 ; sleuf+0x20 aantal banken, +0x28
+         * banken van 0x98 ; bank+0x18 leeg = er loopt niets, bank+0 -> +8 SafeString met de naam.
+         */
+        template<typename T>
+        T Read(std::uintptr_t address) { return *reinterpret_cast<const T*>(address); }
+
+        bool Plausible(std::uintptr_t p) { return p > 0x10000000ull && p < 0x8000000000ull && (p & 7) == 0; }
+
+        const char* RunningSequence(std::uintptr_t list, int slot, int bank) {
+            const auto slots = Read<std::uintptr_t>(list + 0xc0);
+            if (!Plausible(slots) || slot >= Read<std::int32_t>(list + 0xb8))
+                return "";
+            const auto s = slots + static_cast<std::uintptr_t>(slot) * 0x50;
+            const auto banks = Read<std::uintptr_t>(s + 0x28);
+            if (!Plausible(banks) || bank >= Read<std::int32_t>(s + 0x20))
+                return "";
+            const auto b = banks + static_cast<std::uintptr_t>(bank) * 0x98;
+            const auto sequence = Read<std::uintptr_t>(b);
+            if (Read<std::uintptr_t>(b + 0x18) == 0 || !Plausible(sequence))
+                return "";
+            const auto name = Read<const char*>(sequence + 0x10);
+            return name != nullptr ? name : "";
+        }
+
+        /* WaitHotCold is een reeks voor allebei ; het gezicht en de stem erbij heten wel anders (FaceHotWaitRandom,
+           VoiceWaitHot tegenover FaceColdWaitRandom, VoiceWaitCold). */
+        std::atomic<bool> s_FeelsHot { false };
+        void NoteWeather(const char* name) {
+            if (std::strcmp(name, "FaceHotWaitRandom") == 0 || std::strcmp(name, "VoiceWaitHot") == 0)
+                s_FeelsHot.store(true, std::memory_order_relaxed);
+            else if (std::strcmp(name, "FaceColdWaitRandom") == 0 || std::strcmp(name, "VoiceWaitCold") == 0)
+                s_FeelsHot.store(false, std::memory_order_relaxed);
+        }
+
+        std::atomic<std::uint8_t> s_Shown { Ground };
+        std::atomic<std::uint8_t> s_ShownSent { Ground };
+        int s_CarryLooks = 0; /* beelden gekeken wat hij optilt */
+        std::uint8_t s_Carries = Carry;
+        int s_WhistleFrames = 0;
+        std::atomic<bool> s_InAir { false }; /* sleuf 0 springt of valt */
+
+        /* Draagt Link een runebom ? GrabWait kiest zijn clip zelf ; van buiten zien we het aan de bom in zijn handen. */
+        bool BombInHands(const coop::game::PlayerState& st) {
+            constexpr const char* Names[] = { "RemoteBomb", "RemoteBomb2", "RemoteBombCube", "RemoteBombCube2" };
+            const float chest[3] = { st.m_Pos[0], st.m_Pos[1] + 1.2f, st.m_Pos[2] };
+            for (const char* name : Names)
+                if (coop::game::FindActor(name, chest, 1.4f) != 0)
+                    return true;
+            return false;
+        }
+
+        /* Ton, pot of Kokko die al van de grond is, vlak boven hem ; iets dat ernaast staat telt niet. */
+        struct Lifted {
+            const float* m_Feet;
+            std::uint8_t m_Kind = Carry;
+        };
+        bool OnLiftedScan(const coop::game::ActorInfo& info, void* user) {
+            auto* l = static_cast<Lifted*>(user);
+            const float dx = info.m_Pos[0] - l->m_Feet[0], dy = info.m_Pos[1] - l->m_Feet[1], dz = info.m_Pos[2] - l->m_Feet[2];
+            if (info.m_Name == nullptr || dx * dx + dz * dz > 0.9f * 0.9f || dy < 0.8f || dy > 3.0f)
+                return false;
+            if (std::strstr(info.m_Name, "Barrel") != nullptr)
+                l->m_Kind = CarryBarrel;
+            else if (std::strstr(info.m_Name, "Pot") != nullptr || std::strstr(info.m_Name, "Kokko") != nullptr)
+                l->m_Kind = CarryPot;
+            return l->m_Kind != Carry;
+        }
+
+        void UpdateShown(std::uintptr_t list, const coop::game::PlayerState& st) {
+            std::uint8_t c = Ground;
+            bool inAir = false;
+            for (int slot = 0; slot < AllSlots && list != 0; slot++)
+                for (int bank = 0; bank < 4; bank++) {
+                    const char* name = RunningSequence(list, slot, bank);
+                    if (slot >= BodySlots) {
+                        if (IsCall(name) && (c == Ground || c == Lock))
+                            c = Whistle;
+                        continue;
+                    }
+                    if (slot == 0 && (std::strcmp(name, "Jump") == 0 || std::strcmp(name, "Fall") == 0))
+                        inAir = true;
+                    /* bovenlijf gaat voor onderlichaam ; alleen "kijkt naar zijn doel" zegt niets over het bovenlijf */
+                    if (const std::uint8_t found = ShownFor(name); found != Ground && (found != Lock || c == Ground))
+                        c = found;
+                }
+            if (c == Cold && s_FeelsHot.load(std::memory_order_relaxed))
+                c = Hot;
+            /* Fluiten tijdens het rennen : bij elke tik op B kan de reeks een paar beelden weg zijn. */
+            if (c == Whistle)
+                s_WhistleFrames = 8;
+            else if (s_WhistleFrames > 0 && --s_WhistleFrames > 0 && (c == Ground || c == Lock))
+                c = Whistle;
+            if (c != Carry) {
+                s_CarryLooks = 0;
+            } else {
+                /* Tijdens het optillen is het ding er nog niet of nog niet van de grond : tot 30 beelden blijven kijken. */
+                if (s_CarryLooks == 0)
+                    s_Carries = Carry;
+                if (s_CarryLooks < 30 && s_Carries == Carry) {
+                    if (s_CarryLooks++ < 10 && BombInHands(st)) {
+                        s_Carries = CarryBomb;
+                    } else {
+                        Lifted lifted { st.m_Pos };
+                        coop::game::ForEachListedActor(OnLiftedScan, &lifted);
+                        s_Carries = lifted.m_Kind;
+                    }
+                }
+                c = s_Carries;
+            }
+            s_InAir.store(inAir, std::memory_order_relaxed);
+            s_Shown.store(c, std::memory_order_relaxed);
         }
 
         /*
@@ -150,36 +327,149 @@ namespace coop::anim_state {
             const char* m_Player;
             const char* m_Puppet;
             int m_HoldMs;
+            ActionKind m_Kind = ActionKind::Whole;
         };
         constexpr Action Actions[] = {
             { "CutS1", "CutS1", 600 },       { "CutS2", "CutS2", 600 },       { "CutS3", "CutS3", 700 },
             { "CutSF", "CutSF", 900 },       { "CutDash", "CutDash", 800 },   { "CutFall", "CutFall", 900 },
-            { "CutJumpSt", "CutJump", 900 }, { "BowCharge", "BowCharge", 2000 }, { "BowShoot", "BowShoot", 600 },
+            { "CutJumpSt", "CutJump", 900 }, { "BowCharge", "BowCharge", 2000, ActionKind::ByState }, { "BowShoot", "BowShoot", 600, ActionKind::ByState },
             { "Jump", "Jump", 700 },         { "GuardJust", "GuardJust", 600 },
             /* Codes 12..16 : geraakt, neergaan en opstaan (pantin : DamageS/M/L, Dead, GetUp ; build_puppet.py).
                DamageL eindigt liggend : blijft liggen tot het opstaan (DamageLStand) binnenkomt. */
             { "DamageS", "DamageS", 600 },   { "DamageM", "DamageM", 900 },   { "DamageL", "DamageL", 3000 },
             { "Dead", "Dead", 3000 },        { "DamageLStand", "GetUp", 1300 },
             /* Code 17 : klap op het schild (geen reeks van de speler : pvp.cpp zet hem zelf, ActGuardHit). */
-            { "#GuardHit", "GuardHit", 500 },
+            { "#GuardHit", "GuardHit", 500, ActionKind::Upper },
             /* Codes 18..27 (21-12-2026, speltest : de opgeladen draaiaanval deed geen schade) : meer aanvallen uit de
                ASList Player van GameROMPlayer. Een ouder module kent deze codes niet en negeert ze. */
             { "CutCharge", "CutCharge", 1000 }, { "CutChargeF", "CutCharge", 1000 },
-            { "CutChargeLswordSpin", "CutCharge", 1500 }, { "CutJustRush", "CutRush", 1300 },
-            { "CutJustFinish", "CutSF", 900 },  { "CutAfterJust", "CutS2", 600 },
+            { "CutChargeLswordSpin", "CutCharge", 1500, ActionKind::ByState }, { "CutJustRush", "CutRush", 1300 },
+            { "CutJustFinish", "CutSF", 900 },  { "CutAfterJust", "CutJust", 600 },
             { "CutS4", "CutS3", 700 },          { "CutNinja", "CutNinja", 800 },
             { "CutReverse", "CutS1", 600 },     { "CutAfterJump", "CutJump", 900 },
             /* 28, 29 : slagen te paard. */
-            { "CutHorseRide", "CutS1", 700 },   { "CutJumpHorseRide", "CutJump", 900 },
+            { "CutHorseRide", "CutS1", 700, ActionKind::RideCut },   { "CutJumpHorseRide", "CutJump", 900, ActionKind::RideCut },
             /* 30..32 (21-12-2026) : achterwaartse salto, zijsprong (Z-targeting) en rol. De richting van de stap kiest
                de ontvanger uit de beweging (remote_actor.cpp, StepNames). */
             { "BackJump", "BackJump", 800 },    { "Step", "StepL", 500 },     { "FrontRoll", "Roll", 600 },
             /* 33..36 : sprongen te paard (build_puppet.py) ; het paard van de partner springt mee (horse.cpp). */
             { "Horse_Jump_Gear_3", "HorseJump3", 1200 },   { "Horse_Jump_Gear_3_S", "HorseJump3S", 1070 },
             { "Horse_Jump_Gear_Top", "HorseJumpT", 1040 }, { "Horse_Jump_Gear_Top_S", "HorseJumpTS", 1000 },
+            /* 37.. (nl.7.11) : duur = lengte van de clip in Player_Animation.sbfres (30 beelden/s), soms ingekort. */
+            { "GrabThrow", "LiftThrow", 900 },  { "GrabPut", "LiftPut", 800 },
+            { "ItemCommonStart", "RuneUse", 430, ActionKind::Upper }, { "ItemBombStart", "RuneUse", 430, ActionKind::Upper },
+            { "SurfingOn", "SurfOn", 400 },     { "SurfingOnFall", "SurfOn", 400 },
+            { "SurfingJump", "SurfJump", 800 }, { "SurfingLand", "SurfLand", 460 },
+            { "SurfingOff", "SurfOff", 330 },   { "CutShieldRide", "SurfSpin", 1500 },
+            { "ClimbJump", "ClimbJump", 1100 }, { "ClimbEd", "ClimbEd", 800 },
+            { "ClimbJumpOff", "ClimbOff", 460 }, { "ClimbJumpOffSt", "ClimbOff", 460 },
+            { "SwimJump", "SwimJump", 660 },    { "SwimJumpSt", "SwimJump", 660 },
+            { "SwimHangClimb", "SwimEd", 930 }, { "SwimAttack", "SwimSpin", 1500 },
+            { "WaterDiveJump", "Dive", 1000 },  { "LandDamage", "LandHard", 1300, ActionKind::Standing },
+            { "LandDamageStand", "LandHardUp", 1100, ActionKind::Standing }, { "WeaponThrow", "Toss", 800, ActionKind::UpperMelee },
+            { "GetTreasurebox_Kick", "ChestKick", 1450, ActionKind::Standing }, { "GetTreasurebox_Kick_Damage", "ChestKick", 1450, ActionKind::Standing },
+            { "GetTreasurebox_Unlock", "ChestOpen", 1450, ActionKind::Standing }, { "GetTreasurebox_Unlock_Conductor", "ChestOpen", 1450, ActionKind::Standing },
+            { "Get", "Get", 1100, ActionKind::Standing },             { "GetCookingGood", "CookGood", 6000, ActionKind::Standing },
+            { "GetCookingVeryGood", "CookGood", 6000, ActionKind::Standing }, { "GetCookingBad", "CookBad", 6500, ActionKind::Standing },
+            { "HorseCall", "HorseCall", 1800, ActionKind::ByState }, { "FreezeBreak", "Unfreeze", 800 },
+            { "DamageShock", "DamageM_F", 900 }, { "LadderUpEd", "LadderEd", 1000 },
+            { "DoorPushDouble", "DoorPush", 830 }, { "DoorPushOpenL", "DoorPush", 830 }, { "DoorPushOpenR", "DoorPush", 830 },
+            /* nl.7.11, tweede ronde : alles wat een medespeler verder nog ziet. Nieuwe altijd achteraan. */
+            { "#Eat", "Eat", 3600, ActionKind::Soft }, /* geen reeks van de speler : NoteRemoteAction bij MEAL */
+            { "WeaponEquipOn", "EquipOn", 500, ActionKind::UpperHeld },
+            { "WeaponEquipOff", "EquipOff", 560, ActionKind::UpperHeld }, { "GuardBreak", "GuardBreak", 1200 },
+            { "GuardFailHit", "GuardHit", 500, ActionKind::Upper },
+            { "LookAround", "LookAround", 6400, ActionKind::Soft },
+            { "TalkHello", "TalkHello", 1300, ActionKind::Soft }, { "TalkYes", "TalkYes", 730, ActionKind::Soft },
+            { "TalkEmbarrass", "TalkShy", 3200, ActionKind::Soft },
+            { "TalkSurprise", "TalkWow", 2600, ActionKind::Soft },
+            { "TalkHandOver", "TalkGive", 2200, ActionKind::Soft },
+            { "TalkingL", "TalkLong", 2500, ActionKind::Soft }, { "TalkingS", "TalkShort", 1600, ActionKind::Soft },
+            { "TalkWeaponShowSword", "TalkShow_S", 5300, ActionKind::Soft },
+            { "TalkWeaponShowLsword", "TalkShow_L", 5300, ActionKind::Soft },
+            { "TalkWeaponShowSpear", "TalkShow_P", 5300, ActionKind::Soft },
+            { "TalkWeaponShowBow", "TalkShow_B", 5300, ActionKind::Soft },
+            { "TalkSheikPadShowOn", "TalkSlate", 5300, ActionKind::Soft },
+            { "TalkSheikPadShowOff", "TalkSlateOff", 1300, ActionKind::Soft }, { "CutJumpLand", "CutLand", 700 },
+            { "CutFallLand", "CutFallLand", 900 }, { "SurfingStagger", "SurfStagger", 700 },
+            { "SurfingNG", "SurfOff", 400 }, { "JumpStagger", "Stagger", 1000, ActionKind::Standing },
+            { "Land", "Land", 300, ActionKind::Soft }, { "StaminaOutEd", "TiredEnd", 900, ActionKind::Standing },
+            { "WallOff", "WallOff", 330, ActionKind::Standing },
+            { "WallOffSquat", "WallOff", 330, ActionKind::Standing }, { "SwimWaterfallJump", "WaterfallJump", 800 },
+            { "SwimDead", "SwimDead", 3000 }, { "SheikPadSetOff", "PadSetOff", 4100, ActionKind::Standing },
+            { "SheikPadTouch", "PadTouch", 1700, ActionKind::Standing },
+            { "SheikPadTouchOff", "PadTouchOff", 1700, ActionKind::Standing },
+            { "SheikPadEquipOff", "PadOff", 1000, ActionKind::Soft },
+            { "SheikPadDownLoad", "PadLoad", 4500, ActionKind::Standing },
+            { "DoorSlideOpenL", "DoorSlideL", 830, ActionKind::Standing },
+            { "DoorSlideOpenR", "DoorSlideR", 830, ActionKind::Standing },
+            { "Warp", "Warp", 3200, ActionKind::Standing },
+            { "LiftPutPouchL", "PotPut", 1400, ActionKind::Standing },
+            { "ItemEquipLeft", "Take", 500, ActionKind::Soft }, { "ItemEquipRight", "Take", 500, ActionKind::Soft },
+            { "ItemEquipBoth", "Take", 500, ActionKind::Soft }, { "Horse_Move_Soothe", "HorseSoothe", 800 },
+            { "Horse_Rodeo", "HorseRodeo", 1000 }, { "JumpHorseRide", "BikeJump", 700 },
+            { "WeaponThrowCatch", "Catch", 900, ActionKind::Standing },
+            { "CutChargeHorseRide", "CutS1", 900, ActionKind::RideCut },
+            { "CutRodeoRush", "CutS1", 700, ActionKind::RideCut },
+            { "CutRodeoFinish", "CutS1", 900, ActionKind::RideCut }, { "WakeBoardOn", "SealOn", 1500 },
         };
         constexpr int ActionCount = sizeof(Actions) / sizeof(Actions[0]);
-        std::atomic<std::uint32_t> s_ActionLogs { 0 };
+        static_assert(std::string_view(Actions[ActBowCharge - 1].m_Player) == "BowCharge"
+            && std::string_view(Actions[ActBowShoot - 1].m_Player) == "BowShoot"
+            && std::string_view(Actions[ActThrow - 1].m_Player) == "GrabThrow"
+            && std::string_view(Actions[ActPutDown - 1].m_Player) == "GrabPut");
+        static_assert(std::string_view(Actions[ActEat - 1].m_Player) == "#Eat"
+            && std::string_view(Actions[ActBikeJump - 1].m_Player) == "JumpHorseRide");
+        static_assert(ActionCount < HoldCode);
+
+        /* Boog, runes en gooien zitten bij Link in sleuf 1 of 2 ; de eerste codes horen bij sleuf 0 (anders dubbel). */
+        constexpr bool ActionInSlot(int index, int slot) {
+            return slot == 0 || (slot <= 2 && (index == 7 || index == 8 || index == 27 || index == 28 || index >= ActThrow - 1));
+        }
+
+        void NoteAction(const char* name, int slot) {
+            static std::atomic<std::uint32_t> s_LastFrame[ActionCount] = {};
+            for (int a = 0; a < ActionCount; a++) {
+                if (!ActionInSlot(a, slot) || std::strcmp(name, Actions[a].m_Player) != 0)
+                    continue;
+                /* Zelfde reeks in twee sleuven tegelijk : een keer melden. */
+                const std::uint32_t frame = s_Frames.load(std::memory_order_relaxed);
+                const std::uint32_t last = s_LastFrame[a].exchange(frame, std::memory_order_relaxed);
+                if (ActionInSlot(a, 1) && last != 0 && frame - last < 3)
+                    return;
+                NoteLocalAction(static_cast<std::uint8_t>(a + 1));
+                return;
+            }
+        }
+
+        /*
+         * Wapen of boog in de hand (LocalHold) : uit de reeksen, want de matrix van een opgeborgen wapen is die van de schede.
+         * Trekken met ZR is de boog. Klimmen, zwemmen, dragen en de Slate bergen alles op.
+         */
+        enum class Drawn : std::uint8_t { None, Melee, Bow };
+        std::atomic<Drawn> s_Drawn { Drawn::None };
+        std::atomic<std::uint8_t> s_HoldSeen { HoldNone };
+
+        void NoteDrawn(const char* n) {
+            static constexpr const char* Stowed[] = { "WeaponEquipOff", "WeaponThrow", "SurfingOn", "Dead", "ItemCommonReady", "ItemBombReady",
+                                                      "ItemScopeReady", "ItemMagneCatchStart", "GrabUp", "GrabReady" };
+            static constexpr const char* StowedPrefix[] = { "Climb", "Swim", "Ladder", "Parashawl", "SheikPad" };
+            if (std::strcmp(n, "WeaponEquipOn") == 0) {
+                s_Drawn = coop::clock::NowMs() - coop::pvp::g_BowHeldMs.load(std::memory_order_relaxed) < 500 ? Drawn::Bow : Drawn::Melee;
+            } else if (std::strcmp(n, "BowCharge") == 0 || std::strcmp(n, "BowShoot") == 0 || std::strcmp(n, "BowReload") == 0) {
+                s_Drawn = Drawn::Bow;
+            } else if ((StartsWith(n, "Cut") && std::strcmp(n, "CutShieldRide") != 0) || std::strcmp(n, "WeaponThrowCharge") == 0) {
+                s_Drawn = Drawn::Melee;
+            } else {
+                for (const char* s : Stowed)
+                    if (std::strcmp(n, s) == 0)
+                        s_Drawn = Drawn::None;
+                for (const char* s : StowedPrefix)
+                    if (StartsWith(n, s))
+                        s_Drawn = Drawn::None;
+            }
+        }
+
         std::atomic<std::uint32_t> s_GuardLogs { 0 };
 
         HOOK_DEFINE_TRAMPOLINE(StartSequenceHook) {
@@ -192,6 +482,11 @@ namespace coop::anim_state {
                     && !g_LocalGuard.exchange(true, std::memory_order_relaxed)
                     && s_GuardLogs.fetch_add(1, std::memory_order_relaxed) < 60)
                     Logging.Log("[botw-coop] lokale animatie : schild omhoog");
+                if (slot >= 3 && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed) && name != nullptr && name->m_Str != nullptr)
+                    NoteWeather(name->m_Str);
+                if (slot >= BodySlots && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed) && name != nullptr
+                    && name->m_Str != nullptr && IsCall(name->m_Str) && FirstTime(name->m_Str, slot))
+                    Logging.Log("[botw-coop] lokale animatie : fluiten \"%s\" in sleuf %d, bank %d", name->m_Str, slot, bank);
                 if (slot == 0 && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed) && name != nullptr
                     && name->m_Str != nullptr) {
                     char buf[48];
@@ -199,14 +494,8 @@ namespace coop::anim_state {
                     for (; i < sizeof(buf) - 1 && name->m_Str[i] != '\0'; i++)
                         buf[i] = name->m_Str[i];
                     buf[i] = '\0';
-                    for (int a = 0; a < ActionCount; a++)
-                        if (std::strcmp(buf, Actions[a].m_Player) == 0) {
-                            g_LocalAction.store(static_cast<std::uint8_t>(a + 1), std::memory_order_relaxed);
-                            g_LocalActions.fetch_add(1, std::memory_order_release);
-                            if (s_ActionLogs.fetch_add(1, std::memory_order_relaxed) < 40)
-                                Logging.Log("[botw-coop] lokale animatie : actie \"%s\" (code %d)", buf, a + 1);
-                            break;
-                        }
+                    NoteDrawn(buf);
+                    NoteAction(buf, 0);
                     std::uint8_t c = Classify(buf);
                     switch (RideClass(buf)) {
                         case Ride::Horse: s_Ride = Horse; break;
@@ -217,9 +506,16 @@ namespace coop::anim_state {
                     }
                     if (s_Ride != Ground)
                         c = s_Ride;
-                    const std::uint8_t old = s_Local.exchange(c, std::memory_order_relaxed);
-                    if (c != old && s_Seen.fetch_add(1, std::memory_order_relaxed) < 40)
-                        Logging.Log("[botw-coop] lokale animatie : reeks \"%s\" -> status %u", buf, c);
+                    s_Local.store(c, std::memory_order_relaxed);
+                    if (FirstTime(buf, 0))
+                        Logging.Log("[botw-coop] lokale animatie : reeks \"%s\" (sleuf 0) -> status %u, getoond %u", buf, c, ShownFor(buf));
+                } else if ((slot == 1 || slot == 2) && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed)
+                           && name != nullptr && name->m_Str != nullptr) {
+                    NoteDrawn(name->m_Str);
+                    NoteAction(name->m_Str, slot);
+                    if (FirstTime(name->m_Str, slot))
+                        Logging.Log("[botw-coop] lokale animatie : reeks \"%s\" (sleuf %d, bank %d) -> getoond %u", name->m_Str, slot,
+                            bank, ShownFor(name->m_Str));
                 } else if (list != 0 && name != nullptr && name->m_Str != nullptr) {
                     if (list == s_WatchList.load(std::memory_order_relaxed)) {
                         if (slot == 0)
@@ -419,8 +715,21 @@ namespace coop::anim_state {
             s_LastList = list;
             s_Ride = Ground;
             s_Local.store(Ground, std::memory_order_relaxed);
+            s_Drawn = Drawn::None;
         }
         s_PlayerList.store(list, std::memory_order_relaxed);
+        UpdateShown(list, st);
+        const std::uint8_t shown = Shown();
+        if (const std::uint8_t old = s_ShownSent.exchange(shown, std::memory_order_relaxed); old != shown) {
+            static int s_ShownLogs[Count] = {}; /* per stand, dan komt elke stand in het log */
+            if (s_ShownLogs[shown]++ < 6)
+                Logging.Log("[botw-coop] lokale animatie : pop toont status %u (was %u)", shown, old);
+        }
+        if (const std::uint8_t hold = LocalHold(), old = s_HoldSeen.exchange(hold, std::memory_order_relaxed); old != hold) {
+            static int s_HoldLogs[HoldCount] = {};
+            if (s_HoldLogs[hold]++ < 6)
+                Logging.Log("[botw-coop] lokale animatie : in de hand %u (was %u)", hold, old);
+        }
         coop::champion_fx::SetLocalActor(actor);
     }
 
@@ -475,8 +784,61 @@ namespace coop::anim_state {
     }
 
     std::uint8_t Local() {
-        const auto c = s_Local.load(std::memory_order_relaxed);
+        auto c = s_Local.load(std::memory_order_relaxed);
+        /* Surfen ook herkennen als het spel de reeks niet in sleuf 0 zet. */
+        if (const auto shown = s_Shown.load(std::memory_order_relaxed); c == Ground && (shown == Surf || shown == SurfAir))
+            c = Surf;
         return (c == Ground || c == Sneak) && g_LocalGuard.load(std::memory_order_relaxed) && g_LocalShield.load(std::memory_order_relaxed) ? Guard : c;
+    }
+
+    std::uint8_t Shown() {
+        const auto base = Local(), extra = s_Shown.load(std::memory_order_relaxed);
+        if (extra == Ground || extra == Surf || extra == Glide)
+            return base;
+        if (extra == Waterfall || extra == SandSeal)
+            return base == Horse || base == Bike || base == Wheelie ? base : extra;
+        switch (base) {
+            case Ground:
+                return extra;
+            case Guard:
+                return extra == Lock || extra == Hurt || extra == Unsteady ? base : extra; /* het schild blijft omhoog */
+            case Sneak:
+                return extra == Aim ? static_cast<std::uint8_t>(SneakAim)
+                    : extra == Whistle ? static_cast<std::uint8_t>(SneakWhistle) : extra == Lock ? base : extra;
+            case Fall:
+                return extra == Aim ? extra : base;
+            case Surf:
+                return extra == SurfAir ? extra : base;
+            default:
+                return base; /* rijden, klimmen, zwemmen, zweven */
+        }
+    }
+
+    std::uint8_t LocalHold() {
+        const auto base = Local(), extra = s_Shown.load(std::memory_order_relaxed);
+        if (base == Horse || base == Bike || base == Wheelie) {
+            if (extra == Aim || extra == Whistle)
+                return extra == Aim ? HoldRideAim : HoldRideWhistle;
+        } else if (extra == Aim && (base == Fall || s_InAir.load(std::memory_order_relaxed))) {
+            return HoldAirAim;
+        }
+        const Drawn drawn = s_Drawn;
+        return drawn == Drawn::Bow ? static_cast<std::uint8_t>(HoldBow)
+            : drawn == Drawn::Melee ? g_LocalMelee.load(std::memory_order_relaxed) : static_cast<std::uint8_t>(HoldNone);
+    }
+
+    void NoteLocalAction(std::uint8_t code) {
+        static std::atomic_flag s_Lock = ATOMIC_FLAG_INIT; /* reeksen kunnen op verschillende draden van het spel starten */
+        while (s_Lock.test_and_set(std::memory_order_acquire)) { }
+        const auto n = g_LocalActions.load(std::memory_order_relaxed);
+        g_LocalRing[n % ActionRing].store(code, std::memory_order_relaxed);
+        g_LocalAction.store(code, std::memory_order_relaxed);
+        g_LocalActions.store(n + 1, std::memory_order_release);
+        s_Lock.clear(std::memory_order_release);
+    }
+
+    ActionKind KindOfAction(std::uint8_t code) {
+        return code == 0 || code > ActionCount ? ActionKind::Whole : Actions[code - 1].m_Kind;
     }
 
     const char* ActionSequence(std::uint8_t code, int& holdMs) {
@@ -484,24 +846,6 @@ namespace coop::anim_state {
             return nullptr;
         holdMs = Actions[code - 1].m_HoldMs;
         return Actions[code - 1].m_Puppet;
-    }
-
-    const char* PuppetSequence(std::uint8_t c) {
-        switch (c) {
-            case Climb: return "Climb";
-            case ClimbWait: return "ClimbWait";
-            case Swim: return "Swim";
-            case SwimWait: return "SwimWait";
-            case SwimDash: return "SwimDash";
-            case Glide: return "Glide";
-            case Fall: return "Fall";
-            /* Surf : sequence ajoutee au pantin une fois la taille de sa liste corrigee (NOTES 5.59). */
-            case Surf: return "Surf";
-            case Guard: return "Guard";
-            case Wheelie: return "BikeWheelie";
-            case Slide: return "Slide";
-            default: return nullptr;
-        }
     }
 
 }

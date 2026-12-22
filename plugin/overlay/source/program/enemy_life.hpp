@@ -11,6 +11,7 @@
  * abaisse la vie de sa copie dans la meme carte si elle est plus haute. La vie ne remonte jamais par le
  * reseau, et on n'ecrit jamais moins de 1 : la mort reste repliquee par le drapeau
  * de l'ennemi (objects.cpp). Mesures : NOTES.md 5.24.
+ * Komt die vlag niet, of komt een verslagen vijand zonder bloedmaan terug, dan halen wij hem in de open wereld zelf weg.
  * Uitzondering : vijanden waarvan beide spelers buit krijgen (loot_rules.hpp) sterven hier echt, met leven 0.
  */
 namespace coop::enemy_life {
@@ -153,6 +154,16 @@ namespace coop::enemy_life {
      * nog even moet blijven staan om zelf te sterven en haar buit te laten vallen. Fil du jeu (objects.cpp).
      */
     bool KeepForLoot(const coop::game::ActorInfo& info, std::uint64_t ageFrames);
+    /* Wat de partner over deze kaartvijand stuurt (enemy_presence.cpp). Fil du jeu. */
+    struct PartnerView {
+        std::uint64_t m_AtUs = 0;     /* laatste EMTX of EDST, 0 = nooit */
+        bool          m_HasPos = false;
+        float         m_Pos[3] = {};
+        int           m_Leader = 0;   /* speler die nu leidt, 0 = onbekend */
+    };
+    PartnerView ViewPartner(std::uint32_t hashId);
+    /* Verslagen sinds de laatste bloedmaan, hier of bij de partner. Fil du jeu. */
+    bool IsDead(std::uint32_t hashId);
     /* Waar als onze vijanden nu niet bewegen (menu, tussenfilm, game over, spel hangt). Elke draad. */
     bool WorldStopped();
     /* Een vlag van de bloedmaan is teruggezet : verslagen vijanden mogen weer buit geven. Fil du jeu (flags.cpp). */

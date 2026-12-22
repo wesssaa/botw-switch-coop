@@ -6,7 +6,7 @@ using BotwCoopLauncher;
 // Alles in de tijdelijke map van de test; er gaat geen venster open.
 static class ExperimentsTest
 {
-    static readonly string[] s_defaults = { "tree_fall=1", "fires_placed=1", "raft=1", "night_enemies=0", "far_jump=1", "partner_enemy_safe=1" };
+    static readonly string[] s_defaults = { "tree_fall=1", "fires_placed=1", "raft=1", "night_enemies=0", "far_jump=1", "partner_enemy_safe=1", "rune_share=1" };
 
     public static void Run(Action<string, bool> check, string dir)
     {
@@ -62,12 +62,16 @@ static class ExperimentsTest
         {
             var chosen = new Settings
             {
-                Host = false, RelayAddress = "127.0.0.1", Password = "test", PlayerNickname = "Link", DialogueMode = 1, Pvp = false, ShareRupees = false,
+                Host = false, RelayAddress = "127.0.0.1", Password = "test", PlayerNickname = "Link", DialogueMode = 1, ShareRupees = false,
                 TpConsent = false, InstalledVersion = "v1.0.0-rc.5-" + version, RyujinxProfile = "proef",
             };
             var json = System.Text.Json.Nodes.JsonNode.Parse(chosen.ToJson())!.AsObject();
             foreach (var key in missing)
                 check($"{version}: {key} stond er nog niet in", json.Remove(key));
+            // Oude keuzes die niet meer mogen tellen: elkaar raken (stond standaard aan) en het startpakket.
+            json["Pvp"] = true;
+            json["StarterKit"] = true;
+            json["DeveloperMode"] = chosen.DeveloperMode = true;
             File.WriteAllText(Path.Combine(Settings.WorkDir, "launcher.json"), json.ToJsonString());
             var s = Settings.Load();
             check($"{version}: eigen instellingen blijven", !s.LoadFailed && s.ToJson() == chosen.ToJson());
@@ -77,13 +81,14 @@ static class ExperimentsTest
             Directory.CreateDirectory(Path.GetDirectoryName(config)!);
             string[] old =
             {
-                "relay=127.0.0.1:47800", "password=test", "dialogue=1", "pvp=0", "share_armor=1", "tp_consent=0", "share_rupees=0",
-                "partner_hud_ingame=1", "starter_kit=0", "lang=" + (L.En ? "en" : "nl"), "desktop_hud_port=50000", "nickname_hex=4C696E6B",
+                "relay=127.0.0.1:47800", "password=test", "dialogue=1", "pvp=1", "share_armor=1", "tp_consent=0", "share_rupees=0",
+                "partner_hud_ingame=1", "starter_kit=1", "lang=" + (L.En ? "en" : "nl"), "desktop_hud_port=50000", "nickname_hex=4C696E6B",
             };
             // Speler 2 op deze pc: diens bestand gaat niet door een installatie, alleen door de start.
             File.WriteAllLines(config, old);
             var started = Setup.PlayerLines(File.ReadAllLines(config), s);
-            var expected = old[..10].Concat(s_defaults).ToArray();
+            var expected = old[..10].Where(x => x != "pvp=1").Select(x => x == "starter_kit=1" ? "starter_kit=0" : x).Concat(s_defaults).ToArray();
+            check($"{version}: elkaar raken en startpakket uit, ook als ze aan stonden", !s.FriendlyFire && !s.StarterKit);
             check($"{version}: oud bestand bij het starten aangevuld", started.SequenceEqual(expected));
 
             new Setup(_ => { }, _ => { }).ApplyPartySettings(s, data);

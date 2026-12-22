@@ -15,7 +15,7 @@ namespace coop::parked {
     constexpr std::uint64_t LifetimeMs = 3000;      /* zo lang niets gehoord : weg */
     constexpr std::uint64_t SettleFrames = 150;     /* na het laden, zoals de pop */
     constexpr std::uint64_t ReshowFrames = 90;      /* zo lang minstens weg : vaak wissen en maken beschadigde het geheugen (rn9) */
-    constexpr float KeepExtraM = 20.0f;             /* pas zoveel verder dan partner_range weer weghalen */
+    constexpr float KeepFactor = 1.1f;              /* pas zoveel verder dan partner_range weer weghalen ; ook voor de pop */
     constexpr int GoneFrames = 5;                   /* een mislukte lezing laat niets knipperen */
 
     enum class World { Out, Loading, Settling, Ready };
@@ -43,7 +43,7 @@ namespace coop::parked {
                 && scope.Matches(coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage()))) {
                 /* Te ver weg houdt het spel een acteur niet vast (zie de pop, partner_range). */
                 const float dx = mtx[3] - m_Local.m_Pos[0], dy = mtx[7] - m_Local.m_Pos[1], dz = mtx[11] - m_Local.m_Pos[2];
-                const float range = static_cast<float>(coop::config::g_PartnerRangeM) + (m_Visible ? KeepExtraM : 0.0f);
+                const float range = static_cast<float>(coop::config::g_PartnerRangeM) * (m_Visible ? KeepFactor : 1.0f);
                 show = dx * dx + dy * dy + dz * dz <= range * range
                     && (m_Visible || m_HiddenAt == 0 || m_ReadyFrames - m_HiddenAt >= ReshowFrames);
             }

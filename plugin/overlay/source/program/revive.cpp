@@ -34,45 +34,51 @@ namespace coop::revive {
         constexpr std::uintptr_t TryRevive = 0xcead24;
         constexpr int ReviveLife = 12; /* quarts de cœur : 3 cœurs */
 
-        std::uint64_t s_LastReviveMs = 0;
         int s_Revives = 0;
 
-        /* Partenaire present : connecte, en jeu (positions recues), vivant, assez pres. */
-        bool PartnerCanSave(int& dist, const char*& why) {
-            dist = -1;
+        void Start(std::atomic<std::uint64_t>& clock, int seconds) {
+            clock.store(seconds > 0 ? coop::clock::NowMs() + static_cast<std::uint64_t>(seconds) * 1000 : 0, std::memory_order_release);
+        }
+
+        int Left(const std::atomic<std::uint64_t>& clock) {
+            const std::uint64_t until = clock.load(std::memory_order_acquire), now = coop::clock::NowMs();
+            return until > now ? static_cast<int>((until - now + 999) / 1000) : 0;
+        }
+
+        /* Alleen een getal voor het logboek : -1 als de partner in een andere wereld is (schrijn, laadscherm). */
+        int PartnerDistance() {
+            coop::session::Sample prev, last;
+            std::uint64_t updates = 0;
+            coop::game::PlayerState st;
+            if (!coop::session::g_Remote.Snapshot(prev, last, updates) || !coop::game::ReadPlayer(st))
+                return -1;
+            const float dx = last.m_Mtx[3] - st.m_Pos[0], dy = last.m_Mtx[7] - st.m_Pos[1], dz = last.m_Mtx[11] - st.m_Pos[2];
+            return static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+
+        /* De partner redt over de hele wereld : verbonden en levend is genoeg, ook in een schrijn, menu of laadscherm.
+           g_RemoteLifeFrom gaat pas naar 0 bij BYE of een verbroken verbinding ; het leven is het laatst gemelde. */
+        bool PartnerCanSave(const char*& why) {
             if (!coop::config::g_Revive) {
                 why = "instelling revive=0";
                 return false;
             }
-            coop::session::Sample prev, last;
-            std::uint64_t updates = 0;
-            if (!coop::session::g_Remote.Snapshot(prev, last, updates)) {
-                why = "geen partner in het spel";
+            if (coop::status::g_RemoteLifeFrom.load() == 0) {
+                why = "geen partner verbonden";
                 return false;
             }
             if (coop::status::g_RemoteLife.load() <= 0) {
-                why = "leven van de partner onbekend of partner dood";
+                why = "partner is zelf dood";
                 return false;
             }
-            coop::game::PlayerState st;
-            if (!coop::game::ReadPlayer(st)) {
-                why = "eigen positie onleesbaar";
-                return false;
-            }
-            const float dx = last.m_Mtx[3] - st.m_Pos[0], dy = last.m_Mtx[7] - st.m_Pos[1], dz = last.m_Mtx[11] - st.m_Pos[2];
-            dist = static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
-            if (dist > coop::config::g_ReviveRangeM) {
-                why = "partner te ver weg";
-                return false;
-            }
-            const std::uint64_t now = coop::clock::NowMs();
             const std::uint64_t pvp = coop::pvp::g_LastHitMs.load(std::memory_order_acquire);
-            if (pvp != 0 && now - pvp < 3000) {
+            /* Alleen met elkaar raken aan : anders was het een ongelukje (vallende steen of kist) en mag hij gewoon redden. */
+            if (coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed) && pvp != 0 && coop::clock::NowMs() - pvp < 3000) {
                 why = "gedood door de partner zelf";
                 return false;
             }
-            if (s_LastReviveMs != 0 && now - s_LastReviveMs < static_cast<std::uint64_t>(coop::config::g_ReviveDelayS) * 1000) {
-                why = "vorige redding te kort geleden";
+            if (PartnerLeft() > 0) {
+                why = "de partner heeft net al iemand gered";
                 return false;
             }
             return true;
@@ -81,34 +87,61 @@ namespace coop::revive {
         HOOK_DEFINE_TRAMPOLINE(TryReviveHook) {
             static bool Callback(std::uintptr_t player) {
                 g_LastReviveCallMs.store(coop::clock::NowMs());
+#ifdef COOP_TEST_NO_FAIRY
+                if (false) { /* testwereld heeft 999 feeen */
+#else
                 if (Orig(player)) {
+#endif
                     Logging.Log("[botw-coop] redding : Link gered door het spel (fee of Mipha's Gratie)");
                     return true;
                 }
-                int dist = -1;
+                const int dist = PartnerDistance();
                 const char* why = "";
                 int life = -1, maxLife = -1;
                 std::uintptr_t lifePtr = 0;
-                if (!PartnerCanSave(dist, why) || !coop::game::GetPlayerLife(life, maxLife, lifePtr) || lifePtr == 0) {
-                    Logging.Log("[botw-coop] redding : geweigerd (%s, afstand %d m, leven van de partner %d kwart, -1 onbekend) -> Game Over",
-                        why, dist, coop::status::g_RemoteLife.load());
+                if (!PartnerCanSave(why) || !coop::game::GetPlayerLife(life, maxLife, lifePtr) || lifePtr == 0) {
+                    Logging.Log("[botw-coop] redding : geweigerd (%s, afstand %d m, leven van de partner %d kwart, zijn klok %d s) -> Game Over",
+                        why, dist, coop::status::g_RemoteLife.load(), PartnerLeft());
                     return false;
                 }
                 const int restored = maxLife > 0 && maxLife < ReviveLife ? maxLife : ReviveLife;
                 *reinterpret_cast<int*>(lifePtr) = restored;
-                s_LastReviveMs = coop::clock::NowMs();
+                /* Zijn klok, niet de onze ; de relay bevestigt hem met RCLK. */
+                Start(g_PartnerReadyMs, coop::config::g_ReviveDelayS);
+                const int saver = coop::status::g_RemoteLifeFrom.load();
                 s_Revives++;
                 Logging.Log("[botw-coop] redding : Link gered door de partner (J%d op %d m), leven %d -> %d kwart (nr.%d)",
-                    coop::session::g_Remote.Id(), dist, life, restored, s_Revives);
+                    saver, dist, life, restored, s_Revives);
                 char msg[64];
-                std::snprintf(msg, sizeof(msg), Tr("Gered door %s! (weer over %d s)", "Saved by %s! (cooldown %d s)"), coop::net_probe::Name(coop::session::g_Remote.Id()).c,
-                    coop::config::g_ReviveDelayS);
+                std::snprintf(msg, sizeof(msg), Tr("Gered door %s!", "Saved by %s!"), coop::net_probe::Name(saver).c);
                 coop::notify::Post(msg);
+                g_SavedBy.store(saver, std::memory_order_relaxed);
                 g_PendingSaved.store(dist < 0 ? 0 : dist);
                 return true;
             }
         };
     }
+
+    int OwnLeft() { return Left(g_OwnReadyMs); }
+    int PartnerLeft() { return Left(g_PartnerReadyMs); }
+
+    void OnClock(int id, int seconds) {
+        if (seconds < 0 || seconds > 3600)
+            return;
+        const bool own = id == coop::session::g_LocalId;
+        const int before = own ? OwnLeft() : PartnerLeft();
+        Start(own ? g_OwnReadyMs : g_PartnerReadyMs, seconds);
+        if (seconds != 0 || before != 0)
+            Logging.Log("[botw-coop] redding : klok van %s (J%d) staat op %d s (relay)", own ? "ons" : "de partner", id, seconds);
+    }
+
+    void OnSaved() {
+        /* Een relay met RCLK stuurde de klok al ; een oudere niet. */
+        if (OwnLeft() == 0)
+            Start(g_OwnReadyMs, coop::config::g_ReviveDelayS);
+    }
+
+    void OnPartnerGone() { g_PartnerReadyMs.store(0, std::memory_order_release); }
 
     void Install() {
         TryReviveHook::InstallAtOffset(TryRevive);

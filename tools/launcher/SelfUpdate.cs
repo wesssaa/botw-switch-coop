@@ -13,7 +13,9 @@ namespace BotwCoopLauncher;
 /// - is de launcher zelf nieuwer, dan wordt BotwCoopLauncher.exe vervangen (de oude wordt .oud) en herstart hij.
 /// Downloads komen alleen uit de releases van dat ene depot en worden gecontroleerd met de SHA-256 uit update.json. Die
 /// moet ook gelijk zijn aan de digest die GitHub zelf bij elk bestand van de release geeft; anders wordt er niets aangeboden.
-/// Geen persoonlijke gegevens in de requests (alleen een algemene User-Agent). Offline of fout: stil niets.
+/// Geeft de API van GitHub geen antwoord (bijvoorbeeld 403: te veel aanvragen vanaf dit adres), dan leest de launcher
+/// update.json rechtstreeks uit de nieuwste release. Er gaat nooit een website open.
+/// Geen persoonlijke gegevens in de requests (alleen een algemene User-Agent).
 /// </summary>
 static class SelfUpdate
 {
@@ -79,17 +81,22 @@ static class SelfUpdate
 
 #if UPDATE_TEST
     // Alleen in tools/launcher-test (nep-release op 127.0.0.1); de gewone build kent deze velden niet.
-    public static string ApiUrl, DownloadPrefix, OwnExe;
+    public static string ApiUrl, LatestFiles, ReleaseUrl, OwnExe;
+    const int RenameWait = 10;
     public static TimeSpan StallLimit = TimeSpan.FromSeconds(60);
 #else
-    const string ApiUrl = $"https://api.github.com/repos/{Repo}/releases/latest";
-    const string DownloadPrefix = $"https://github.com/{Repo}/releases/download/";
+    // Op het vaste nummer van het depot en niet op de naam: dan blijft bijwerken werken als het depot ooit een andere naam
+    // krijgt. (De launcher van nl.7.7 keek op naam naar een depot dat niet openbaar is en vindt daarom nooit iets.)
+    const string ApiUrl = "https://api.github.com/repositories/1506161729/releases/latest";
+    const string LatestFiles = $"https://github.com/{Repo}/releases/latest/download/";
+    const string ReleaseUrl = @"\Ahttps://github\.com/[\w.-]+/[\w.-]+/releases/download/";
+    const int RenameWait = 500;
     static string OwnExe => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, ExeAsset);
     /// <summary>Zo lang mag een download stilstaan; daarna een fout (anders blijft de launcher eindeloos bezig).</summary>
     static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(60);
 #endif
 
-    static bool FromRepo(string url) => url != null && url.StartsWith(DownloadPrefix, StringComparison.Ordinal);
+    static bool FromRelease(string url) => url != null && Regex.IsMatch(url, ReleaseUrl);
 
     /// <summary>
     /// Releasetekst (Markdown) als korte platte tekst voor het vraagvenster: geen opmaak, links of HTML, hoogstens
@@ -122,65 +129,97 @@ static class SelfUpdate
         return string.Join("\n", lines);
     }
 
-    /// <summary>Nieuwste release, of null (geen release, privé depot, offline, fout).</summary>
-    public static async Task<Info> CheckAsync(string localModVersion)
+    /// <summary>De nieuwste release. Een fout als GitHub niet te bereiken is of het antwoord niet klopt.</summary>
+    public static async Task<Info> LatestAsync(string localModVersion)
     {
+        using var http = NewHttp(TimeSpan.FromSeconds(8));
         try
         {
-            using var http = NewHttp(TimeSpan.FromSeconds(8));
-            using var req = new HttpRequestMessage(HttpMethod.Get, ApiUrl);
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            using var resp = await http.SendAsync(req).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                return null;
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
-            var root = doc.RootElement;
-            var info = new Info { Tag = root.GetProperty("tag_name").GetString() ?? "" };
-            if (root.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
-                info.Notes = PlainNotes(body.GetString());
-            string infoUrl = null, infoDigest = null, zipDigest = null, exeDigest = null;
-            foreach (var a in root.GetProperty("assets").EnumerateArray())
+            return await FromApiAsync(http, localModVersion).ConfigureAwait(false);
+        }
+        catch (Exception first)
+        {
+            try
             {
-                var name = a.GetProperty("name").GetString() ?? "";
-                var url = a.GetProperty("browser_download_url").GetString();
-                if (!FromRepo(url))
-                    continue;
-                if (name.Equals(ZipAsset, StringComparison.OrdinalIgnoreCase)) (info.ZipUrl, zipDigest) = (url, Digest(a));
-                else if (name.Equals(ExeAsset, StringComparison.OrdinalIgnoreCase)) (info.ExeUrl, exeDigest) = (url, Digest(a));
-                else if (name.Equals(InfoAsset, StringComparison.OrdinalIgnoreCase)) (infoUrl, infoDigest) = (url, Digest(a));
+                return await FromFilesAsync(http, localModVersion).ConfigureAwait(false);
             }
-            if (infoUrl == null)
-                return null; // zonder update.json geen controle mogelijk: niets aanbieden
-            var infoBytes = await http.GetByteArrayAsync(infoUrl).ConfigureAwait(false);
-            if (!Agrees(infoDigest, Convert.ToHexString(SHA256.HashData(infoBytes))))
+            catch (Exception second)
             {
-                info.Refused = true;
-                return info;
+                // Zonder internet falen ze allebei hetzelfde; anders zegt de tweede fout (de site zelf) het meest.
+                throw second is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } ? first : second;
             }
-            using (var text = new StreamReader(new MemoryStream(infoBytes)))
-            using (var j = JsonDocument.Parse(await text.ReadToEndAsync().ConfigureAwait(false)))
-            {
-                var r = j.RootElement;
-                info.ModVersion = r.TryGetProperty("mod", out var m) ? m.GetString() ?? "" : "";
-                info.ZipSha = r.TryGetProperty("zip_sha256", out var zs) ? zs.GetString() : null;
-                info.ExeSha = r.TryGetProperty("exe_sha256", out var es) ? es.GetString() : null;
-                if (r.TryGetProperty("launcher", out var l) && Version.TryParse(l.GetString(), out var lv))
-                    info.LauncherVersion = lv;
-            }
-            if (!Agrees(zipDigest, info.ZipSha) || !Agrees(exeDigest, info.ExeSha))
-            {
-                info.Refused = true;
-                return info;
-            }
-            info.NewerMod = info.ZipUrl != null && !string.IsNullOrEmpty(info.ZipSha) && IsNewerMod(info.ModVersion, localModVersion);
-            info.NewerLauncher = info.ExeUrl != null && !string.IsNullOrEmpty(info.ExeSha) && info.LauncherVersion != null
-                && info.LauncherVersion > Setup.LauncherVersion;
+        }
+    }
+
+    static async Task<Info> FromApiAsync(HttpClient http, string localModVersion)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, ApiUrl);
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        using var resp = await http.SendAsync(req).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
+        var root = doc.RootElement;
+        var info = new Info { Tag = root.GetProperty("tag_name").GetString() ?? "" };
+        if (root.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
+            info.Notes = PlainNotes(body.GetString());
+        string infoUrl = null, infoDigest = null, zipDigest = null, exeDigest = null;
+        foreach (var a in root.GetProperty("assets").EnumerateArray())
+        {
+            var name = a.GetProperty("name").GetString() ?? "";
+            var url = a.GetProperty("browser_download_url").GetString();
+            if (!FromRelease(url))
+                continue;
+            if (name.Equals(ZipAsset, StringComparison.OrdinalIgnoreCase)) (info.ZipUrl, zipDigest) = (url, Digest(a));
+            else if (name.Equals(ExeAsset, StringComparison.OrdinalIgnoreCase)) (info.ExeUrl, exeDigest) = (url, Digest(a));
+            else if (name.Equals(InfoAsset, StringComparison.OrdinalIgnoreCase)) (infoUrl, infoDigest) = (url, Digest(a));
+        }
+        if (infoUrl == null)   // zonder update.json geen controle mogelijk: niets aanbieden
+            throw new InvalidDataException(L.T("De nieuwste versie op GitHub is niet compleet.", "The newest version on GitHub is not complete."));
+        var infoBytes = await http.GetByteArrayAsync(infoUrl).ConfigureAwait(false);
+        if (!Agrees(infoDigest, Convert.ToHexString(SHA256.HashData(infoBytes))))
+        {
+            info.Refused = true;
             return info;
         }
-        catch (Exception)
+        ReadInfo(info, infoBytes);
+        if (!Agrees(zipDigest, info.ZipSha) || !Agrees(exeDigest, info.ExeSha))
         {
-            return null;
+            info.Refused = true;
+            return info;
         }
+        return Compare(info, localModVersion);
+    }
+
+    /// <summary>
+    /// Zonder API: de bestanden van de nieuwste release hebben vaste adressen. Er is dan geen releasetekst en geen digest van
+    /// GitHub; de SHA-256 uit update.json wordt gewoon gecontroleerd.
+    /// </summary>
+    static async Task<Info> FromFilesAsync(HttpClient http, string localModVersion)
+    {
+        var info = new Info { ZipUrl = LatestFiles + ZipAsset, ExeUrl = LatestFiles + ExeAsset };
+        ReadInfo(info, await http.GetByteArrayAsync(LatestFiles + InfoAsset).ConfigureAwait(false));
+        info.Tag = info.ModVersion;   // zo heet elke release (make-release-nl.ps1)
+        return Compare(info, localModVersion);
+    }
+
+    static void ReadInfo(Info info, byte[] json)
+    {
+        using var text = new StreamReader(new MemoryStream(json));
+        using var j = JsonDocument.Parse(text.ReadToEnd());
+        var r = j.RootElement;
+        info.ModVersion = r.TryGetProperty("mod", out var m) ? m.GetString() ?? "" : "";
+        info.ZipSha = r.TryGetProperty("zip_sha256", out var zs) ? zs.GetString() : null;
+        info.ExeSha = r.TryGetProperty("exe_sha256", out var es) ? es.GetString() : null;
+        if (r.TryGetProperty("launcher", out var l) && Version.TryParse(l.GetString(), out var lv))
+            info.LauncherVersion = lv;
+    }
+
+    static Info Compare(Info info, string localModVersion)
+    {
+        info.NewerMod = info.ZipUrl != null && !string.IsNullOrEmpty(info.ZipSha) && IsNewerMod(info.ModVersion, localModVersion);
+        info.NewerLauncher = info.ExeUrl != null && !string.IsNullOrEmpty(info.ExeSha) && info.LauncherVersion != null
+            && info.LauncherVersion > Setup.LauncherVersion;
+        return info;
     }
 
     public static string FileSha256(string path)
@@ -216,7 +255,7 @@ static class SelfUpdate
                 }
             }
             if (!FileSha256(dest).Equals(sha.Trim(), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(L.T("Controle mislukt: het gedownloade bestand klopt niet (SHA-256).",
+                throw new IOException(L.T("Controle mislukt: het gedownloade bestand klopt niet (SHA-256).",
                     "Check failed: the downloaded file does not match (SHA-256)."));
         }
         catch (Exception e)
@@ -230,10 +269,10 @@ static class SelfUpdate
     }
 
     /// <summary>Vervangt het modarchief. Geeft de nieuwe versie terug.</summary>
-    public static async Task<string> UpdateModAsync(Info info, string localZip, Action<int> progress)
+    public static async Task<string> UpdateModAsync(Info info, string localZip, Action<int> progress, Action<string> log = null)
     {
         var tmp = localZip + ".download";
-        await DownloadAsync(info.ZipUrl, info.ZipSha, tmp, progress).ConfigureAwait(false);
+        await Net.RetryAsync(async () => { await DownloadAsync(info.ZipUrl, info.ZipSha, tmp, progress).ConfigureAwait(false); return true; }, log).ConfigureAwait(false);
         var v = Setup.ZipVersion(tmp);
         if (v == null || v == "local")
         {
@@ -243,7 +282,7 @@ static class SelfUpdate
         // Kopie en dan in één keer vervangen: ook bij afbreken staat er altijd een heel archief naast de launcher.
         if (File.Exists(localZip))
             File.Copy(localZip, localZip + ".oud", true);
-        File.Move(tmp, localZip, true);
+        Rename(tmp, localZip);
         return v;
     }
 
@@ -251,25 +290,60 @@ static class SelfUpdate
     /// Vervangt de launcher: de draaiende exe wordt hernoemd naar .oud (dat mag op Windows), de nieuwe komt ervoor in de
     /// plaats. Geeft het pad van de nieuwe exe terug; de aanroeper start hem en sluit af.
     /// </summary>
-    public static async Task<string> UpdateLauncherAsync(Info info, Action<int> progress)
+    public static async Task<string> UpdateLauncherAsync(Info info, Action<int> progress, Action<string> log = null)
     {
         var exe = OwnExe;
         var tmp = exe + ".download";
-        await DownloadAsync(info.ExeUrl, info.ExeSha, tmp, progress).ConfigureAwait(false);
+        await Net.RetryAsync(async () => { await DownloadAsync(info.ExeUrl, info.ExeSha, tmp, progress).ConfigureAwait(false); return true; }, log).ConfigureAwait(false);
         var old = exe + ".oud";
-        if (File.Exists(old))
-            File.Delete(old);
-        File.Move(exe, old);
         try
         {
-            File.Move(tmp, exe);
+            File.Delete(old);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            old = $"{exe}.oud-{DateTime.Now:yyyyMMddHHmmss}";   // de vorige draait nog; CleanLeftovers ruimt hem later op
+        }
+        Rename(exe, old);
+        try
+        {
+            Rename(tmp, exe);
         }
         catch
         {
-            File.Move(old, exe); // terugzetten: de launcher moet blijven werken
+            Rename(old, exe); // terugzetten: de launcher moet blijven werken
             throw;
         }
+        s_old = old;
         return exe;
+    }
+
+    static string s_old;   // de launcher van voor de update
+
+    /// <summary>De nieuwe launcher is weg of start niet (virusscanner): de oude terugzetten, zodat er altijd een werkende staat.</summary>
+    public static void RestoreOld(string exe)
+    {
+        if (s_old == null || !File.Exists(s_old))
+            return;
+        File.Move(s_old, exe, true);
+        s_old = null;
+    }
+
+    /// <summary>Hernoemen (over een bestaand bestand heen); even volhouden als de virusscanner er nog in kijkt.</summary>
+    static void Rename(string from, string to)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(from, to, true);
+                return;
+            }
+            catch (Exception e) when (attempt < 10 && (Net.Temporary(e) || e is UnauthorizedAccessException))
+            {
+                Thread.Sleep(RenameWait);
+            }
+        }
     }
 
     /// <summary>Halve downloads van een eerdere keer opruimen.</summary>
@@ -279,10 +353,20 @@ static class SelfUpdate
         {
             try { if (File.Exists(f)) File.Delete(f); } catch (Exception) { }
         }
+        try
+        {
+            foreach (var f in Directory.GetFiles(Path.GetDirectoryName(OwnExe)!, Path.GetFileName(OwnExe) + ".oud-*"))
+                File.Delete(f);
+        }
+        catch (Exception) { /* draait nog: volgende keer */ }
     }
 
+    /// <summary>Start de nieuwe launcher met dezelfde opties (--work-dir en zo), zodat hij dezelfde instellingen gebruikt.</summary>
     public static void Restart(string exe)
     {
-        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) };
+        foreach (var arg in Environment.GetCommandLineArgs().Skip(1))
+            start.ArgumentList.Add(arg);
+        Process.Start(start);
     }
 }

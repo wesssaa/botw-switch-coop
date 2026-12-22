@@ -12,9 +12,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BotwCoopLauncher</AssemblyName>
     <RootNamespace>BotwCoopLauncher</RootNamespace>
-    <Version>0.99.0</Version>
-    <AssemblyTitle>BOTW Coop</AssemblyTitle>
+    <Version>0.99.1</Version>
+    <!-- Wat Windows en virusscanners bij Eigenschappen > Details tonen: eerlijk zeggen wat dit programma is. -->
+    <AssemblyTitle>BOTW Coop launcher</AssemblyTitle>
     <Product>BOTW Coop</Product>
+    <Company>wesssaa (github.com/wesssaa/botw-switch-coop)</Company>
+    <Description>Installs, updates and starts the BOTW Coop mod for Ryujinx</Description>
+    <Copyright>MIT License. Not affiliated with Nintendo.</Copyright>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>

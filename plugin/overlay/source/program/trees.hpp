@@ -8,17 +8,23 @@
  * boom twee nieuwe acteurs met de naam van de boom plus "_Stump" en "_Trunk". Een nieuwe stronk op de plek van een boom
  * die wij al volgden = omgehakt. Laden of ontladen van een gebied geeft geen nieuwe stronk naast een al gevolgde boom.
  *
- * - melden : TREE <HashId> <valrichting x y z> (0 0 0 = onbekend) ;
- * - ontvangen : met tree_fall=1 valt dezelfde boom hier door de routine van het spel zelf (game::FellTree), dus met
- *   stam en stronk ; anders, of als dat niet kan, wordt hij weggehaald ;
- * - rem : een boom die voor de ander valt of weggaat, wordt nooit gemeld ;
- * - een boom die hier nog niet geladen is, valt zodra hij geladen is, tot KeepMessage of een bloedmaan.
+ * - melden : TREE <HashId> <valrichting x y z> ; gaf het spel geen richting, dan kiezen wij er een ;
+ * - de ander dichtbij : dezelfde boom valt daar door de routine van het spel zelf, dezelfde kant op (game::FellTree) ;
+ *   lukt dat niet binnen FallTimeout, dan gaat hij weg ;
+ * - omgehakt blijft omgehakt, voor allebei : elke gemelde boom, ook de eigen, staat in een lijst. Een boom uit de lijst die
+ *   (weer) geladen wordt, na doodgaan, laden, teleporteren of van ver, gaat meteen weg, zonder val. De relay bewaart de
+ *   lijst en geeft hem bij elke STATE opnieuw. Fruit dat aan zo'n boom hing gaat mee ;
+ * - de lijst wordt gewist bij een bloedmaan, zoals het spel zelf dan alles terugzet ;
+ * - TRNK <HashId van de boom> : zijn stam is kapot, de ander haalt de zijne weg ; de houtbundels gaan als gewone
+ *   voorwerpen op de grond naar de ander (weapons::ShareFromWorld), dus een keer op te pakken.
  */
 namespace coop::trees {
 
     struct Msg {
-        std::uint32_t m_Hash = 0;
+        std::uint32_t m_Hash = 0;  /* 0 van de relay (niet m_Live) : lijst leegmaken */
         float         m_Dir[3] = {};
+        bool          m_Live = false;  /* gebeurt nu bij de partner ; anders uit de lijst van de relay */
+        bool          m_Trunk = false; /* TRNK : de stam van deze boom is kapot */
         std::uint64_t m_Frame = 0; /* vanish::g_GameFrame bij het melden */
     };
 
@@ -43,7 +49,7 @@ namespace coop::trees {
         }
 
     private:
-        static constexpr std::uint32_t Capacity = 128; /* de relay geeft hoogstens 100 bomen in een keer (MAX_FELLED) */
+        static constexpr std::uint32_t Capacity = 256; /* de relay geeft hoogstens 100 regels in een keer (STATE_BATCH) */
         Msg m_Items[Capacity];
         std::atomic<std::uint32_t> m_Head { 0 };
         std::atomic<std::uint32_t> m_Tail { 0 };
@@ -57,8 +63,5 @@ namespace coop::trees {
 
     /* Spelthread, elk beeld, voor vanish::OnFrame. */
     void OnFrame();
-
-    /* Spelthread : alles groeit weer aan, wachtende meldingen vervallen. */
-    void OnBloodMoon();
 
 }

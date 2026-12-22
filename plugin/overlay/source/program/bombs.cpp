@@ -2,6 +2,8 @@
 
 #include "game.hpp"
 #include "leftovers.hpp"
+#include "player_damage.hpp"
+#include "pvp.hpp"
 #include "remote_actor.hpp"
 #include "session.hpp"
 
@@ -207,6 +209,20 @@ namespace coop::bombs {
             return false;
         }
 
+        /* Kopieen (ook ontploffend of bijna weg) voor player_damage.cpp. */
+        void PublishPartnerBombs() {
+            using coop::player_damage::g_PartnerBombs, coop::player_damage::MaxPartnerBombs;
+            static_assert(sizeof(s_Copies) / sizeof(s_Copies[0]) + sizeof(s_Exploding) / sizeof(s_Exploding[0])
+                          + sizeof(s_Dying) / sizeof(s_Dying[0]) <= MaxPartnerBombs);
+            int n = 0;
+            for (const Copy& c : s_Copies)
+                g_PartnerBombs[n++].store(c.m_Actor, std::memory_order_relaxed);
+            for (const Exploding& x : s_Exploding)
+                g_PartnerBombs[n++].store(x.m_Actor, std::memory_order_relaxed);
+            for (const Dying& d : s_Dying)
+                g_PartnerBombs[n++].store(d.m_Actor, std::memory_order_relaxed);
+        }
+
         struct ScanResult {
             std::uintptr_t m_Actor[Slots] = {};
             std::uint32_t  m_Kind[Slots] = {};
@@ -286,6 +302,8 @@ namespace coop::bombs {
            klap hier meteen (pvp.cpp) ; de late reactie van de partner wordt dan niet nog eens gespeeld. */
         constexpr float BlastRadius = 4.0f, BlastHeavy = 2.5f;
         void PredictBlast(const float* mtx) {
+            if (!coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed))
+                return;
             float feet[3];
             if (!coop::remote_actor::PuppetPos(feet))
                 return;
@@ -610,6 +628,7 @@ namespace coop::bombs {
         const auto peerStage = coop::session::g_Remote.ScopeInStage(stage);
         for (int s = 0; s < Slots; s++)
             ApplyRemote(s, st.m_Pos, peerStage);
+        PublishPartnerBombs();
         UpdateShields();
     }
 

@@ -5,11 +5,15 @@
 #include "cutscene.hpp"
 #include "game.hpp"
 #include "net_probe.hpp"
+#include "notify.hpp"
 #include "partner_ui_text.hpp"
 #include "remote_actor.hpp"
+#include "revive.hpp"
 #include "seqvalue.hpp"
 #include "session.hpp"
 #include "status.hpp"
+#include "tpa.hpp"
+#include "transfers.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -86,6 +90,7 @@ namespace coop::partner_ui {
         constexpr std::uint64_t PuppetMaxAgeMs = 500;
         constexpr std::uint64_t LifeMaxAgeMs = 4000;
         constexpr std::uint64_t PoseMaxAgeMs = 5000;
+        constexpr std::uint64_t PartMs = 3000;   /* onder de minimap : zo lang per onderdeel */
 
         struct SafeString {
             std::uintptr_t m_Vtable;
@@ -208,7 +213,17 @@ namespace coop::partner_ui {
         char s_LastName[40] = {};
         bool s_EverPartner = false;
 
+        /* 0 : wij kunnen nog niet redden ; 1 : de partner kan ons nog niet redden ; leeg als de klok niet loopt. */
+        void RescueClocks(char (&out)[2][24]) {
+            if (!coop::config::g_Revive)
+                return;
+            coop::partner_ui_text::RescueClock(coop::revive::OwnLeft(), true, coop::config::g_English, out[0], sizeof(out[0]));
+            coop::partner_ui_text::RescueClock(coop::revive::PartnerLeft(), false, coop::config::g_English, out[1], sizeof(out[1]));
+        }
+
         void PauseText(char (&out)[128]) {
+            if (coop::tpa::HoldText(out, sizeof(out)))
+                return;
             const int peer = coop::session::g_Remote.Id();
             if (peer != 0) {
                 auto name = coop::net_probe::Name(peer);
@@ -223,8 +238,25 @@ namespace coop::partner_ui {
                 out[0] = '\0';
                 return;
             }
+            if (const int question = coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed); question != 0) {
+                std::snprintf(out, sizeof(out), question == coop::tpa::Here
+                        ? Tr("%s roept jou \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s calls you \xc2\xb7 Press left stick: yes \xc2\xb7 right: no")
+                        : Tr("%s wil komen \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s wants in \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"), s_LastName);
+                return;
+            }
+            /* Geven vanuit het menu : vraag, uitslag of uitleg. */
+            if (coop::transfers::MenuText(out, sizeof(out)))
+                return;
             /* "·" = U+00B7 (in de lettertypen Normal_00 en NormalS_00 van het spel). */
-            std::snprintf(out, sizeof(out), "%s \xc2\xb7 %s", s_LastName, peer != 0 ? "online" : "offline");
+            int len = std::snprintf(out, sizeof(out), "%s \xc2\xb7 %s", s_LastName, peer != 0 ? "online" : "offline");
+            /* Lopende klokken van het redden erachter, zolang ze in het tekstvak passen (64 tekens). */
+            char clocks[2][24] = {};
+            RescueClocks(clocks);
+            for (const auto& clock : clocks) {
+                const int more = static_cast<int>(std::strlen(clock)) + 4;
+                if (clock[0] != '\0' && len + more <= 64)
+                    len += std::snprintf(out + len, sizeof(out) - len, " \xc2\xb7 %s", clock);
+            }
         }
 
         bool s_PauseWarned = false;
@@ -271,6 +303,27 @@ namespace coop::partner_ui {
                 coop::config::g_English, out, sizeof(out));
         }
 
+        /* Onder de minimap is plaats voor een regel : afstand en lopende klokken wisselen elkaar rustig af. */
+        void MinimapText(char (&out)[128]) {
+            if (coop::tpa::HoldText(out, sizeof(out)))
+                return;
+            if (coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed) != 0) {
+                std::snprintf(out, sizeof(out), "%s", Tr("Linkerstick in = ja", "Press left stick = yes"));
+                return;
+            }
+            char parts[3][128] = {};
+            char clocks[2][24] = {};
+            int n = 0;
+            DistanceText(parts[0]);
+            if (parts[0][0] != '\0')
+                n++;
+            RescueClocks(clocks);
+            for (const auto& clock : clocks)
+                if (clock[0] != '\0')
+                    std::snprintf(parts[n++], sizeof(parts[0]), "%s", clock);
+            std::snprintf(out, sizeof(out), "%s", n == 0 ? "" : parts[coop::clock::NowMs() / PartMs % n]);
+        }
+
         /* Kaartscherm dat ook de minimap is ; de tekst staat in zijn eigen layout en is dus net zo zichtbaar. */
         struct MapScreen {
             std::uintptr_t m_Vtable;
@@ -294,7 +347,7 @@ namespace coop::partner_ui {
             char text[128] = {};  /* leeg op de grote kaart */
             const auto manager = Read<std::uintptr_t>(Base() + map.m_Manager);
             if (Enabled() && Plausible(manager) && Read<std::int32_t>(manager + map.m_Mode) == 0)
-                DistanceText(text);
+                MinimapText(text);
             map.m_Text.Show(layout, text);
         }
 
@@ -463,6 +516,7 @@ namespace coop::partner_ui {
                 Orig(self);
                 if (ours)
                     DecoratePartnerGauge(self);
+                coop::notify::UpdateShownText();
             }
         };
 

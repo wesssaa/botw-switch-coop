@@ -28,8 +28,6 @@ namespace coop::status {
         std::uint64_t s_Frames = 0;
         int s_LastLogged = -2;
         int s_Logs = 0;
-        bool s_Warned = false;
-        std::uint64_t s_LastWarnMs = 0;
         std::uintptr_t s_LifePtr = 0;
 
         /* ---- Repas partages ---- */
@@ -209,33 +207,6 @@ namespace coop::status {
             s_MealPrevLife = -1;
         }
         PublishDesktopHud(s_LifePtr != 0 ? life : -1);
-
-        /* Partner bijna dood (alleen het log) : partenaire a un quart de ses cœurs ou a 2 cœurs (8 quarts), le plus haut des deux. */
-        const int rl = g_RemoteLife.load(), rm = g_RemoteMax.load();
-        if (rl < 0 || rm <= 0 || !coop::session::g_Remote.IsActive())
-            return;
-        const int low = rm / 4 > 8 ? rm / 4 : 8;
-        if (rl > rm * 2 / 5)
-            s_Warned = false;
-        const std::uint64_t now = coop::clock::NowMs();
-        if (rl > 0 && rl <= low && !s_Warned && now - s_LastWarnMs > 30000) {
-            s_Warned = true;
-            s_LastWarnMs = now;
-            coop::game::PlayerState st;
-            coop::session::Sample prev, last;
-            std::uint64_t updates = 0;
-            int dist = -1;
-            if (coop::game::ReadPlayer(st) && coop::session::g_Remote.Snapshot(prev, last, updates)) {
-                const float dx = last.m_Mtx[3] - st.m_Pos[0], dy = last.m_Mtx[7] - st.m_Pos[1], dz = last.m_Mtx[11] - st.m_Pos[2];
-                dist = static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
-            }
-            char msg[64];
-            std::snprintf(msg, sizeof(msg), Tr("%s in gevaar: %d,%02d hartjes, %d m", "%s in danger: %d.%02d hearts, %d m"), coop::net_probe::Name(coop::session::g_Remote.Id()).c,
-                rl / 4, (rl % 4) * 25, dist);
-            /* Alleen in het log : de melding in beeld was niet nodig (gebruiker 21-12-2026 : "dat hoeft niet dat iemand
-               in gevaar is"). */
-            Logging.Log("[botw-coop] harten : %s", msg);
-        }
     }
 
     void DebugHurtSelf() {

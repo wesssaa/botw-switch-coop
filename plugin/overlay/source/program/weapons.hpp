@@ -25,11 +25,15 @@
  */
 namespace coop::weapons {
 
-    constexpr int Slots = 6;
+    constexpr int WornSlots = 6;
+    constexpr int SlateSlot = WornSlots;  /* Sheikah Slate (Item_Conductor) : aan de riem of in de hand */
+    constexpr int ArrowSlot = WornSlots + 1;  /* pijl op de gespannen boog (NormalArrow, FireArrow...) */
+    constexpr int Slots = WornSlots + 2;
 
     struct Pose {
         std::uint32_t m_Crc = 0;   /* CRC32 du nom de l'acteur Weapon_*, 0 = emplacement vide */
         float m_Rel[12] = {};      /* matrice 3x4 (lignes) de l'objet dans le repere de Link */
+        std::uint8_t m_Hand = 0;   /* 1 linkerhand, 2 rechterhand : de ontvanger hangt hem in de hand van de pop */
     };
 
     /*
@@ -108,7 +112,7 @@ namespace coop::weapons {
             return true;
         }
     private:
-        static constexpr std::uint32_t Size = 16;
+        static constexpr std::uint32_t Size = 64;
         Gift m_Items[Size];
         std::atomic<std::uint32_t> m_Head { 0 }, m_Tail { 0 };
     };
@@ -125,7 +129,18 @@ namespace coop::weapons {
     inline std::atomic<int> g_TestRemoveEquipped { 0 };
 
     /* Objets du partenaire, poses sur le pantin (puppetMtx : sa matrice de cette image). */
-    void OnFramePuppet(const float puppetMtx[12]);
+    void OnFramePuppet(std::uintptr_t puppet, const float puppetMtx[12]);
+
+    /* Waar de Slate van de pop nu getekend wordt (wereldmatrix) ; false als hij er niet is. Speldraad. */
+    bool PuppetSlate(float out[12]);
+
+    /* Schild onder de voeten van de partner (surfen) : zijn normaal in het referentiekader van de partner, y omhoog.
+       Vals als er geen schild onder zijn voeten ligt. */
+    bool RemoteBoardUp(float up[3]);
+
+    /* Voorwerp dat hier net op de grond verscheen (houtbundel uit een stam, trees.cpp) : stil ? dan gedeeld als een
+       weggelegd voorwerp, dus een keer op te pakken. false : partner weg of al gedeeld. Spelthread. */
+    bool ShareFromWorld(std::uintptr_t actor);
 
     /* Le pantin disparait (ou le partenaire part) : retire les objets crees. */
     void RemoveAll(bool deleteActors);

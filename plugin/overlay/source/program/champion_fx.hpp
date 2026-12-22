@@ -21,6 +21,16 @@ namespace coop::champion_fx {
     void ForgetPuppet();
     void ClearRemote();
 
+    /* Losse effecten van het spel (ELink), ook voor rune_share.cpp. Alleen 1.9.0. */
+    struct Handle {
+        std::uintptr_t m_Effect = 0;
+        std::uint32_t m_Id = 0;
+    };
+    std::uintptr_t EffectUser(std::uintptr_t actor); /* 0 : heeft geen effecten */
+    bool Alive(const Handle& handle);
+    void Create(std::uintptr_t user, const char* name, Handle& handle);
+    void Fade(Handle& handle);                       /* mag ook als het effect al weg is */
+
 #ifdef COOP_TEST_CHAMPION_FX
     void DebugEmit(Effect effect);
 #endif

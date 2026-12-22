@@ -95,4 +95,31 @@ namespace coop::partner_ui_text {
         return len;
     }
 
+    /* Aftelklok van het redden : "Redden: 1:32" (wij kunnen nog niet redden) of "Redt jou: 0:45" (de partner kan ons nog
+       niet redden) ; leeg als er niets loopt. Past in het tekstvak onder de minimap (23 tekens). */
+    constexpr int RescueClock(int seconds, bool own, bool english, char* out, int cap) {
+        if (cap < 1)
+            return 0;
+        int len = 0;
+        auto put = [&](char c) {
+            if (len + 1 < cap)
+                out[len++] = c;
+        };
+        if (seconds > 0) {
+            if (seconds > 5999)
+                seconds = 5999;
+            for (const char* p = own ? (english ? "Rescue: " : "Redden: ") : (english ? "Saves you: " : "Redt jou: "); *p != '\0'; ++p)
+                put(*p);
+            const int minutes = seconds / 60, rest = seconds % 60;
+            if (minutes >= 10)
+                put(static_cast<char>('0' + minutes / 10));
+            put(static_cast<char>('0' + minutes % 10));
+            put(':');
+            put(static_cast<char>('0' + rest / 10));
+            put(static_cast<char>('0' + rest % 10));
+        }
+        out[len] = '\0';
+        return len;
+    }
+
 }

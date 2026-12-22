@@ -33,7 +33,8 @@ static class RyujinxLocator
         }
     }
 
-    static bool IsPortable(string exe) => Directory.Exists(Path.Combine(Path.GetDirectoryName(exe) ?? "", "portable"));
+    /// <summary>Een map "portable" naast de exe: dan staan saves, profielen en mods daar en niet in de gewone gegevensmap.</summary>
+    public static bool IsPortable(string exe) => Directory.Exists(Path.Combine(Path.GetDirectoryName(exe) ?? "", "portable"));
 
     static IEnumerable<string> Roots(string current)
     {

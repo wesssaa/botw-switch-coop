@@ -3,6 +3,8 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "vanish.hpp"
+#include "weapons.hpp"
+#include "world_list.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -23,21 +25,22 @@ namespace coop::trees {
         constexpr std::uint64_t SettleFrames = 60;  /* zo lang moet een boom er al staan (laden : boom en stronk tegelijk) */
         constexpr std::uint64_t KeepFrames = 60;    /* boom al weg, stronk nog in aanmaak */
 
-        constexpr std::uint64_t KeepMessage = 18000;  /* ~10 min : boom van de ander die hier nog niet geladen is */
-        constexpr std::uint64_t KeepOwn = 300;        /* zelf omgehakt : melding van dezelfde boom van de ander genegeerd */
-        constexpr std::uint64_t FallTimeout = 600;    /* valt hij dan nog niet, dan weggehaald */
+        constexpr std::uint64_t LiveFrames = 30;      /* verse melding : de boom valt nu, of hij gaat meteen weg */
+        constexpr std::uint64_t KeepOwn = 300;        /* zelf omgehakt : het spel ruimt de oude boom zelf op */
+        constexpr std::uint64_t FallTimeout = 150;    /* ~5 s : staat hij dan nog, dan weggehaald (nooit half) */
         constexpr float         MaxDir = 1000.0f;
 
         /*
-         * Valrichting. Het boomobject schrijft hem elk beeld (0 0 0 zonder klap), roept bij leven <= 0 FallStart aan en
-         * geeft hem daarna in hetzelfde beeld aan de stam (main+0x95163c). FallStart ligt er dus precies tussen.
-         * Actor-taken kunnen op een andere thread lopen : plek eerst vullen, dan pas m_Actor (release).
+         * Valrichting. FallStart start de val ; daarna gaat de richting van het boomobject naar de stam (main+0x95163c).
+         * Sessie 22-12-2026 : bij elke klap was die richting 0 0 0. Dan kiezen wij er zelf een (van de hakker af), zodat
+         * hij bij allebei gelijk is. Actor-taken kunnen op een andere thread lopen : eerst de richting, dan m_Actor.
          */
         constexpr std::uintptr_t FallStart = 0x95157c;
-        constexpr std::uintptr_t Tree_Actor = 0x8, Tree_DirPtr = 0x2b8;
+        constexpr std::uintptr_t Tree_Actor = 0x8, Tree_DirPtr = 0x2b8, Tree_Order = 0x140;
         struct Direction {
             std::atomic<std::uintptr_t> m_Actor { 0 };
             float                       m_Dir[3] = {};
+            bool                        m_Chosen = false; /* door ons gekozen, het spel had er geen */
         };
         constexpr int MaxDirections = 16;
         Direction s_Give[MaxDirections]; /* spelthread -> hook : bomen die voor de ander vallen */
@@ -46,30 +49,64 @@ namespace coop::trees {
 
         bool IsZero(const float d[3]) { return d[0] == 0.0f && d[1] == 0.0f && d[2] == 0.0f; }
 
+        std::atomic<float> s_HookPlayer[3];
+
+        /* Eenheidsrichting : van onze speler af als die ernaast staat, anders vast per plek. */
+        void ChooseDirection(std::uintptr_t actor, bool nearPlayer, float (&out)[3]) {
+            float p[3];
+            coop::game::GetActorPos(actor, p);
+            out[1] = 0.0f;
+            if (nearPlayer) {
+                const float x = p[0] - s_HookPlayer[0].load(std::memory_order_relaxed);
+                const float z = p[2] - s_HookPlayer[2].load(std::memory_order_relaxed);
+                const float d = std::sqrt(x * x + z * z);
+                if (d > 0.2f && d < 8.0f && std::fabs(p[1] - s_HookPlayer[1].load(std::memory_order_relaxed)) < 8.0f) {
+                    out[0] = x / d;
+                    out[2] = z / d;
+                    return;
+                }
+            }
+            const float angle = std::fmod(p[0] * 0.37f + p[2] * 0.73f, 6.2831853f);
+            out[0] = std::cos(angle);
+            out[2] = std::sin(angle);
+        }
+
         HOOK_DEFINE_TRAMPOLINE(FallStartHook) {
             static void Callback(std::uintptr_t tree) {
+                bool given = false;
                 if (coop::config::g_TreeSync && coop::config::g_TreeFall) {
                     const auto actor = *reinterpret_cast<const std::uintptr_t*>(tree + Tree_Actor);
                     auto* dir = *reinterpret_cast<float* const*>(tree + Tree_DirPtr);
-                    bool given = false;
                     for (Direction& d : s_Give)
                         if (actor != 0 && dir != nullptr && d.m_Actor.load(std::memory_order_acquire) == actor) {
                             std::memcpy(dir, d.m_Dir, sizeof(d.m_Dir));
                             given = true;
                         }
-                    if (!given && actor != 0 && dir != nullptr && !IsZero(dir)) {
-                        bool known = false;
-                        for (const Direction& d : s_Own)
-                            known |= d.m_Actor.load(std::memory_order_acquire) == actor;
-                        if (!known) {
-                            Direction& d = s_Own[s_NextOwn.fetch_add(1, std::memory_order_relaxed) % MaxDirections];
+                    if (!given && actor != 0 && dir != nullptr) {
+                        Direction* slot = nullptr;
+                        for (Direction& d : s_Own)
+                            if (d.m_Actor.load(std::memory_order_acquire) == actor)
+                                slot = &d;
+                        const bool chosen = IsZero(dir);
+                        if (chosen && slot != nullptr)
+                            std::memcpy(dir, slot->m_Dir, sizeof(slot->m_Dir));
+                        else if (chosen) {
+                            float own[3];
+                            ChooseDirection(actor, true, own);
+                            std::memcpy(dir, own, sizeof(own));
+                        }
+                        if (slot == nullptr || !chosen) {
+                            Direction& d = slot != nullptr ? *slot : s_Own[s_NextOwn.fetch_add(1, std::memory_order_relaxed) % MaxDirections];
                             d.m_Actor.store(0, std::memory_order_release);
                             std::memcpy(d.m_Dir, dir, sizeof(d.m_Dir));
+                            d.m_Chosen = chosen;
                             d.m_Actor.store(actor, std::memory_order_release);
                         }
                     }
                 }
                 Orig(tree);
+                if (given)
+                    *reinterpret_cast<std::uint8_t*>(tree + Tree_Order) = 0; /* geen afzender : het spel mag niemand antwoorden */
             }
         };
 
@@ -102,7 +139,10 @@ namespace coop::trees {
         constexpr int MaxStumps = 64;
         Stump s_Stumps[MaxStumps];
 
-        /* Bomen van de ander (Waiting, Falling) en net zelf omgehakt (Own), op HashId. */
+        /* Omgehakt, door wie dan ook : zo'n boom staat hier niet meer, ook niet na laden. */
+        coop::world_list::HashSet s_Gone;
+
+        /* Uitstel voor een boom uit s_Gone : net gemeld (Waiting), valt voor de ander (Falling), net zelf omgehakt (Own). */
         enum class Step { Waiting, Falling, Own };
         struct Entry {
             std::uint32_t  m_Hash = 0;
@@ -132,8 +172,136 @@ namespace coop::trees {
         float s_PlayerPos[3] = {};
         bool s_TableFull = false;
         int s_Logs = 0;
+        float s_MoonTimer = -1.0f, s_MoonTime = 0.0f;
 
-        bool Log() { return s_Logs++ < 80; }
+        /* Stammen van bomen die hier omgingen. De stam heeft zelf geen kaartnummer : hij hoort bij het nummer van de boom. */
+        struct Trunk {
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Id = 0;
+            std::uint32_t  m_Hash = 0;
+            float          m_Pos[3] = {};
+            std::uint64_t  m_SeenAt = 0;
+            bool           m_Remove = false; /* bij de ander kapot */
+        };
+        constexpr int MaxTrunks = 32;
+        constexpr float TrunkRadius = 30.0f;        /* dichterbij verdwenen : kapot, niet ontladen */
+        constexpr std::uint64_t TrunkMissing = 12;  /* een meting kan een acteur missen */
+        Trunk s_Trunks[MaxTrunks];
+
+        /* Plek van een net kapotgehakte stam, en de houtbundels die daar verschijnen. */
+        struct Chopped {
+            float         m_Pos[3] = {};
+            std::uint64_t m_Frame = 0; /* 0 = leeg */
+        };
+        constexpr float BundleRadius = 15.0f;       /* een stam is tot ~17 m lang */
+        constexpr std::uint64_t BundleFrames = 90;
+        Chopped s_Chopped[8];
+        int s_NextChopped = 0;
+        struct Bundle {
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Id = 0;
+            std::uint64_t  m_Since = 0;
+            std::uint64_t  m_SeenAt = 0;
+            float          m_Pos[3] = {};
+            bool           m_Shared = false;
+        };
+        Bundle s_Bundles[16];
+
+        /* Weggehaalde bomen in dit gebied : het fruit dat eraan hing, laadt soms pas later en zou in de lucht blijven. */
+        struct Cleared {
+            float m_Pos[3] = {};
+            bool  m_Used = false;
+        };
+        constexpr float FruitRadius = 5.0f;
+        constexpr float FruitHeight = 1.0f; /* hoger dan dit boven de voet : hangt aan de boom */
+        Cleared s_Cleared[64];
+        int s_NextCleared = 0;
+
+        /* Gevonden tijdens een ronde, daarna pas weggehaald. */
+        struct Victim {
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Hash = 0;
+            float          m_Pos[3] = {};
+            bool           m_Tree = false;
+            char           m_Name[40] = {};
+        };
+        constexpr int MaxVictims = 32;
+        Victim s_Victims[MaxVictims];
+        int s_NumVictims = 0;
+        int s_VictimLogs = 0; /* een heel bos in een keer mag de andere regels niet opmaken */
+
+        float Flat2(const float a[3], const float b[3]) {
+            const float dx = a[0] - b[0], dz = a[2] - b[2];
+            return dx * dx + dz * dz;
+        }
+
+        void AddVictim(const coop::game::ActorInfo& info, bool tree) {
+            if (s_NumVictims >= MaxVictims)
+                return; /* de volgende ronde */
+            Victim& v = s_Victims[s_NumVictims++];
+            v = Victim {};
+            v.m_Actor = info.m_Actor;
+            v.m_Hash = info.m_HashId;
+            v.m_Tree = tree;
+            std::memcpy(v.m_Pos, info.m_Pos, sizeof(v.m_Pos));
+            std::snprintf(v.m_Name, sizeof(v.m_Name), "%s", info.m_Name);
+        }
+
+        /* Fruit van een weggehaalde boom, en niet van een andere boom die er dichterbij staat. */
+        bool FruitOfCleared(const float pos[3]) {
+            float best = FruitRadius * FruitRadius;
+            bool found = false;
+            for (const Cleared& c : s_Cleared)
+                if (c.m_Used && pos[1] > c.m_Pos[1] + FruitHeight && pos[1] < c.m_Pos[1] + 25.0f && Flat2(pos, c.m_Pos) < best) {
+                    best = Flat2(pos, c.m_Pos);
+                    found = true;
+                }
+            for (int i = 0; i < s_NumTrees && found; i++)
+                found = Flat2(pos, s_Trees[i].m_Pos) >= best || s_Gone.Has(s_Trees[i].m_Hash);
+            return found;
+        }
+
+        void SeeTrunk(const coop::game::ActorInfo& info) {
+            const std::uint32_t id = coop::game::GetActorId(info.m_Actor);
+            Trunk* slot = nullptr;
+            for (Trunk& t : s_Trunks) {
+                if (t.m_Actor == info.m_Actor && t.m_Id == id) {
+                    t.m_SeenAt = s_Frames;
+                    std::memcpy(t.m_Pos, info.m_Pos, sizeof(t.m_Pos));
+                    return;
+                }
+                if (t.m_Actor == 0 && slot == nullptr)
+                    slot = &t;
+            }
+            if (slot == nullptr)
+                return;
+            /* Net gemaakt : hij staat nog op de plek van zijn boom. */
+            const std::size_t base = std::strlen(info.m_Name) - std::strlen("_Trunk");
+            for (int i = 0; i < s_NumTrees; i++) {
+                const Tree& t = s_Trees[i];
+                if (Flat2(t.m_Pos, info.m_Pos) > 4.0f || std::strlen(t.m_Name) != base || std::strncmp(t.m_Name, info.m_Name, base) != 0)
+                    continue;
+                *slot = Trunk { info.m_Actor, id, t.m_Hash, { info.m_Pos[0], info.m_Pos[1], info.m_Pos[2] }, s_Frames, false };
+                return;
+            }
+        }
+
+        void SeeBundle(const coop::game::ActorInfo& info) {
+            const std::uint32_t id = coop::game::GetActorId(info.m_Actor);
+            Bundle* slot = nullptr;
+            for (Bundle& b : s_Bundles) {
+                if (b.m_Actor == info.m_Actor && b.m_Id == id) {
+                    b.m_SeenAt = s_Frames;
+                    return;
+                }
+                if (b.m_Actor == 0 && slot == nullptr)
+                    slot = &b;
+            }
+            if (slot != nullptr)
+                *slot = Bundle { info.m_Actor, id, s_Frames, s_Frames, { info.m_Pos[0], info.m_Pos[1], info.m_Pos[2] }, false };
+        }
+
+        bool Log() { return s_Logs++ < 200; }
 
         bool EndsWith(const char* name, const char* suffix) {
             const std::size_t len = std::strlen(name), n = std::strlen(suffix);
@@ -141,13 +309,36 @@ namespace coop::trees {
         }
 
         bool OnScan(const coop::game::ActorInfo& info, void*) {
-            if (info.m_Name == nullptr || std::strncmp(info.m_Name, "Obj_Tree", 8) != 0)
+            if (info.m_Name == nullptr)
                 return false;
+            const bool tree = std::strncmp(info.m_Name, "Obj_Tree", 8) == 0;
+            const bool fruit = !tree && info.m_HashId != 0 && std::strncmp(info.m_Name, "Item_Fruit_", 11) == 0;
+            if (!tree && !fruit && std::strcmp(info.m_Name, "Obj_FireWoodBundle") != 0)
+                return false;
+            if (fruit) {
+                if (coop::game::GetActorState(info.m_Actor) != 3 && FruitOfCleared(info.m_Pos))
+                    AddVictim(info, false);
+                return false;
+            }
+            /* Al omgehakt in de gezamenlijke wereld : weg, hoe ver ook, zonder val. Code 0 : het spel laat hem net zelf vallen. */
+            if (tree && s_Gone.Has(info.m_HashId) && FindEntry(info.m_HashId) == nullptr) {
+                const int state = coop::game::GetActorState(info.m_Actor);
+                if ((state == 1 || state == 2) && coop::game::FellTree(info.m_Actor, true) != 0)
+                    AddVictim(info, true);
+                return false;
+            }
             const float dx = info.m_Pos[0] - s_PlayerPos[0], dy = info.m_Pos[1] - s_PlayerPos[1], dz = info.m_Pos[2] - s_PlayerPos[2];
             if (!(dx * dx + dy * dy + dz * dz <= Radius * Radius))
                 return false;
-            if (EndsWith(info.m_Name, "_Trunk"))
-                return false; /* rolt weg of wordt gedragen : alleen de stronk telt als bewijs */
+            if (!tree) {
+                if (info.m_HashId == 0)
+                    SeeBundle(info);
+                return false;
+            }
+            if (EndsWith(info.m_Name, "_Trunk")) {
+                SeeTrunk(info); /* rolt weg : alleen de stronk telt als bewijs dat de boom om is */
+                return false;
+            }
             if (EndsWith(info.m_Name, "_Stump")) {
                 Stump* slot = nullptr;
                 for (Stump& p : s_Stumps) {
@@ -206,9 +397,13 @@ namespace coop::trees {
                 return;
             Entry* e = FindEntry(best->m_Hash);
             if (best->m_Announced || (e != nullptr && e->m_Step == Step::Falling)) {
-                if (e != nullptr && e->m_Step == Step::Falling && Log())
-                    Logging.Log("[botw-coop] boom : %s %08x stronk verschenen, gevallen voor de partner (niet teruggestuurd)",
-                        best->m_Name, best->m_Hash);
+                if (e != nullptr && e->m_Step == Step::Falling) {
+                    if (Log())
+                        Logging.Log("[botw-coop] boom : %s %08x stronk verschenen, gevallen voor de partner (niet teruggestuurd)",
+                            best->m_Name, best->m_Hash);
+                    best->m_Announced = true;
+                    Drop(*e); /* gelukt : de oude boom ruimt het spel zelf op */
+                }
                 return;
             }
             if (s_Frames - best->m_Since < SettleFrames)
@@ -216,9 +411,12 @@ namespace coop::trees {
             Msg m;
             m.m_Hash = best->m_Hash;
             m.m_Frame = s_Frames;
+            const char* source = "onbekend";
             for (const Direction& d : s_Own)
-                if (d.m_Actor.load(std::memory_order_acquire) == best->m_Actor)
+                if (d.m_Actor.load(std::memory_order_acquire) == best->m_Actor) {
                     std::memcpy(m.m_Dir, d.m_Dir, sizeof(m.m_Dir));
+                    source = d.m_Chosen ? "zelf gekozen" : "van het spel";
+                }
             for (const float v : m.m_Dir)
                 if (!(std::fabs(v) <= MaxDir)) {
                     std::memset(m.m_Dir, 0, sizeof(m.m_Dir));
@@ -227,6 +425,7 @@ namespace coop::trees {
             ForgetDirection(s_Own, best->m_Actor);
             const bool queued = g_Outgoing.Push(m);
             best->m_Announced = true;
+            s_Gone.Add(best->m_Hash);
             if (e == nullptr)
                 e = FindEntry(0);
             if (e != nullptr) {
@@ -236,10 +435,10 @@ namespace coop::trees {
                 e->m_Until = s_Frames + KeepOwn;
             }
             if (Log())
-                Logging.Log("[botw-coop] boom : %s %08x omgehakt op (%.1f, %.1f, %.1f), richting (%.2f, %.2f, %.2f), %s", best->m_Name,
+                Logging.Log("[botw-coop] boom : %s %08x omgehakt op (%.1f, %.1f, %.1f), richting (%.2f, %.2f, %.2f) %s, %s", best->m_Name,
                     best->m_Hash, static_cast<double>(best->m_Pos[0]), static_cast<double>(best->m_Pos[1]),
                     static_cast<double>(best->m_Pos[2]), static_cast<double>(m.m_Dir[0]), static_cast<double>(m.m_Dir[1]),
-                    static_cast<double>(m.m_Dir[2]), queued ? "gemeld" : "VERLOREN (wachtrij vol)");
+                    static_cast<double>(m.m_Dir[2]), source, queued ? "gemeld" : "VERLOREN (wachtrij vol)");
         }
 
         void Receive() {
@@ -247,24 +446,51 @@ namespace coop::trees {
                 if (e.m_Hash != 0 && e.m_Step != Step::Falling && s_Frames > e.m_Until)
                     Drop(e);
             Msg in;
+            bool fromList = false;
             while (g_Incoming.Pop(in)) {
-                if (in.m_Hash == 0 || !coop::config::g_TreeSync || FindEntry(in.m_Hash) != nullptr)
-                    continue; /* al bekend, of net zelf omgehakt */
-                Entry* e = FindEntry(0);
-                if (e == nullptr) {
-                    if (Log())
-                        Logging.Log("[botw-coop] boom : %08x van de partner genegeerd, al %d in de wacht", in.m_Hash, MaxEntries);
+                if (!coop::config::g_TreeSync)
+                    continue;
+                fromList |= !in.m_Live;
+                if (in.m_Trunk) {
+                    for (Trunk& t : s_Trunks)
+                        t.m_Remove |= t.m_Actor != 0 && t.m_Hash == in.m_Hash;
                     continue;
                 }
+                if (in.m_Hash == 0) {
+                    if (!in.m_Live)
+                        s_Gone.Clear(); /* de relay begint opnieuw : bloedmaan, of zijn hele lijst volgt */
+                    continue;
+                }
+                if (!s_Gone.Add(in.m_Hash) && Log())
+                    Logging.Log("[botw-coop] boom : %08x niet onthouden, de lijst is vol (%d)", in.m_Hash, s_Gone.Count());
+                /* Uit de lijst van de relay : geen val, de volgende ronde haalt hem weg. */
+                if (!in.m_Live || !coop::config::g_TreeFall || FindEntry(in.m_Hash) != nullptr)
+                    continue;
+                Entry* e = FindEntry(0);
+                if (e == nullptr)
+                    continue;
                 e->m_Hash = in.m_Hash;
                 std::memcpy(e->m_Dir, in.m_Dir, sizeof(e->m_Dir));
-                e->m_Until = s_Frames + KeepMessage;
+                e->m_Until = s_Frames + LiveFrames;
             }
+            if (fromList && Log())
+                Logging.Log("[botw-coop] boom : lijst van de server, %d omgehakte bomen", s_Gone.Count());
+        }
+
+        void NoteCleared(const float pos[3]) {
+            for (const Cleared& c : s_Cleared)
+                if (c.m_Used && Flat2(c.m_Pos, pos) < 0.01f)
+                    return;
+            Cleared& c = s_Cleared[s_NextCleared];
+            s_NextCleared = (s_NextCleared + 1) % 64;
+            std::memcpy(c.m_Pos, pos, sizeof(c.m_Pos));
+            c.m_Used = true;
         }
 
         void Remove(Tree& t, Entry& e, const char* why) {
             const bool ok = coop::game::DeleteActor(t.m_Actor);
             t.m_Announced = true;
+            NoteCleared(t.m_Pos);
             if (Log())
                 Logging.Log("[botw-coop] boom : %s %08x omgehakt bij de partner, hier verwijderd %s (%s)", t.m_Name, t.m_Hash,
                     ok ? "" : "GEWEIGERD", why);
@@ -281,24 +507,25 @@ namespace coop::trees {
                     Remove(t, *e, "viel niet");
                 return;
             }
-            if (s_Frames - t.m_Since < SettleFrames || coop::game::GetActorState(t.m_Actor) != 1)
-                return;
-            if (!coop::config::g_TreeFall) {
-                Remove(t, *e, "tree_fall uit");
+            if (s_Frames - t.m_Since < SettleFrames || coop::game::GetActorState(t.m_Actor) != 1) {
+                Drop(*e); /* net geladen of te ver weg : de volgende ronde haalt hem zonder val weg */
                 return;
             }
-            /* Richting klaar voordat het leven op 0 staat. */
+            if (IsZero(e->m_Dir))
+                ChooseDirection(t.m_Actor, false, e->m_Dir);
+            /* Richting klaar voordat de val begint. */
             Direction* slot = nullptr;
-            if (!IsZero(e->m_Dir))
-                for (Direction& d : s_Give)
-                    if (d.m_Actor.load(std::memory_order_relaxed) == 0) {
-                        slot = &d;
-                        std::memcpy(d.m_Dir, e->m_Dir, sizeof(d.m_Dir));
-                        d.m_Actor.store(t.m_Actor, std::memory_order_release);
-                        break;
-                    }
+            for (Direction& d : s_Give)
+                if (d.m_Actor.load(std::memory_order_relaxed) == 0) {
+                    slot = &d;
+                    std::memcpy(d.m_Dir, e->m_Dir, sizeof(d.m_Dir));
+                    d.m_Actor.store(t.m_Actor, std::memory_order_release);
+                    break;
+                }
+            if (slot == nullptr)
+                return; /* zestien bomen tegelijk : lukt het niet voor LiveFrames om is, dan gaat hij gewoon weg */
             const int fell = coop::game::FellTree(t.m_Actor);
-            if (fell <= 0 && slot != nullptr)
+            if (fell <= 0)
                 slot->m_Actor.store(0, std::memory_order_release);
             if (fell < 0) {
                 char why[40];
@@ -308,9 +535,9 @@ namespace coop::trees {
             }
             t.m_Announced = true;
             if (Log())
-                Logging.Log("[botw-coop] boom : %s %08x omgehakt bij de partner, %s, richting (%.2f, %.2f, %.2f)%s", t.m_Name, t.m_Hash,
+                Logging.Log("[botw-coop] boom : %s %08x omgehakt bij de partner, %s, richting (%.2f, %.2f, %.2f)", t.m_Name, t.m_Hash,
                     fell > 0 ? "valt hier" : "viel hier al", static_cast<double>(e->m_Dir[0]), static_cast<double>(e->m_Dir[1]),
-                    static_cast<double>(e->m_Dir[2]), slot == nullptr ? " niet meegegeven" : "");
+                    static_cast<double>(e->m_Dir[2]));
             if (fell == 0) {
                 Drop(*e);
                 return;
@@ -320,13 +547,84 @@ namespace coop::trees {
             e->m_Until = s_Frames + FallTimeout;
         }
 
+        void ServeTrunks() {
+            for (Trunk& t : s_Trunks) {
+                if (t.m_Actor == 0)
+                    continue;
+                if (t.m_SeenAt == s_Frames) {
+                    if (t.m_Remove && coop::game::GetActorState(t.m_Actor) != 3) {
+                        const bool ok = coop::game::DeleteActor(t.m_Actor);
+                        if (Log())
+                            Logging.Log("[botw-coop] boom : stam van %08x kapot bij de partner, hier verwijderd %s", t.m_Hash, ok ? "" : "GEWEIGERD");
+                    }
+                    continue;
+                }
+                if (s_Frames - t.m_SeenAt < TrunkMissing)
+                    continue;
+                const float dy = t.m_Pos[1] - s_PlayerPos[1];
+                if (!t.m_Remove && Flat2(t.m_Pos, s_PlayerPos) + dy * dy <= TrunkRadius * TrunkRadius) {
+                    Msg m;
+                    m.m_Hash = t.m_Hash;
+                    m.m_Trunk = true;
+                    m.m_Frame = s_Frames;
+                    const bool queued = g_Outgoing.Push(m);
+                    Chopped& c = s_Chopped[s_NextChopped];
+                    s_NextChopped = (s_NextChopped + 1) % 8;
+                    std::memcpy(c.m_Pos, t.m_Pos, sizeof(c.m_Pos));
+                    c.m_Frame = s_Frames;
+                    if (Log())
+                        Logging.Log("[botw-coop] boom : stam van %08x hier kapot, %s", t.m_Hash, queued ? "gemeld" : "VERLOREN (wachtrij vol)");
+                }
+                t = Trunk {};
+            }
+            for (Bundle& b : s_Bundles) {
+                if (b.m_Actor == 0)
+                    continue;
+                if (b.m_SeenAt != s_Frames) {
+                    if (s_Frames - b.m_SeenAt >= TrunkMissing)
+                        b = Bundle {};
+                    continue;
+                }
+                if (b.m_Shared || s_Frames - b.m_Since > BundleFrames)
+                    continue;
+                for (const Chopped& c : s_Chopped)
+                    if (c.m_Frame != 0 && s_Frames - c.m_Frame <= BundleFrames && Flat2(c.m_Pos, b.m_Pos) <= BundleRadius * BundleRadius
+                        && !b.m_Shared) {
+                        b.m_Shared = true;
+                        const bool shared = coop::weapons::ShareFromWorld(b.m_Actor);
+                        if (Log())
+                            Logging.Log("[botw-coop] boom : houtbundel uit onze stam %s", shared ? "wordt gedeeld zodra hij stil ligt" : "niet gedeeld");
+                    }
+            }
+        }
+
+        void RemoveVictims() {
+            for (int i = 0; i < s_NumVictims; i++) {
+                const Victim& v = s_Victims[i];
+                const bool ok = coop::game::DeleteActor(v.m_Actor);
+                if (v.m_Tree)
+                    NoteCleared(v.m_Pos);
+                if (s_VictimLogs++ < 80)
+                    Logging.Log("[botw-coop] boom : %s %08x %s, meteen weggehaald %s", v.m_Name, v.m_Hash,
+                        v.m_Tree ? "was al omgehakt" : "hing aan een omgehakte boom", ok ? "" : "GEWEIGERD");
+            }
+            s_NumVictims = 0;
+        }
+
         void Reset() {
             s_NumTrees = 0;
+            for (Trunk& t : s_Trunks)
+                t = Trunk {};
+            for (Bundle& b : s_Bundles)
+                b = Bundle {};
+            for (Chopped& c : s_Chopped)
+                c = Chopped {};
+            for (Cleared& c : s_Cleared)
+                c = Cleared {};
             for (Stump& p : s_Stumps)
                 p = Stump {};
             for (Entry& e : s_Entries)
-                if (e.m_Step == Step::Falling)
-                    Drop(e);
+                Drop(e); /* na het laden geldt alleen nog de lijst */
             for (Direction& d : s_Own)
                 d.m_Actor.store(0, std::memory_order_release);
         }
@@ -336,10 +634,27 @@ namespace coop::trees {
         FallStartHook::InstallAtOffset(FallStart);
     }
 
-    void OnBloodMoon() {
-        for (Entry& e : s_Entries)
-            if (e.m_Hash != 0 && e.m_Step == Step::Waiting)
-                Drop(e);
+    namespace {
+        /*
+         * Bloedmaan : de timer van het spel was vol en valt terug naar bijna 0, terwijl de tijd doorloopt (zelfde regel als
+         * world_regrew in relay.py). Meteen hier wissen, anders halen wij teruggegroeide bomen weg tot de relay hem ook
+         * gezien heeft. Doodgaan of een oudere save laden wist niets.
+         */
+        void WatchBloodMoon() {
+            coop::game::WorldState world {};
+            if (!coop::game::ReadWorld(world) || !std::isfinite(world.m_BloodMoonTimer))
+                return;
+            const float now = world.m_BloodMoonTimer;
+            const float time = static_cast<float>(world.m_NumberOfDays) * 360.0f + world.m_Time;
+            if (s_MoonTimer >= 2000.0f && now < 360.0f && time >= s_MoonTime) {
+                Logging.Log("[botw-coop] boom : bloedmaan (timer %.0f -> %.0f), %d omgehakte bomen vergeten", static_cast<double>(s_MoonTimer),
+                    static_cast<double>(now), s_Gone.Count());
+                s_Gone.Clear();
+                coop::vanish::OnBloodMoon();
+            }
+            s_MoonTimer = now;
+            s_MoonTime = time;
+        }
     }
 
     void OnFrame() {
@@ -348,13 +663,16 @@ namespace coop::trees {
         const auto stage = coop::game::ReadLoadedStage();
         coop::game::PlayerState st;
         if (stage.m_Revision == 0 || stage.m_Revision != s_Revision || !coop::config::g_TreeSync
-            || !coop::game::ReadPlayer(st) || st.m_PlayerActor == 0) {
+            || !coop::game::IsWorldReady() || !coop::game::ReadPlayer(st) || st.m_PlayerActor == 0) {
             s_Revision = stage.m_Revision;
             Reset();
             return;
         }
+        for (int i = 0; i < 3; i++)
+            s_HookPlayer[i].store(st.m_Pos[i], std::memory_order_relaxed);
         if (s_Frames % ScanEvery != 0)
             return;
+        WatchBloodMoon();
         std::memcpy(s_PlayerPos, st.m_Pos, sizeof(s_PlayerPos));
         for (Stump& p : s_Stumps)
             p.m_Seen = p.m_New = false;
@@ -377,6 +695,8 @@ namespace coop::trees {
                 i++;
             }
         }
+        ServeTrunks();
+        RemoveVictims();
         if (s_TableFull && Log())
             Logging.Log("[botw-coop] boom : tabel vol (%d bomen, %d stronken), de volgende worden genegeerd", MaxTrees, MaxStumps);
         s_TableFull = false;

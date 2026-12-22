@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace coop::game {
 
@@ -244,14 +245,28 @@ namespace coop::game {
          * verifie que la plage est mappee en lecture (svcQueryMemory), avec un petit
          * cache des plages deja validees, vide toutes les 600 images.
          */
-        struct Range { std::uintptr_t m_Start, m_End; };
+        /* Ook de netwerkdraad en haken in het spel lezen hierdoor. m_Check sluit een half geschreven bereik uit : dat zou
+           een adres dat niet bestaat goedkeuren. */
+        struct Range {
+            static constexpr std::uintptr_t Mark = 0x5a17c3e9b4d2f681;
+            std::atomic<std::uintptr_t> m_Start { 0 }, m_End { 0 }, m_Check { 0 };
+            void Set(std::uintptr_t start, std::uintptr_t end) {
+                m_Start.store(start, std::memory_order_relaxed);
+                m_End.store(end, std::memory_order_relaxed);
+                m_Check.store(start ^ (end << 1) ^ Mark, std::memory_order_relaxed);
+            }
+            bool Holds(std::uintptr_t addr, std::uintptr_t stop) const {
+                const auto start = m_Start.load(std::memory_order_relaxed), end = m_End.load(std::memory_order_relaxed);
+                return addr >= start && stop <= end && m_Check.load(std::memory_order_relaxed) == (start ^ (end << 1) ^ Mark);
+            }
+        };
         /* La derniere plage trouvee est essayee en premier. 64 plages n'evitaient pas les ~250
            appels systeme par image du releve des acteurs (mesure du 2026-11-14, regle autrement :
            WasListed) et ralentissaient la relecture des drapeaux : on garde 8. */
         constexpr int RangeCount = 8;
         Range s_Ranges[RangeCount] = {};
-        int s_NextRange = 0;
-        int s_LastHit = 0;
+        std::atomic<int> s_NextRange { 0 };
+        std::atomic<int> s_LastHit { 0 };
         std::uint64_t s_Refused = 0;
         std::uint64_t s_Queries = 0; /* appels a svcQueryMemory (mesure) */
         std::uint32_t s_FramesSinceFlush = 0;
@@ -259,12 +274,11 @@ namespace coop::game {
         bool CanRead(std::uintptr_t addr, std::size_t size) {
             if (addr < 0x10000 || addr + size < addr)
                 return false;
-            const Range& last = s_Ranges[s_LastHit];
-            if (addr >= last.m_Start && addr + size <= last.m_End)
+            if (s_Ranges[s_LastHit.load(std::memory_order_relaxed)].Holds(addr, addr + size))
                 return true;
             for (int i = 0; i < RangeCount; i++)
-                if (addr >= s_Ranges[i].m_Start && addr + size <= s_Ranges[i].m_End) {
-                    s_LastHit = i;
+                if (s_Ranges[i].Holds(addr, addr + size)) {
+                    s_LastHit.store(i, std::memory_order_relaxed);
                     return true;
                 }
             /* Une plage peut chevaucher deux regions lisibles voisines (tas decoupe en blocs sous
@@ -283,9 +297,10 @@ namespace coop::game {
                     return false;
                 }
                 const std::uintptr_t regionEnd = mi.addr + mi.size;
-                s_Ranges[s_NextRange] = { mi.addr, regionEnd };
-                s_LastHit = s_NextRange;
-                s_NextRange = (s_NextRange + 1) % RangeCount;
+                const int next = s_NextRange.load(std::memory_order_relaxed);
+                s_Ranges[next].Set(mi.addr, regionEnd);
+                s_LastHit.store(next, std::memory_order_relaxed);
+                s_NextRange.store((next + 1) % RangeCount, std::memory_order_relaxed);
                 if (end <= regionEnd)
                     return true;
                 if (regionEnd <= cur)
@@ -388,7 +403,7 @@ namespace coop::game {
         if (++s_FramesSinceFlush >= 600) {
             s_FramesSinceFlush = 0;
             for (auto& r : s_Ranges)
-                r = {};
+                r.Set(0, 0);
         }
         /* Pret apres 30 images consecutives (~1 s) ; plus pret des la premiere image contraire. */
         PlayerState player;
@@ -613,6 +628,7 @@ namespace coop::game {
         constexpr int MaxSnapshot = 8192;
         std::uintptr_t s_Snapshot[MaxSnapshot];
         int s_SnapshotCount = 0;
+        bool s_SnapshotComplete = false;
         std::uint64_t s_SnapshotFrame = ~0ull;
 
         /* Releve precedent, trie : un acteur qui y figurait et qui est encore chaine dans la liste
@@ -644,6 +660,7 @@ namespace coop::game {
             }
             s_SnapshotFrame = s_Frame;
             s_SnapshotCount = 0;
+            s_SnapshotComplete = false;
             if (s_Offsets == nullptr)
                 return;
             const auto creator = Peek<std::uintptr_t>(MainBase() + s_Offsets->m_ActorCreatorInstancePtr);
@@ -671,6 +688,7 @@ namespace coop::game {
                 s_Snapshot[s_SnapshotCount++] = actor;
                 node = Peek<std::uintptr_t>(node + 0x8);
             }
+            s_SnapshotComplete = s_SnapshotCount == count;
         }
 
         /* Appelle fn(actor) pour chaque acteur du releve de l'image ; arret si fn renvoie true. */
@@ -786,6 +804,8 @@ namespace coop::game {
         using DeleteLaterFn = bool (*)(std::uintptr_t proc, int reason);
         return reinterpret_cast<DeleteLaterFn>(MainBase() + s_Offsets->m_BaseProc_DeleteLater)(actor, 0);
     }
+
+    bool ActorListComplete() { return s_SnapshotComplete; }
 
     int ListedActorCount() {
         int n = 0;
@@ -958,6 +978,32 @@ namespace coop::game {
         using SetTransformFn = void (*)(std::uintptr_t self, const float* mtx, bool propagate);
         reinterpret_cast<SetTransformFn>(fn)(accessor, mtx, true);
         return 0;
+    }
+
+    bool SetActorBodyVelocity(std::uintptr_t actor, const float velocity[3]) {
+        /* MotionAccessor, plek 10 en 13 : (hkVector4*, epsilon) voor de lineaire en de draaisnelheid ; zo roept het spel ze
+           achter elkaar aan in main+0x12d4e18. */
+        const auto body = Peek<std::uintptr_t>(actor + 0x190);
+        if (!LooksLikeHeapPtr(body))
+            return false;
+        const auto accessor = Peek<std::uintptr_t>(body + 0xb8);
+        if (!LooksLikeHeapPtr(accessor) || Peek<std::uintptr_t>(accessor + 0x8) != body)
+            return false;
+        const auto vtable = Peek<std::uintptr_t>(accessor);
+        const auto& info = exl::util::GetMainModuleInfo();
+        if (vtable < info.m_Total.m_Start || vtable >= info.m_Total.m_Start + info.m_Total.m_Size)
+            return false;
+        alignas(16) const float linear[4] = { velocity[0], velocity[1], velocity[2], 0.0f };
+        alignas(16) const float angular[4] = {};
+        using SetVelocityFn = void (*)(std::uintptr_t self, const float* v, float epsilon);
+        const std::pair<std::size_t, const float*> calls[] = { { 10, linear }, { 13, angular } };
+        for (const auto& [slot, v] : calls) {
+            const auto fn = Peek<std::uintptr_t>(vtable + slot * sizeof(std::uintptr_t));
+            if (fn < info.m_Text.m_Start || fn >= info.m_Text.m_Start + info.m_Text.m_Size)
+                return false;
+            reinterpret_cast<SetVelocityFn>(fn)(accessor, v, 0.00001f);
+        }
+        return true;
     }
 
     /*
@@ -1502,19 +1548,16 @@ namespace coop::game {
     namespace {
         /* p est-il un ksys::phys::RigidBody ? (MotionAccessor a +0xb8 dont mBody revient sur p, vtable dans main) */
         /* La plage [addr, addr+size) est-elle mappee et lisible ? (svcQueryMemory) */
+        /* Via de onthouden gebieden (CanRead) : een systeemaanroep per lichaam en per beeld liep op met veel acteurs. */
         bool IsReadable(std::uintptr_t addr, std::size_t size) {
-            MemoryInfo mi;
-            u32 pageInfo;
-            if (R_FAILED(svcQueryMemory(&mi, &pageInfo, addr)))
-                return false;
-            return (mi.perm & Perm_R) != 0 && addr + size <= mi.addr + mi.size;
+            return CanRead(addr, size);
         }
 
         std::uintptr_t BodyAccessor(std::uintptr_t p, bool probe) {
             if (!LooksLikeHeapPtr(p) || (probe && !IsReadable(p, 0xc0)))
                 return 0;
             const auto accessor = Peek<std::uintptr_t>(p + 0xb8);
-            if (!LooksLikeHeapPtr(accessor) || (probe && !IsReadable(accessor, 0x10)) || Peek<std::uintptr_t>(accessor + 0x8) != p)
+            if (!LooksLikeHeapPtr(accessor) || !(probe ? IsReadable(accessor, 0x10) : CanRead(accessor, 0x10)) || Peek<std::uintptr_t>(accessor + 0x8) != p)
                 return 0;
             const auto vtable = Peek<std::uintptr_t>(accessor);
             const auto& info = exl::util::GetMainModuleInfo();
@@ -1769,6 +1812,7 @@ namespace coop::game {
         struct CcCache {
             std::uintptr_t m_Cc = 0;
             std::uintptr_t m_Bodies[8] = {};
+            std::uint16_t m_Offsets[8] = {};
             int m_NumBodies = 0;
         };
         static CcCache s_Cache[16];
@@ -1778,11 +1822,21 @@ namespace coop::game {
         for (auto& c : s_Cache)
             if (c.m_Cc == cc)
                 entry = &c;
-        if (entry == nullptr) {
+        /* Na een laadscherm kan op dit adres een andere controller staan : zijn lichamen horen er nog in te staan. */
+        if (entry != nullptr) {
+            bool same = CanRead(cc, 0x400);
+            for (int i = 0; same && i < entry->m_NumBodies; i++)
+                same = Peek<std::uintptr_t>(cc + entry->m_Offsets[i]) == entry->m_Bodies[i];
+            if (!same)
+                *entry = {};
+        }
+        if (entry == nullptr || entry->m_Cc == 0) {
             if (!IsReadable(cc, 0x400))
                 return -3;
-            entry = &s_Cache[s_CacheNext];
-            s_CacheNext = (s_CacheNext + 1) % 16;
+            if (entry == nullptr) {
+                entry = &s_Cache[s_CacheNext];
+                s_CacheNext = (s_CacheNext + 1) % 16;
+            }
             *entry = {};
             entry->m_Cc = cc;
             s_Scans++;
@@ -1801,6 +1855,7 @@ namespace coop::game {
                     dup = dup || entry->m_Bodies[i] == p;
                 if (dup)
                     continue;
+                entry->m_Offsets[entry->m_NumBodies] = static_cast<std::uint16_t>(off);
                 entry->m_Bodies[entry->m_NumBodies++] = p;
                 if (verbose)
                     Logging.Log("[botw-coop] personagecontroller %lx : lichaam %lx op +0x%lx", cc, p, off);
@@ -1926,10 +1981,12 @@ namespace coop::game {
 
     int FellTree(std::uintptr_t actor, bool checkOnly) {
         /* Zoals main+0x951a50 : de lijst van het rootobject (acteur+0x558, aantal +0x78, tabel +0x80) bevat het boomobject.
-           Dat kijkt elk beeld (main+0x950d14) of het leven <= 0 is en start dan zelf de val (main+0x95157c). */
+           Het leven op 0 zetten is niet genoeg : dat bekijkt het spel alleen in een beeld met een klap (main+0x950c60), dus
+           bleef de boom staan tot iemand hem raakte. Wel elk beeld bekeken (main+0x950bb8) : +0x140, "val om" van een
+           andere acteur. Is die gezet, dan start het spel een keer zelf de val (main+0x95157c). */
         constexpr std::uintptr_t TreeVtable = 0x1c71338;
         constexpr std::size_t Actor_Root = 0x558, Actor_NoFall = 0x694, Root_Count = 0x78, Root_Items = 0x80;
-        constexpr std::size_t Tree_Pieces = 0x38, Tree_Kind = 0x240, Tree_Fallen = 0x24c;
+        constexpr std::size_t Tree_Pieces = 0x38, Tree_Order = 0x140, Tree_Kind = 0x240, Tree_Ordered = 0x24a, Tree_Fallen = 0x24c;
         int life = 0;
         if (s_Offsets == nullptr || !GetActorLifeValue(actor, life))
             return -1;
@@ -1952,12 +2009,11 @@ namespace coop::game {
             return -5; /* stam, stronk of niet om te hakken : het spel zou er geen stronk voor maken */
         if (Peek<std::uint32_t>(actor + Actor_NoFall) != 0)
             return -6; /* het spel weigert de val dan zelf ook */
-        if (life <= 0 || Peek<std::uint8_t>(tree + Tree_Fallen) != 0)
+        if (Peek<std::uint8_t>(tree + Tree_Ordered) != 0 || Peek<std::uint8_t>(tree + Tree_Fallen) != 0)
             return 0;
         if (checkOnly)
             return 1;
-        const auto fnLife = Peek<std::uintptr_t>(Peek<std::uintptr_t>(actor) + 87 * sizeof(std::uintptr_t)); /* nagekeken in GetActorLifeValue */
-        *reinterpret_cast<std::int32_t*>(reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor)) = 0;
+        *reinterpret_cast<std::uint8_t*>(tree + Tree_Order) = 1;
         return 1;
     }
 
@@ -1971,6 +2027,53 @@ namespace coop::game {
             /* L'emplacement peut etre dans les donnees de main (pas dans le tas) : lisibilite seulement. */
             const auto mgr = slot != 0 && CanRead(slot, 8) ? Peek<std::uintptr_t>(slot) : 0;
             return mgr != 0 && CanRead(mgr, ItemListCount + 8) ? mgr : 0;
+        }
+    }
+
+    bool IsCooked(int type, const char* name) {
+        return type == 8 && std::strncmp(name, "Item_Cook_", 10) == 0;
+    }
+
+    bool ReadPouchItem(std::uintptr_t item, PouchEntry& e) {
+        if (item == 0 || !CanRead(item, 0xa8))
+            return false;
+        e = PouchEntry {};
+        e.m_Item = item;
+        e.m_Type = Peek<std::int32_t>(item + 0x18);
+        e.m_Value = Peek<std::int32_t>(item + 0x20);
+        e.m_Equipped = Peek<std::uint8_t>(item + 0x24) != 0;
+        e.m_InInventory = Peek<std::uint8_t>(item + 0x25) != 0;
+        e.m_Bonus.m_Value = Peek<std::int32_t>(item + 0x80);
+        e.m_Bonus.m_Flags = Peek<std::uint32_t>(item + 0x88);
+        const auto str = Peek<std::uintptr_t>(item + 0x30);
+        if (str != 0 && CanRead(str, sizeof(e.m_Name))) {
+            std::memcpy(e.m_Name, reinterpret_cast<const void*>(str), sizeof(e.m_Name) - 1);
+            e.m_Name[sizeof(e.m_Name) - 1] = '\0';
+        }
+        if (IsCooked(e.m_Type, e.m_Name)) {
+            /* main+0xd92f34 schrijft effect en sterkte als hele getallen in een float. */
+            e.m_Cook.m_Hearts = Peek<std::int32_t>(item + 0x80);
+            e.m_Cook.m_Seconds = Peek<std::int32_t>(item + 0x84);
+            e.m_Cook.m_Price = Peek<std::int32_t>(item + 0x88);
+            e.m_Cook.m_Effect = static_cast<std::int32_t>(Peek<float>(item + 0x8c));
+            e.m_Cook.m_Level = static_cast<std::int32_t>(Peek<float>(item + 0x90));
+        }
+        return true;
+    }
+
+    void ReadIngredients(std::uintptr_t item, char (&out)[CookIngredients][48]) {
+        std::memset(out, 0, sizeof(out));
+        if (item == 0 || !CanRead(item, 0xa8))
+            return;
+        const int count = Peek<std::int32_t>(item + 0x98);
+        const auto list = Peek<std::uintptr_t>(item + 0xa0);
+        if (count < 1 || count > CookIngredients || list == 0 || !CanRead(list, count * sizeof(std::uintptr_t)))
+            return;
+        for (int i = 0; i < count; i++) {
+            const auto string = Peek<std::uintptr_t>(list + i * sizeof(std::uintptr_t));
+            const auto text = string != 0 && CanRead(string, 0x10) ? Peek<std::uintptr_t>(string + 8) : 0;
+            if (text != 0 && CanRead(text, sizeof(out[i])))
+                std::memcpy(out[i], reinterpret_cast<const void*>(text), sizeof(out[i]) - 1);
         }
     }
 
@@ -2000,18 +2103,8 @@ namespace coop::game {
             const std::uintptr_t item = node - 8;
             const int type = Peek<std::int32_t>(item + 0x18);
             if (type >= 0 && type < 32 && (typeMask & (1u << type)) != 0 && n < max) {
-                PouchEntry& e = out[n++];
-                e = PouchEntry {};
-                e.m_Type = type;
-                e.m_Value = Peek<std::int32_t>(item + 0x20);
-                e.m_Equipped = Peek<std::uint8_t>(item + 0x24) != 0;
-                e.m_Bonus.m_Value = Peek<std::int32_t>(item + 0x80);
-                e.m_Bonus.m_Flags = Peek<std::uint32_t>(item + 0x88);
-                const auto str = Peek<std::uintptr_t>(item + 0x30);
-                if (str != 0 && CanRead(str, sizeof(e.m_Name))) {
-                    std::memcpy(e.m_Name, reinterpret_cast<const void*>(str), sizeof(e.m_Name) - 1);
-                    e.m_Name[sizeof(e.m_Name) - 1] = '\0';
-                }
+                if (ReadPouchItem(item, out[n]))
+                    n++;
             }
             node = Peek<std::uintptr_t>(node + 8);
         }
@@ -2531,6 +2624,133 @@ namespace coop::game {
         return done;
     }
 
+    namespace {
+        /* Adressen van 1.9.0, gelezen in dumps/main_1.9.0.bin op 2026-12-22 (nog niet in het spel gezien). */
+        constexpr std::uintptr_t PouchLock = 0xeaff08, PouchUnlock = 0xeaff18;   /* zie SavePouchToGameData */
+        constexpr std::uintptr_t PouchUpdateInfo = 0xd90898;     /* updateInventoryInfo(mgr, lijst) */
+        constexpr std::uintptr_t PouchSave = 0xd92954;           /* saveToGameData(mgr, lijst) ; slaat +0x25 == 0 over */
+        constexpr std::uintptr_t PouchRemoveUnused = 0xd97f68;   /* removeItemsNotInInventory(mgr), neemt zelf het slot */
+        constexpr std::uintptr_t PouchCannotGet = 0xd91198;      /* cannotGetItem(mgr, naam, aantal) */
+        constexpr std::uintptr_t PouchCookItemGet = 0xd92e3c;    /* cookItemGet(mgr, CookItem) */
+        constexpr std::uintptr_t PouchLastAdded = 0x44488;
+        constexpr std::uintptr_t PouchGrabbed = 0x444a0;         /* 5 x 0x10 : PouchItem*, twee bytes */
+        constexpr std::uintptr_t PouchForQuest = 0x447d8;
+        constexpr std::uintptr_t PouchStringVtable = 0x1d66260;
+
+        struct PouchString {
+            std::uintptr_t m_Vtable = 0;
+            const char* m_Str = "";
+        };
+
+        /* CookItem van het spel (0x228) : naam, 5 ingredienten van 0x58, leven, tijd, prijs, effect, sterkte. */
+        struct CookItem {
+            PouchString m_Name;
+            std::uint8_t m_Pad[0x48] = {};
+            struct Ingredient {
+                PouchString m_Name;
+                std::uint8_t m_Pad[0x48] = {};
+            } m_Ingredients[CookIngredients];
+            float m_Life = 0.0f;           /* +0x210 */
+            std::int32_t m_Time = 0;
+            std::int32_t m_Price = 0;
+            std::int32_t m_Effect = -1;    /* +0x21c */
+            float m_Level = 0.0f;
+            std::uint32_t m_Critical = 0;
+        };
+        static_assert(sizeof(CookItem) == 0x228 && offsetof(CookItem, m_Life) == 0x210);
+    }
+
+    TakeResult TakePouchItem(const PouchEntry& want, int count, bool cleanup) {
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        if (count < 1 || mgr == 0 || !CanRead(mgr + PouchGrabbed, 5 * 0x10))
+            return TakeResult::Missing;
+        const std::uintptr_t head = mgr + ItemList, base = MainBase();
+        const bool cooked = IsCooked(want.m_Type, want.m_Name);
+        const bool stack = want.m_Type == 2 || want.m_Type == 7 || (want.m_Type == 8 && !cooked);
+        TakeResult result = TakeResult::Missing;
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + PouchLock)(mgr + 0x28);
+        const int entries = Peek<std::int32_t>(mgr + ItemListCount);
+        const bool sane = entries >= 0 && entries <= 1000 && Peek<std::int32_t>(mgr + ItemListCount + 4) == 8;
+        std::uintptr_t node = sane ? Peek<std::uintptr_t>(head + 8) : head;
+        for (int guard = 0; result != TakeResult::Taken && node != head && guard <= entries; guard++) {
+            PouchEntry e;
+            if (node == 0 || !ReadPouchItem(node - 8, e))
+                break;
+            const std::uintptr_t item = node - 8;
+            node = Peek<std::uintptr_t>(node + 8);
+            if (!e.m_InInventory || e.m_Type != want.m_Type || std::strcmp(e.m_Name, want.m_Name) != 0)
+                continue;
+            if (stack ? e.m_Value - (e.m_Equipped ? 1 : 0) < count
+                      : e.m_Equipped || (cooked ? !(e.m_Cook == want.m_Cook) : e.m_Value != want.m_Value)
+                            || (want.m_Type <= 3 && (e.m_Bonus.m_Flags != want.m_Bonus.m_Flags || e.m_Bonus.m_Value != want.m_Bonus.m_Value)))
+                continue;
+            bool held = false;
+            for (int i = 0; i < 5; i++)
+                held |= Peek<std::uintptr_t>(mgr + PouchGrabbed + i * 0x10) == item;
+            if (held) {
+                result = TakeResult::Held;
+                continue;
+            }
+            const int left = stack ? e.m_Value - count : 0;
+            *reinterpret_cast<std::int32_t*>(item + 0x20) = left;
+            if (left == 0) {
+                *reinterpret_cast<std::uint8_t*>(item + 0x24) = 0;
+                *reinterpret_cast<std::uint8_t*>(item + 0x25) = 0;
+            }
+            reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(base + PouchUpdateInfo)(mgr, head);
+            reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(base + PouchSave)(mgr, head);
+            result = TakeResult::Taken;
+        }
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + PouchUnlock)(mgr + 0x28);
+        if (result == TakeResult::Taken && cleanup)
+            reinterpret_cast<int (*)(std::uintptr_t)>(base + PouchRemoveUnused)(mgr);
+        return result;
+    }
+
+    bool CannotGetItem(const char* name, int count) {
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        const auto vtable = Peek<std::uintptr_t>(MainBase() + PouchStringVtable);
+        if (mgr == 0 || vtable == 0)
+            return true;
+        const PouchString str { vtable + 0x10, name };
+        return reinterpret_cast<bool (*)(std::uintptr_t, const PouchString&, int)>(MainBase() + PouchCannotGet)(mgr, str, count);
+    }
+
+    bool IsPouchTemporary() {
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        return mgr != 0 && CanRead(mgr + PouchForQuest, 1) && Peek<std::uint8_t>(mgr + PouchForQuest) != 0;
+    }
+
+    bool AddCookedItem(const char* name, const CookData& cook, const char (&ingredients)[CookIngredients][48], int& before, int& after) {
+        before = after = -1;
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        const auto vtable = Peek<std::uintptr_t>(MainBase() + PouchStringVtable);
+        if (mgr == 0 || vtable == 0)
+            return false;
+        CookItem item;
+        item.m_Name = { vtable + 0x10, name };
+        for (int i = 0; i < CookIngredients; i++)
+            item.m_Ingredients[i].m_Name = { vtable + 0x10, ingredients[i] };
+        item.m_Life = static_cast<float>(cook.m_Hearts);
+        item.m_Time = cook.m_Seconds;
+        item.m_Price = cook.m_Price;
+        item.m_Effect = cook.m_Effect;
+        item.m_Level = static_cast<float>(cook.m_Level);
+        before = Peek<std::int32_t>(mgr + ItemListCount);
+        reinterpret_cast<void (*)(std::uintptr_t, const CookItem&)>(MainBase() + PouchCookItemGet)(mgr, item);
+        after = Peek<std::int32_t>(mgr + ItemListCount);
+        return true;
+    }
+
+    void SetLastAddedValue(const char* name, int value) {
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        PouchEntry e;
+        if (mgr == 0 || !CanRead(mgr + PouchLastAdded, 8) || !ReadPouchItem(Peek<std::uintptr_t>(mgr + PouchLastAdded), e)
+            || std::strcmp(e.m_Name, name) != 0 || e.m_Value == value)
+            return;
+        *reinterpret_cast<std::int32_t*>(e.m_Item + 0x20) = value;
+    }
+
 #ifdef COOP_TEST_REMOVE_EQUIPPED
     /* Essai (NOTES 6.06) : retire l'arme equipee (type 0) par le meme chemin que le doublon d'un ramassage simultane. */
     void DebugRemoveEquippedWeapon() {
@@ -2957,6 +3177,54 @@ namespace coop::game {
         const auto actor = access.m_Actor;
         reinterpret_cast<void (*)(Access*)>(MainBase() + 0x1126464)(&access);
         return actor;
+    }
+
+    bool ReadBone(std::uintptr_t actor, const char* name, Bone& bone, float rel[12]) {
+        constexpr std::uintptr_t GotSafeStringVtable = 0x1d66260;
+        if (s_Offsets == nullptr || actor == 0)
+            return false;
+        const auto models = Peek<std::uintptr_t>(actor + 0x4e0);
+        if (!LooksLikeHeapPtr(models) || Peek<int>(models + 0x38) <= 0)
+            return false;
+        const auto list = Peek<std::uintptr_t>(models + 0x40);
+        const auto holder = LooksLikeHeapPtr(list) ? Peek<std::uintptr_t>(list) : 0;
+        const auto unit = LooksLikeHeapPtr(holder) ? Peek<std::uintptr_t>(holder) : 0;
+        if (!LooksLikeHeapPtr(unit))
+            return false;
+        const auto vtable = Peek<std::uintptr_t>(unit);
+        const auto inMain = [](std::uintptr_t p) { return p >= MainBase() && p < MainBase() + 0x1f00000; };
+        if (!inMain(vtable))
+            return false;
+        if (bone.m_Models != models || bone.m_Unit != unit || bone.m_Name != name) {
+            const auto find = Peek<std::uintptr_t>(vtable + 0x38);
+            const auto stringVtable = Peek<std::uintptr_t>(MainBase() + GotSafeStringVtable);
+            if (!inMain(find) || stringVtable == 0)
+                return false;
+            struct SafeString {
+                std::uintptr_t m_Vtable;
+                const char* m_Str;
+            } str { stringVtable + 0x10, name };
+            bone.m_Index = reinterpret_cast<int (*)(std::uintptr_t, const SafeString*)>(find)(unit, &str);
+            bone.m_Models = models;
+            bone.m_Unit = unit;
+            bone.m_Name = name;
+        }
+        const auto read = Peek<std::uintptr_t>(vtable + 0x70);
+        if (bone.m_Index < 0 || !inMain(read))
+            return false;
+        alignas(16) float world[12] = {};
+        reinterpret_cast<void (*)(std::uintptr_t, float*, int)>(read)(unit, world, bone.m_Index);
+        const float* a = reinterpret_cast<const float*>(models + 0x58);
+        const float t[3] = { world[3] - a[3], world[7] - a[7], world[11] - a[11] };
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++)
+                rel[r * 4 + c] = a[r] * world[c] + a[4 + r] * world[4 + c] + a[8 + r] * world[8 + c];
+            rel[r * 4 + 3] = a[r] * t[0] + a[4 + r] * t[1] + a[8 + r] * t[2];
+        }
+        for (int i = 0; i < 12; i++)
+            if (!(rel[i] > -5.0f && rel[i] < 5.0f)) /* ook NaN */
+                return false;
+        return true;
     }
 
     bool PlayActorSequence(std::uintptr_t actor, const char* name, int slot) {

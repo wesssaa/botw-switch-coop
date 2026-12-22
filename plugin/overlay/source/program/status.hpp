@@ -7,9 +7,7 @@
 
 /*
  * Cœurs des joueurs : chacun envoie sa vie (quarts de cœur) et son maximum (message HP, 1 fois
- * par seconde) ; quand le partenaire tombe a un quart de ses cœurs ou a 2 cœurs, un bandeau le
- * dit, avec la distance (une fois, jusqu'a ce qu'il repasse au-dessus de 40 %, et au plus toutes
- * les 30 s). Idee et seuils d'apres botw-coop (README, « Partner hearts »).
+ * par seconde), pour la barre au-dessus de son Link (partner_ui.cpp) et le sauvetage (revive.cpp).
  */
 namespace coop::status {
 
@@ -45,7 +43,8 @@ namespace coop::status {
     /*
      * Repas partages (NOTES 5.39) : une hausse de vie pendant que l'heure du monde est figee (menu
      * ouvert : on mange depuis l'inventaire, d'apres botw-coop, « pause menu stops the world ») est
-     * un repas ; le gain est envoye au partenaire (MEAL <quarts>), qui est soigne d'autant.
+     * un repas ; le gain est envoye au partenaire (MEAL <quarts>), qui est soigne d'autant. Standaard UIT (gebruiker
+     * 22-12-2026) : zonder meal_share=1 sturen we niets, en een MEAL van een oudere partner telt niet.
      */
     inline std::atomic<int> g_PendingMealOut { 0 };  /* fil du jeu -> fil reseau, quarts a envoyer */
     inline std::atomic<int> g_PendingMealIn { 0 };   /* fil reseau -> fil du jeu, quarts a ajouter */

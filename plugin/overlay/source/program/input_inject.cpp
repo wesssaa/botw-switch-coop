@@ -13,6 +13,7 @@
 #include "campfire.hpp"
 #include "fire.hpp"
 #include "ice.hpp"
+#include "rune_share.hpp"
 #include "switches.hpp"
 #include "trees.hpp"
 #include "vanish.hpp"
@@ -28,6 +29,7 @@
 #include "dialogue.hpp"
 #include "dynsym.hpp"
 #include "enemy_life.hpp"
+#include "enemy_presence.hpp"
 #include "night_enemies.hpp"
 #include "flags.hpp"
 #include "objects.hpp"
@@ -38,6 +40,7 @@
 #include "tpa.hpp"
 #include "rupees.hpp"
 #include "item_share.hpp"
+#include "quest_share.hpp"
 #include "game.hpp"
 #include "remote_actor.hpp"
 #include "session.hpp"
@@ -186,7 +189,51 @@ namespace coop::input_inject {
 
         std::atomic<std::uint64_t> s_MinusMs { 0 };
 
-        void OnPadRead(NpadState* states, int count, const char* style = "?") {
+        /*
+         * Het spel leest elk beeld alle spelers (1 tot 8 en handheld) en stijlen, en meer dan een daarvan kan verbonden
+         * zijn (twee controllers ingesteld, of een controller en handheld). Werden die los van elkaar bekeken, dan brak de
+         * tweede, met de knop los, elk beeld het vasthouden op de eerste af. Daarom : de laatste stand per controller, en
+         * alle knoppen samen naar de filters.
+         */
+        struct Pad {
+            char          m_Style = 0;       /* 0 = vrij */
+            std::uint32_t m_Id = 0;
+            std::uint64_t m_Buttons = 0, m_Ms = 0;
+        };
+        Pad s_Pads[12];
+        const Pad* s_StickPad = nullptr;     /* waar een stick het laatst ingedrukt werd : daar gaat een klik terug */
+
+        Pad* FindPad(char style, std::uint32_t id, bool add) {
+            for (auto& p : s_Pads)
+                if (p.m_Style == style && p.m_Id == id)
+                    return &p;
+            for (auto& p : s_Pads)
+                if (add && p.m_Style == 0) {
+                    p.m_Style = style;
+                    p.m_Id = id;
+                    Logging.Log("[botw-coop] input : verbonden controller, stijl %c, speler-id %u", style, id);
+                    return &p;
+                }
+            return nullptr;
+        }
+
+        /* Knoppen van alle verbonden controllers samen, met deze lezing erin. */
+        std::uint64_t MergePads(Pad* pad, std::uint64_t buttons) {
+            constexpr std::uint64_t StaleMs = 1000, Sticks = 0x30;
+            const std::uint64_t now = coop::clock::NowMs();
+            if (pad != nullptr) {
+                pad->m_Buttons = buttons;
+                pad->m_Ms = now;
+                if ((buttons & Sticks) != 0)
+                    s_StickPad = pad;
+            }
+            for (const auto& p : s_Pads)
+                if (now - p.m_Ms < StaleMs)
+                    buttons |= p.m_Buttons;
+            return buttons;
+        }
+
+        void OnPadRead(NpadState* states, int count, std::uint32_t id, const char* style = "?") {
             (void)style;
             s_Calls++;
             const std::uint32_t now = NowMs();
@@ -225,32 +272,36 @@ namespace coop::input_inject {
                 }
                 s_PrevUs = t0;
 
-#ifdef COOP_PERF_DETAIL
-                /* Essai : temps de chaque module, cumule et journalise avec le bilan "perf". */
+                /* Temps de chaque module : de duurste drie bij een piek (altijd), en alles met het bilan "perf"
+                   (COOP_PERF_DETAIL). */
                 enum Part {
-                    Start, Anim, Notify, Warp, Status, Gear, Weapons, Bombs, Fire, Ice, Switches, Vanish,
-                    Torches, Gyro, SwitchAI, Remote, World, Flags, Enemies, Cutscenes, Beast, Objects,
-                    MapMarker, MapShare, Pvp, ItemShare, PartCount,
+                    Start, Anim, Notify, Warp, Status, Gear, Weapons, Transfers, Bombs, Fire, Ice, Switches, Trees, Vanish,
+                    Probe, Torches, Gyro, SwitchAI, Runes, Remote, World, Flags, Night, Presence, Enemies, Cutscenes, Beast,
+                    Objects, MapMarker, MapShare, Pvp, ItemShare, Rest, PartCount,
                 };
                 static constexpr const char* s_PartNames[] = { "debut", "anim", "notify", "warp", "status",
-                    "armure", "armes", "bombes", "feu", "glace", "boutons", "destruction", "torches", "gyro",
-                    "ia", "distant", "monde", "drapeaux", "ennemis", "cinematiques", "creatures", "objets", "carte", "carte partagee", "elkaar raken", "kleding" };
+                    "armure", "armes", "geven", "bombes", "feu", "glace", "boutons", "bomen", "destruction", "wereldproef",
+                    "torches", "gyro", "ia", "runes", "distant", "monde", "drapeaux", "nachtvijanden", "vijandkopieen", "ennemis",
+                    "cinematiques", "creatures", "objets", "carte", "carte partagee", "elkaar raken", "kleding", "rest" };
                 static_assert(sizeof(s_PartNames) / sizeof(s_PartNames[0]) == PartCount);
+                std::uint32_t partNow[PartCount] = {};
+#ifdef COOP_PERF_DETAIL
                 static std::uint64_t s_PartUs[PartCount] = {};
                 static std::uint64_t s_PrevQueries = 0;
                 static std::uint64_t s_PartMax[PartCount] = {};
+#endif
                 std::uint64_t tPart = coop::clock::NowUs();
                 auto mark = [&](Part part) {
                     const std::uint64_t now2 = coop::clock::NowUs();
+                    partNow[part] = static_cast<std::uint32_t>(now2 - tPart);
+#ifdef COOP_PERF_DETAIL
                     if (now2 - tPart > s_PartMax[part])
                         s_PartMax[part] = now2 - tPart;
                     s_PartUs[part] += now2 - tPart;
+#endif
                     tPart = now2;
                 };
 #define COOP_PART(part) mark(Part::part)
-#else
-#define COOP_PART(part) ((void)0)
-#endif
                 coop::game::OnFrameStart();
 #ifdef COOP_REMOTE_PAD
                 coop::game::DropHoldOnFrame();
@@ -270,7 +321,9 @@ namespace coop::input_inject {
                 coop::vehicle::OnFrameLocal();
                 coop::horse::OnFrameLocal();
                 COOP_PART(Weapons);
+                coop::mail::OnFrame();
                 coop::transfers::OnFrame();
+                COOP_PART(Transfers);
                 coop::bombs::OnFrame();
                 COOP_PART(Bombs);
                 coop::fire::OnFrame();
@@ -281,15 +334,19 @@ namespace coop::input_inject {
                 coop::switches::OnFrame();
                 COOP_PART(Switches);
                 coop::trees::OnFrame();
+                COOP_PART(Trees);
                 coop::vanish::OnFrame();
-                coop::world_probe::OnFrame();
                 COOP_PART(Vanish);
+                coop::world_probe::OnFrame();
+                COOP_PART(Probe);
                 coop::torches::OnFrame();
                 COOP_PART(Torches);
                 coop::gyro::OnFrame();
                 COOP_PART(Gyro);
                 coop::switch_ai::OnFrame();
                 COOP_PART(SwitchAI);
+                coop::rune_share::OnFrame(); /* voor de pop (straal) en voor enemy_life (wie leidt een voorwerp) */
+                COOP_PART(Runes);
                 coop::remote_actor::OnFrame();
                 coop::vehicle::OnFrameParked();
                 coop::horse::OnFrameParked();
@@ -300,6 +357,9 @@ namespace coop::input_inject {
                 coop::flags::OnFrame();
                 COOP_PART(Flags);
                 coop::night_enemies::OnFrame();
+                COOP_PART(Night);
+                coop::enemy_presence::OnFrame();
+                COOP_PART(Presence);
                 coop::enemy_life::OnFrame();
                 COOP_PART(Enemies);
                 coop::cutscene::OnFrame();
@@ -316,15 +376,32 @@ namespace coop::input_inject {
                 coop::pvp::OnFrame();
                 COOP_PART(Pvp);
                 coop::item_share::OnFrame();
+                coop::quest_share::OnFrame();
                 COOP_PART(ItemShare);
                 coop::tpa::OnFrame();
                 coop::rupees::OnFrame();
+                COOP_PART(Rest);
 #if defined(COOP_TEST_RUTA) && defined(COOP_REMOTE_PAD)
                 coop::ruta_telemetry::OnFrame();
 #endif
 #undef COOP_PART
 
                 const std::uint64_t spent = coop::clock::NowUs() - t0;
+                /* Een piek : welke modules, en of het steeds hetzelfde beeld van de ronde van zes is. */
+                static std::uint64_t s_Tick = 0, s_SpikeLogUs = 0, s_Spikes = 0;
+                s_Tick++;
+                if (spent > 5000 && ++s_Spikes != 0 && t0 - s_SpikeLogUs > 10000000) {
+                    int top[3] = { 0, 0, 0 };
+                    for (int& best : top) {
+                        for (int i = 0; i < PartCount; i++)
+                            if (partNow[i] > partNow[best])
+                                best = i;
+                        Logging.Log("[botw-coop] perf (piek) : %s %u us van %lu us, beeld %lu van 6, %lu pieken tot nu toe", s_PartNames[best],
+                            partNow[best], spent, s_Tick % 6, s_Spikes);
+                        partNow[best] = 0;
+                    }
+                    s_SpikeLogUs = t0;
+                }
                 s_SumUs += spent;
                 if (spent > s_MaxUs)
                     s_MaxUs = spent;
@@ -722,23 +799,29 @@ namespace coop::input_inject {
                puis appliquee au bit du stick gauche de tous les etats rendus. */
             /* Seulement pour un style de manette connecte (bit 0 de m_Attributes, HidNpadAttribute
                IsConnected de libnx) : les styles inutilises ont le bouton relache et casseraient le maintien. */
-            if (states != nullptr && count > 0 && (states[0].m_Attributes & 1) != 0) {
+            const bool connected = states != nullptr && count > 0 && (states[0].m_Attributes & 1) != 0;
+            Pad* pad = FindPad(style[0], id, connected);
+            if (!connected && pad != nullptr)
+                pad->m_Buttons = 0;
+            if (connected) {
                 constexpr std::uint64_t StickL = 0x10;
-                const std::uint64_t buttons = states[0].m_Buttons;
+                const std::uint64_t buttons = MergePads(pad, states[0].m_Buttons);
                 const std::uint64_t filtered = coop::transfers::FilterPad(buttons);
                 const std::uint64_t withheld = buttons & ~filtered;
                 constexpr std::uint64_t StickR = 0x20;
-                const std::uint64_t ls = coop::warp::FilterPad(filtered) & StickL;
+                std::uint64_t ls = coop::warp::FilterPad(filtered) & StickL;
                 /* Rechter stick lang ingedrukt : tpahere / nee zeggen (tpa.hpp). */
-                const std::uint64_t rs = coop::tpa::FilterPad(filtered) & StickR;
+                std::uint64_t rs = coop::tpa::FilterPad(filtered) & StickR;
+                if (pad != s_StickPad)
+                    ls = rs = 0;
                 for (int j = 0; j < count; j++)
                     states[j].m_Buttons = (states[j].m_Buttons & ~(withheld | StickL | StickR)) | ls | rs;
                 /* ZR (boog spannen) : elkaar raken zoekt dan naar afgeschoten pijlen. De animatie heet in het spel
                    niet "BowCharge" in vak 0, dus de knop is de betrouwbare aanwijzing. */
                 constexpr std::uint64_t ButtonZR = 0x200, ButtonZL = 0x100;
-                if ((states[0].m_Buttons & ButtonZL) == 0 && coop::anim_state::g_LocalGuard.load(std::memory_order_relaxed))
+                if ((filtered & ButtonZL) == 0 && coop::anim_state::g_LocalGuard.load(std::memory_order_relaxed))
                     coop::anim_state::ReleaseGuard();
-                if ((states[0].m_Buttons & ButtonZR) != 0)
+                if ((filtered & ButtonZR) != 0)
                     coop::pvp::g_BowHeldMs.store(coop::clock::NowMs(), std::memory_order_relaxed);
             }
             (void)states;
@@ -750,13 +833,13 @@ namespace coop::input_inject {
             HOOK_DEFINE_TRAMPOLINE(name##State) {                                               \
                 static void Callback(NpadState* out, const std::uint32_t& id) {                 \
                     Orig(out, id);                                                              \
-                    OnPadRead(out, 1, #name);                                                   \
+                    OnPadRead(out, 1, id, #name);                                                   \
                 }                                                                               \
             };                                                                                  \
             HOOK_DEFINE_TRAMPOLINE(name##States) {                                              \
                 static int Callback(NpadState* out, int count, const std::uint32_t& id) {       \
                     const int n = Orig(out, count, id);                                         \
-                    OnPadRead(out, n, #name);                                                   \
+                    OnPadRead(out, n, id, #name);                                                   \
                     return n;                                                                   \
                 }                                                                               \
             };

@@ -19,23 +19,24 @@
  *   vanish=0                     coupe le partage des objets detruits (actif par defaut)
  *   trees=0                      omgehakte bomen niet delen (standaard aan)
  *   raft=0|1                     vlotten delen (standaard uit, in de testbouw aan)
+ *   rune_share=0                Magnesis en Stasis van de partner niet meedoen (rune_share.hpp ; standaard wel)
  *   partner_enemy_safe=0         een vijand die alleen boos is op de partner mag onze Link hier toch raken (standaard niet)
  *   enemy_anim=0|1|2             animations des ennemis (voir g_EnemyAnim)
+ *   enemy_copies=0               geen kopie van een kaartvijand die alleen bij de partner bestaat (standaard wel)
  *   night_enemies=1              skeletten en Yiga zonder kaartnummer delen (standaard uit, nog niet getest)
  *   cutscene=0                   coupe les cinematiques partagees ; cutscene_range=<metres> (50 par defaut)
  *   dialogue=0|1|2               conversations de PNJ : individuelles, invitation, partagees (2 par defaut)
  *   beast_rotate=0               coupe le partage de l'inclinaison des Creatures divines
- *   partner_range=<metres>       distance de creation du Link du partenaire (250 par defaut)
+ *   partner_range=<metres>       distance de creation du Link du partenaire (500 par defaut)
  *   cutscene_tp=0                le partenaire trop loin ne rejoint pas le joueur pour une cinematique
  *   rewards=0                    pas d'embleme ni de competence donnes a la reception de la progression
- *   share_groups=1,2,6           groupes de drapeaux partages (liste blanche, voir plus bas) ;
- *                                4 = coffres (inactif : un coffre chacun), 6 = Koroks,
+ *   share_groups=1,2,5,6,8       groupes de drapeaux partages (liste blanche, voir plus bas) ;
+ *                                4 = coffres (jamais partages : un coffre chacun, 2026-12-22), 6 = Koroks,
  *                                7 = receptacles de coeur (inactif : un chacun)
  *   revive=0                     coupe le sauvetage par le partenaire (actif par defaut)
  *   revive_delay=120             secondes entre deux sauvetages par le partenaire
- *   revive_range=150             distance maximale du partenaire, en metres
  *   far_jump=0                   geen sprong naar een partner op 250 tot 1100 m, alleen reizen (warp.cpp ; standaard 1)
- *   meal=0                       coupe les repas partages (actifs par defaut)
+ *   meal_share=1                 partage les repas (coupe par defaut)
  *   partner_hud_ingame=0         de partner niet in het spel tonen (pauzemenu, minimap, levensbalk ; standaard 1)
  *   password=texte               mot de passe de la session, le meme que relay.py --password
  *                                (63 caracteres au plus, sans espace)
@@ -61,19 +62,15 @@ namespace coop::config {
     inline bool g_PlacedFireSync = false;
     /* NOTES 6.25 : piliers de glace de Cryonis partages (ice=0 pour le couper). */
     inline bool g_IceSync = true;
+    inline bool g_RuneShare = true;
     /* NOTES 6.27 : interrupteurs au sol partages (switch=0 pour le couper). */
     inline bool g_SwitchSync = true;
     /* NOTES 6.28 : objets de carte detruits partages (vanish=0 pour le couper). */
     inline bool g_VanishSync = true;
     /* Omgehakte bomen gedeeld (trees.hpp ; trees=0 zet het uit). */
     inline bool g_TreeSync = true;
-    /* De boom van de ander valt hier om, met stam en stronk (tree_fall=1), in plaats van te verdwijnen. Nog niet in het
-       spel gezien : alleen in de testbouw standaard aan. */
-#ifdef COOP_TEST_KIT
+    /* De boom van de ander valt hier om, met stam en stronk ; tree_fall=0 : hij verdwijnt gewoon. */
     inline bool g_TreeFall = true;
-#else
-    inline bool g_TreeFall = false;
-#endif
     /* Vlotten gedeeld (enemy_life.cpp, UpdateRaft). Het bijsturen van een vlot met zeil is nog niet in het spel gezien :
        alleen in de testbouw standaard aan, anders raft=1. */
 #ifdef COOP_TEST_KIT
@@ -89,6 +86,8 @@ namespace coop::config {
     inline bool g_SwitchAiSync = true;
     /* Vijanden zonder kaartnummer gedeeld (night_enemies.hpp). Uit tot de proef in het spel goed is. */
     inline bool g_NightEnemies = false;
+    /* Kaartvijand die alleen bij de partner bestaat : kopie bij ons (enemy_presence.hpp). */
+    inline bool g_EnemyCopies = true;
 
     /*
      * Animations des ennemis (message EAS, NOTES 5.56) : 0 = rien ; 1 = celui qui fait foi annonce
@@ -124,9 +123,10 @@ namespace coop::config {
     inline bool g_BeastIntercycle = false;
 #endif
 
-    /* Distance maximale a laquelle le Link du partenaire est cree (remote_actor.cpp, NOTES 5.61). */
+    /* Distance maximale a laquelle le Link du partenaire est cree (remote_actor.cpp, NOTES 5.61). 22-12-2026 : verdubbeld van
+       250 naar 500 m op verzoek van de gebruiker ; hij verdwijnt pas 10 % verder weer (parked.hpp, KeepFactor). */
 #ifndef COOP_PARTNER_RANGE
-#define COOP_PARTNER_RANGE 250
+#define COOP_PARTNER_RANGE 500
 #endif
     inline int g_PartnerRangeM = COOP_PARTNER_RANGE;
     /* Link du partenaire retire pendant un evenement du jeu local (dialogue, cinematique, coffre) et
@@ -144,12 +144,15 @@ namespace coop::config {
     inline bool g_ShareRewards = true;
 
     /* Sauvetage par le partenaire (revive.cpp, NOTES 5.37) : a la mort, si ni fee ni Grace de Mipha
-       ne sauvent Link et que le partenaire est en jeu, vivant et a moins de g_ReviveRangeM, Link
-       repart avec 3 cœurs ; au plus une fois toutes les g_ReviveDelayS secondes. */
+       ne sauvent Link et que le partenaire est connecte et vivant, ou qu'il soit, Link repart avec 3 cœurs. Le sauveur
+       attend ensuite 120 s (compte par le relais ; g_ReviveDelayS seulement avec un relais plus ancien). */
     inline bool g_Revive = true;
 
-    /* Repas partages (status.cpp, NOTES 5.39) : un repas mange par l'un soigne aussi l'autre. */
-    inline bool g_Meal = true;
+    /* Repas partages (status.cpp, NOTES 5.39) : un repas mange par l'un soigne aussi l'autre. Standaard uit (meal_share=1 zet het aan). */
+    inline bool g_Meal = false;
+    /* extra_messages=1 : ook meldingen over wat de partner doet (liet vallen, pakte op, praat met, filmpje) in beeld.
+       Standaard uit : dan alleen in het logboek (notify::TagExtra). */
+    inline bool g_ExtraMessages = false;
     /* Partenaire montre sur la carte par un tampon (map_marker.hpp). */
     inline bool g_Map = true;
     /* minimap_edge= : afstand (m) waarop de partner als punt aan de rand van de minimap blijft staan. */
@@ -158,10 +161,10 @@ namespace coop::config {
     inline bool g_StarterKit = false;
     /* share_map=0 : ne pas partager tampons et punaises de la carte (map_share.hpp). */
     inline bool g_MapShare = true;
-    /* pvp=0 : de spelers kunnen elkaar niet raken (pvp.hpp). Standaard aan. */
-    inline bool g_Pvp = true;
     /* share_armor=0 : kleding die de een krijgt, niet ook aan de ander geven (item_share.hpp). Standaard aan. */
     inline bool g_ShareArmor = true;
+    /* Unieke sleutelvoorwerpen voor allebei (item_share_rules.hpp). */
+    inline bool g_ShareKeyItems = true;
     /* tp_consent=0 : linker stick lang ingedrukt teleporteert meteen, zonder de ander te vragen (tpa.hpp). Standaard 1. */
     inline bool g_TpConsent = true;
     /* Partner op 250 tot 1100 m -> een sprong recht naar hem toe, met Link vastgehouden tot de grond geladen is
@@ -185,10 +188,9 @@ namespace coop::config {
     /* Panneau de bureau optionnel : port UDP sur la boucle locale Windows (0 : désactivé). */
     inline std::atomic<std::uint16_t> g_DesktopHudPort { 0 };
     inline int g_ReviveDelayS = 120;
-    inline int g_ReviveRangeM = 150;
 
     /* Groupes de drapeaux actifs (bit n = groupe n). Par defaut 1 et 2. */
-    inline std::uint32_t g_ShareGroups = (1u << 1) | (1u << 2) | (1u << 6) | (1u << 8); /* 6 : Koroks ; 8 : enigmes des Creatures divines */
+    inline std::uint32_t g_ShareGroups = (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 10); /* 5 : queststappen ; 6 : Koroks ; 8 : enigmes des Creatures divines ; 10 : komt vanzelf terug */
 
     /* Nombre d'entrees de la liste blanche lues (0 : fichier absent ou invalide). */
     inline int g_SyncFlagCount = 0;

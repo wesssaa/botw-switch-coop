@@ -8,9 +8,12 @@
 #include "dynsym.hpp"
 #include "game.hpp"
 #include "ice.hpp"
+#include "rune_share.hpp"
 #include "input_inject.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
+#include "menu_give.hpp"
+#include "map_arrow.hpp"
 #include "partner_ui.hpp"
 #include "player_damage.hpp"
 #include "revive.hpp"
@@ -54,11 +57,15 @@ extern "C" void exl_main(void* x0, void* x1) {
         /* Inclinaison des Creatures divines partagee. */
         coop::beast_rotate::Install();
         coop::ice::Install();
+        coop::rune_share::Install();
         /* Valrichting van omgehakte bomen. */
         coop::trees::Install();
         coop::champion_fx::Install();
         /* Partner in het pauzemenu, bij de minimap en als levensbalk boven zijn Link (partner_hud_ingame=). */
         coop::partner_ui::Install();
+        coop::map_arrow::Install();
+        /* Voorwerpen geven vanuit het inventarismenu. */
+        coop::menu_give::Install();
         /* Treffer van de partner als echte klap van het spel (schrik/omvallen, leven, onkwetsbaarheidstijd). */
         coop::player_damage::Install();
     }

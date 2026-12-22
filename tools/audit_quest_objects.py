@@ -256,6 +256,14 @@ def quest_enemy_ids(result, units):
     return sorted(ids)
 
 
+def quest_steps(romfs):
+    """[(quest, vlag)] : de NextFlag van elke stap, uit Quest/QuestProduct.sbquestpack in TitleBG.pack."""
+    with open(os.path.join(romfs, "Pack", "TitleBG.pack"), "rb") as f:
+        sarc = oead.Sarc(f.read())
+    quests = _byml(bytes(sarc.get_file("Quest/QuestProduct.sbquestpack").data))
+    return [(str(q["Name"]), str(s["NextFlag"])) for q in quests for s in q["Steps"] if str(s["NextFlag"])]
+
+
 def main(romfs, aoc, tsv, out_tsv, out_inc=None):
     with open(tsv, encoding="utf-8") as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
@@ -269,6 +277,11 @@ def main(romfs, aoc, tsv, out_tsv, out_inc=None):
         for flag in sorted(result):
             reason, why, src, pos = result[flag]
             w.writerow([flag, f"{zlib.crc32(flag.encode()):08x}", reason, " ".join(why), src, pos])
+    # Queststappen voor build_sync_flags.py (groep 5), naast deze lijst.
+    with open(os.path.join(os.path.dirname(os.path.abspath(out_tsv)), "quest-steps.tsv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, delimiter="\t", lineterminator="\n")
+        w.writerow(["quest", "flag"])
+        w.writerows(quest_steps(romfs))
     if out_inc:
         hashes = sorted({zlib.crc32(flag.encode()) for flag in result})
         with open(out_inc, "w", encoding="utf-8", newline="\n") as f:

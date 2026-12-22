@@ -78,15 +78,17 @@ namespace coop::flags {
         std::uint32_t m_Hash;
         std::uint32_t m_Value; /* Change_* */
         bool m_Saved = false;  /* ontvangen uit de opgeslagen stand van de server (afzender 0) */
+        bool m_Live = false;   /* kwam binnen als FLAGL : net gebeurd, niet uit het blijvende geheugen */
     };
 
     /* Valeurs de Change::m_Value. */
     constexpr std::uint32_t Change_Set       = 1; /* drapeau definitif passe a 1 */
     constexpr std::uint32_t Change_MoonReset = 2; /* drapeau « lune de sang » revenu a 0 chez nous */
     constexpr std::uint32_t Change_MoonSet   = 3; /* drapeau « lune de sang » passe a 1 */
+    constexpr std::uint32_t Change_Live      = 4; /* voorwerp dat vanzelf terugkomt, hier net gepakt of kapot */
 
     /* File a un producteur et un consommateur, sans verrou. */
-    template <typename Message = Change>
+    template <typename Message = Change, std::uint32_t Capacity = 4096>
     class Queue {
     public:
         bool Push(const Message& c) {
@@ -108,7 +110,6 @@ namespace coop::flags {
         }
 
     private:
-        static constexpr std::uint32_t Capacity = 4096;
         Message m_Items[Capacity];
         std::atomic<std::uint32_t> m_Head { 0 };
         std::atomic<std::uint32_t> m_Tail { 0 };

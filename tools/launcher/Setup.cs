@@ -85,7 +85,7 @@ public sealed class Setup
         "/Actor/Pack/Npc_DungeonPriest001.sbactorpack", "/Actor/Pack/PauseMenuPlayer.sbactorpack",
         "/Actor/Pack/Armor_", "/Actor/Pack/Weapon_", "/Model/Armor_",
         "/Actor/Pack/GameROMMotorcycle.sbactorpack", "/Actor/Pack/Dm_PlayerStole2.sbactorpack",
-        "/Actor/Pack/PlayerStole2_Vagrant.sbactorpack",
+        "/Actor/Pack/PlayerStole2_Vagrant.sbactorpack", "/Actor/Pack/Item_Conductor.sbactorpack",
         "/Actor/Pack/GameRomHorse", "/Actor/Pack/Horse_Link_Mane",
         "/Actor/ActorInfo.product.sbyml", "/System/Resource/ResourceSizeTable.product.srsizetable",
         "/Event/Demo",
@@ -1054,7 +1054,9 @@ public sealed class Setup
             return info;
         try
         {
-            var json = JsonNode.Parse(File.ReadAllText(path));
+            // FileShare.Delete: de server vervangt dit bestand en mag niet op ons hoeven wachten.
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var json = JsonNode.Parse(file);
             info.Progress = json?["flags"]?.AsArray().Count ?? 0;
             info.MoonFlags = json?["moon_flags"]?.AsArray().Count ?? 0;
             info.Saved = File.GetLastWriteTime(path);
@@ -1067,6 +1069,55 @@ public sealed class Setup
         return info;
     }
 
+    /// <summary>
+    /// Nieuw co-op-spel: zet de gedeelde voortgang (partie-coop.*) opzij in een map met de datum. Er wordt niets gewist en
+    /// saves van Ryujinx blijven buiten beeld. Lukt een bestand niet, dan gaat alles terug. De server en het spel moeten uit
+    /// zijn (MainForm.NewCoopGame). Geeft de map, of null als er niets opzij te zetten was.
+    /// </summary>
+    public static string SetAsideCoopGame()
+    {
+        var parties = Path.GetDirectoryName(CoopSavePath)!;
+        var files = Directory.Exists(parties) ? Directory.GetFiles(parties, "partie-coop.*") : Array.Empty<string>();
+        if (files.Length == 0)
+            return null;
+        var name = Path.Combine(parties, $"oud-{DateTime.Now:yyyy-MM-dd_HH-mm-ss}");
+        var aside = name;
+        for (int i = 2; Directory.Exists(aside); i++)
+            aside = $"{name}-{i}";
+        Directory.CreateDirectory(aside);
+        var moved = new List<string>();
+        try
+        {
+            foreach (var file in files)
+            {
+                File.Move(file, Path.Combine(aside, Path.GetFileName(file)));
+                moved.Add(file);
+            }
+            return aside;
+        }
+        catch
+        {
+            foreach (var file in moved)
+                File.Move(Path.Combine(aside, Path.GetFileName(file)), file);
+            Directory.Delete(aside);   // alleen als hij leeg is
+            throw;
+        }
+    }
+
+    /// <summary>Maakt (of vervangt) een .lnk naar <paramref name="target"/>, via Windows zelf (WScript.Shell).</summary>
+    public static void WriteShortcut(string path, string target)
+    {
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!)!;
+        var link = shell.CreateShortcut(path);
+        link.TargetPath = target;
+        link.WorkingDirectory = Path.GetDirectoryName(target);
+        link.Save();
+    }
+
+    /// <summary>Luistert er op deze pc al een server van het spel (ook die van een andere launcher)?</summary>
+    public static bool RelayPortInUse() => System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
+        .GetActiveTcpListeners().Any(x => x.Port == RelayPort);
+
     /// <summary>Poort van de server van het spel (relay.py).</summary>
     public const int RelayPort = 47800;
 
@@ -1074,6 +1125,19 @@ public sealed class Setup
     public string RelayIp { get; private set; }
 
     public static string RelayLogPath => Path.Combine(Work, "relais.log");
+
+    /// <summary>Elkaar kunnen raken, voor de server. Een oudere server kent dit niet en zou er niet mee starten: dan weglaten.</summary>
+    internal static string FriendlyFireArgument(string relay, Settings s, Action<string> log)
+    {
+        if (File.ReadAllText(relay).Contains("\"--friendly-fire\"", StringComparison.Ordinal))
+        {
+            log(s.FriendlyFire ? L.T("Elkaar raken: aan (voor jullie allebei).", "Hitting each other: on (for both of you).")
+                : L.T("Elkaar raken: uit (voor jullie allebei).", "Hitting each other: off (for both of you)."));
+            return $" --friendly-fire {(s.FriendlyFire ? 1 : 0)}";
+        }
+        log(L.T("Elkaar raken: deze versie van de mod kent de keuze van de host nog niet.", "Hitting each other: this version of the mod does not know the host's choice yet."));
+        return "";
+    }
 
     public Process StartRelay(Settings s, string modDirOverride = null)
     {
@@ -1092,6 +1156,7 @@ public sealed class Setup
         // Journal SQLite des transferts d'objets, a cote de la partie coop (relais plus ancien : absent).
         if (File.Exists(Path.Combine(Path.GetDirectoryName(relay)!, "coop_ledger.py")))
             args += $" --ledger \"{CoopLedgerPath}\"";
+        args += FriendlyFireArgument(relay, s, _log);
         var save = ReadCoopSave();
         _log(s.LocalDuo
             ? L.T($"Server gestart op {ip}:47800 voor de twee vensters op deze pc.", $"Server started on {ip}:47800 for the two windows on this PC.")
@@ -1424,17 +1489,23 @@ public sealed class Setup
             && !line.StartsWith("starter_kit=", StringComparison.Ordinal)
             && !Experiments.IsLine(line)).ToList();
         lines.Add($"dialogue={Math.Clamp(settings.DialogueMode, 0, 2)}");
-        lines.Add($"pvp={(settings.Pvp ? 1 : 0)}");
         lines.Add($"share_armor={(settings.ShareArmor ? 1 : 0)}");
         lines.Add($"tp_consent={(settings.TpConsent ? 1 : 0)}");
         lines.Add($"share_rupees={(settings.ShareRupees ? 1 : 0)}");
         lines.Add($"partner_hud_ingame={(settings.PartnerHudInGame ? 1 : 0)}");
-        // Startpakket is een ontwikkelaarsoptie: alleen met ontwikkelaarsmodus aan.
+        // Startpakket is een ontwikkelaarsoptie: alleen met ontwikkelaarsmodus aan, en alleen voor deze ene start.
         lines.Add($"starter_kit={(settings.DeveloperMode && settings.StarterKit ? 1 : 0)}");
         // Taal van de meldingen in het spel volgt de launcher (NL | EN).
         lines.Add($"lang={(L.En ? "en" : "nl")}");
         lines.AddRange(Experiments.Lines(settings));
         return lines;
+    }
+
+    internal static void ClearStarterKit(string config)
+    {
+        try { File.WriteAllLines(config, File.ReadAllLines(config).Select(x => x == "starter_kit=1" ? "starter_kit=0" : x).ToArray()); }
+        catch (IOException) { /* bestand weg of bezet: de volgende start schrijft de regel opnieuw */ }
+        catch (UnauthorizedAccessException) { }
     }
 
     void StartWithPartnerHud(Process emulator, Settings settings, string dataDir, string who)
@@ -1458,6 +1529,9 @@ public sealed class Setup
                 if (sendName)
                     lines.Add("nickname_hex=" + Convert.ToHexString(Encoding.UTF8.GetBytes(nickname)));
                 File.WriteAllLines(config, lines);
+                // Startpakket was voor deze ene keer: ook niet meer als Ryujinx later zonder de launcher opent.
+                if (lines.Contains("starter_kit=1"))
+                    emulator.Exited += (_, _) => ClearStarterKit(config);
             }
             catch (Exception e) when (e is SocketException or IOException or UnauthorizedAccessException)
             {

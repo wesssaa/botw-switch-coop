@@ -1,5 +1,6 @@
 #include "objects.hpp"
 
+#include "cutscene.hpp"
 #include "enemy_life.hpp"
 #include "flags.hpp"
 #include "game.hpp"
@@ -308,8 +309,11 @@ namespace coop::objects {
             } else {
                 const bool ok = coop::game::DeleteActor(v.m_Actor);
                 s_Deleted += ok;
+                coop::cutscene::NoteWorldChange(true);
                 Logging.Log("[botw-coop] object : %s genomen, geopend of verslagen door de andere speler (vlag %08x) -> %s",
-                    v.m_Name, v.m_Flag, ok ? "hier weggehaald" : "vernietigen geweigerd door het spel");
+                    v.m_Name, v.m_Flag, ok ? "hier weggehaald" : "verdwijnt al, straks nog eens gekeken");
+                if (!ok)
+                    continue; /* de vlag blijft in de wacht : is hij echt weg, dan verloopt die vanzelf */
             }
             /* Ce drapeau est traite : on le sort de la liste. */
             for (int k = 0; k < s_NumPending; k++) {

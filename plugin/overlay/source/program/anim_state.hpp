@@ -33,6 +33,46 @@ namespace coop::anim_state {
         Wheelie,
         Sneak,
         Slide,        /* glijden op de buik/het schild van een helling (Player_Slide) */
+        /*
+         * nl.7.11 : alleen voor de pop (Shown), Local() geeft hiervoor nog steeds de gewone stand. Altijd achteraan
+         * toevoegen : een ouder module ziet ze als Ground. Carry t/m Scope zijn houdingen van het bovenlijf ; de benen
+         * kiest de ontvanger op de snelheid (StanceSequence).
+         */
+        SurfAir,      /* op het schild, los van de grond */
+        LadderUp,
+        LadderDown,
+        LadderWait,
+        Push,
+        Cold,
+        Hot,
+        Tired,        /* uitgeput (geen uithoudingsvermogen meer) */
+        Frozen,
+        SneakAim,     /* gehurkt met de boog gespannen */
+        Carry,        /* steen, ton, kist... boven het hoofd */
+        CarryBomb,    /* runebom in de handen */
+        CarryItem,    /* voorwerpen uit de tas in de handen */
+        Aim,          /* boog gespannen, ook in de lucht */
+        RuneReady,    /* Sheikah Slate vooruit : Stasis, Cryonis, bom laten ontploffen */
+        RuneMagnesis, /* Sheikah Slate vooruit : Magnesis */
+        Scope,        /* Sheikah Slate als verrekijker of camera */
+        /* nl.7.11, tweede ronde ("alle animaties die bij de ander gebeuren moet ik ook zien"). */
+        Lock,         /* ZL of vijand dichtbij : blijft zijn doel aankijken, benen ook achteruit en opzij */
+        Charging,     /* zware slag opladen */
+        Spin,         /* tweehandig wapen : blijft ronddraaien */
+        ThrowAim,     /* wapen gooien : arm naar achteren */
+        Whistle,      /* fluiten, ook tijdens rennen (whistle sprint) */
+        CarryBarrel,
+        CarryPot,     /* pot, of een Kokko */
+        Talk,
+        Hurt,         /* bijna geen harten meer */
+        Unsteady,     /* wankelt op een rand */
+        SelfCam,      /* zelfportret */
+        PadLook,      /* kijkt op de Sheikah Slate */
+        PadPicture,
+        PadSet,       /* Slate op een toren of schrijn gelegd */
+        Waterfall,    /* waterval op (Zora-harnas) */
+        SandSeal,     /* achter een zandrob */
+        SneakWhistle, /* gehurkt fluiten */
         Count,
     };
 
@@ -44,9 +84,37 @@ namespace coop::anim_state {
 
     /* Etat courant du joueur local. */
     std::uint8_t Local();
+    /* Wat de pop bij de partner moet tonen : Local(), of een van de standen vanaf SurfAir. */
+    std::uint8_t Shown();
 
-    /* Nom de la sequence du pantin pour un etat recu (nullptr pour Ground). */
-    const char* PuppetSequence(std::uint8_t category);
+    /* De reeks van de pop bij een stand staat in puppet_pose.hpp (Choose). */
+    /* De Sheikah Slate is te zien in de hand (houding van de partner of van ons). */
+    constexpr bool HoldsSlate(std::uint8_t category) { return (category >= RuneReady && category <= Scope) || (category >= SelfCam && category <= PadPicture); }
+
+    /*
+     * Wat de speler in de hand heeft. Reist als ACT <HoldCode + waarde> : een oudere module kent die codes niet en doet dan
+     * niets. Rijdend en in de lucht zegt het wat het bovenlijf doet, want de stand zelf blijft dan rijden of vallen.
+     */
+    enum Hold : std::uint8_t { HoldNone, HoldSword, HoldLsword, HoldSpear, HoldBow, HoldRideAim, HoldRideWhistle, HoldAirAim, HoldCount };
+    constexpr std::uint8_t HoldCode = 240;
+    std::uint8_t LocalHold();
+    /* Soort van het uitgeruste wapen (pvp.cpp leest de tas) : HoldSword, HoldLsword, HoldSpear of HoldNone. */
+    inline std::atomic<std::uint8_t> g_LocalMelee { HoldNone };
+    inline std::atomic<std::uint8_t> g_RemoteHold { HoldNone };
+    inline std::atomic<std::uint8_t> g_RemoteMelee { HoldNone }; /* laatste wapen in zijn hand */
+    inline std::atomic<std::uint8_t> g_RemoteHeld { HoldNone };  /* laatste wapen of boog in zijn hand */
+    inline void SetRemoteHold(std::uint8_t hold) {
+        g_RemoteHold.store(hold, std::memory_order_relaxed);
+        if (hold >= HoldSword && hold <= HoldSpear)
+            g_RemoteMelee.store(hold, std::memory_order_relaxed);
+        if (hold >= HoldSword && hold <= HoldBow)
+            g_RemoteHeld.store(hold, std::memory_order_relaxed);
+    }
+    inline void ResetRemoteHold() {
+        g_RemoteHold.store(HoldNone, std::memory_order_relaxed);
+        g_RemoteMelee.store(HoldNone, std::memory_order_relaxed);
+        g_RemoteHeld.store(HoldNone, std::memory_order_relaxed);
+    }
 
     /* Etat annonce par le joueur distant (fil reseau -> fil du jeu). */
     inline std::atomic<std::uint8_t> g_Remote { Ground };
@@ -56,6 +124,17 @@ namespace coop::anim_state {
      * ACT <code>. Le pantin joue la sequence correspondante (ASList de CoopPlayer) pendant holdMs.
      */
     const char* ActionSequence(std::uint8_t code, int& holdMs);
+    /* Extra gegevens van een actie : hoe de ontvanger hem toont. */
+    enum class ActionKind : std::uint8_t {
+        Whole,     /* hele lijf */
+        Standing,  /* hele lijf, stopt als hij wegloopt */
+        Soft,      /* als Standing, en begint niet als hij al loopt */
+        Upper,     /* bovenlijf : <reeks>, <reeks>Walk of <reeks>Run */
+        UpperMelee, UpperHeld, /* idem met het soort wapen ertussen (_S, _L, _P ; ook _B) */
+        RideCut,   /* slag te paard of op de motor */
+        ByState,   /* geen eigen reeks : de stand laat het zien */
+    };
+    ActionKind KindOfAction(std::uint8_t code);
 
     /* Schild omhoog bij de lokale speler (sleuf 3 speelt FaceShieldGuard). Fil du jeu. */
     inline std::atomic<bool> g_LocalGuard { false };
@@ -64,15 +143,38 @@ namespace coop::anim_state {
     /* ZL losgelaten : schild omlaag (input_inject.cpp). */
     void ReleaseGuard();
     /* Actiecode : de partner ving een klap op met zijn schild (pantin : GuardHit). */
+    constexpr std::uint8_t ActBowCharge = 8, ActBowShoot = 9;
     constexpr std::uint8_t ActGuardHit = 17;
     constexpr std::uint8_t ActStep = 31; /* zijsprong : richting kiest de ontvanger */
+    constexpr std::uint8_t ActThrow = 37, ActPutDown = 38; /* steen of bom : kiest de ontvanger (wat hij het laatst droeg) */
+    constexpr std::uint8_t ActEat = 74, ActBikeJump = 118;
 
+    /*
+     * De laatste acties op volgorde (nl.7.11) : een korte boogtrek met schot of twee slagen vlak na elkaar vallen vaak tussen
+     * twee netwerkstappen. Actie nummer n (vanaf 0) staat op n % ActionRing ; de tellers hieronder zeggen hoeveel er waren.
+     */
+    constexpr std::uint32_t ActionRing = 16;
+    inline std::atomic<std::uint8_t> g_LocalRing[ActionRing] {};
+    inline std::atomic<std::uint8_t> g_RemoteRing[ActionRing] {};
     /* Derniere action locale et compteur (fil du jeu -> fil reseau). */
     inline std::atomic<std::uint8_t> g_LocalAction { 0 };
     inline std::atomic<std::uint32_t> g_LocalActions { 0 };
     /* Derniere action du joueur distant et compteur (fil reseau -> fil du jeu). */
     inline std::atomic<std::uint8_t> g_RemoteAction { 0 };
     inline std::atomic<std::uint32_t> g_RemoteActions { 0 };
+
+    /* Elke actie gaat hierlangs, nooit rechtstreeks in de tellers. De partner heeft een enkele schrijver (de netwerkdraad). */
+    void NoteLocalAction(std::uint8_t code);
+    inline void NoteRemoteAction(std::uint8_t code) {
+        const auto n = g_RemoteActions.load(std::memory_order_relaxed);
+        g_RemoteRing[n % ActionRing].store(code, std::memory_order_relaxed);
+        g_RemoteAction.store(code, std::memory_order_relaxed);
+        g_RemoteActions.store(n + 1, std::memory_order_release);
+    }
+    /* Eerste actie die nog gelezen kan worden : hoogstens max acties terug. */
+    constexpr std::uint32_t FirstUnread(std::uint32_t seen, std::uint32_t count, std::uint32_t max) {
+        return count - seen > max ? count - max : seen;
+    }
 
     /*
      * Outil de developpement (telemetrie de combat) : derniere sequence du creneau 0 d'une liste

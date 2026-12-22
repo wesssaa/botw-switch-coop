@@ -9,7 +9,7 @@ public sealed class Settings
     public string RyujinxExe { get; set; } = "";
     /// <summary>Nieuwere Ryujinx die de speler heeft afgeslagen ("pad|versie"): daar wordt niet opnieuw naar gevraagd.</summary>
     public string RyujinxDeclined { get; set; } = "";
-    /// <summary>Online gevonden nieuwere Ryujinx die de speler heeft afgeslagen ("kanaal|versie"): niet opnieuw vragen.</summary>
+    /// <summary>Online gevonden nieuwere Ryujinx die de speler heeft afgeslagen ("bijwerken|versie"): niet opnieuw vragen.</summary>
     public string RyujinxOnlineDeclined { get; set; } = "";
     /// <summary>GitHub-release die de speler heeft afgeslagen (etiket): pas weer vragen bij een volgende release.</summary>
     public string UpdateDeclined { get; set; } = "";
@@ -79,8 +79,11 @@ public sealed class Settings
     /// Premiere etape du module : en 1 et 2, le partenaire voit a quel PNJ l'autre parle.
     /// </summary>
     public int DialogueMode { get; set; } = 2;
-    /// Elkaar kunnen raken (ligne pvp= de botw-coop.txt, plugin pvp.hpp).
-    public bool Pvp { get; set; } = true;
+    /// <summary>
+    /// Elkaar kunnen raken. Alleen de host kiest: de server krijgt --friendly-fire 0|1 en geeft de keuze aan allebei door
+    /// (RULE FF, plugin pvp.hpp). De oude instelling Pvp (stond standaard aan) telt niet meer.
+    /// </summary>
+    public bool FriendlyFire { get; set; }
     /// Nieuwe kleding ook aan de ander geven (ligne share_armor=, plugin item_share.hpp).
     public bool ShareArmor { get; set; } = true;
     /// Teleporteren naar de ander alleen met toestemming (tpa) (ligne tp_consent=, plugin tpa.hpp).
@@ -95,8 +98,10 @@ public sealed class Settings
 
     /// <summary>
     /// Startpakket (ligne starter_kit= de botw-coop.txt, plugin gear.cpp) : eenmalig per save wapens, runen,
-    /// kampioenkrachten, motor, 30 harten en 3 staminawielen. Standaard uit; per pc, dus alleen voor wie het aanzet.
+    /// kampioenkrachten, motor, 30 harten en 3 staminawielen. Geldt alleen voor de eerstvolgende start en wordt niet bewaard:
+    /// anders kreeg ook een nieuw spel het vanzelf (22-12-2026).
     /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool StarterKit { get; set; }
     /// <summary>Taal van de launcher: "nl" (Nederlands, standaard) of "en" (English). Zie Lang.cs.</summary>
     public string Language { get; set; } = L.Dutch;

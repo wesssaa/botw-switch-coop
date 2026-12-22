@@ -424,7 +424,7 @@ namespace coop::night_enemies {
         void Create(Remote& r, const float pos[3]) {
             int copies = 0;
             for (const Mob& m : s_Mobs)
-                copies += m.m_Created;
+                copies += m.m_Created && m.m_Role != Role::Dead; /* een mislukte kopie houdt zijn plek, maar telt niet mee */
             Mob* m = copies < rules::MaxCopies ? FreeMob() : nullptr;
             if (m == nullptr)
                 return; /* later opnieuw */

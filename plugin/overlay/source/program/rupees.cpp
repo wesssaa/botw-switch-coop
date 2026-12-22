@@ -180,7 +180,7 @@ namespace coop::rupees {
             s_AnnouncedSession = session;
             char msg[48];
             std::snprintf(msg, sizeof(msg), coop::config::Tr("Rupees gedeeld: %d", "Rupees shared: %d"), static_cast<int>(value));
-            coop::notify::Post(msg);
+            coop::notify::Post(msg, coop::notify::TagExtra);
             Logging.Log("[botw-coop] rupees : eerste synchronisatie, gedeelde stand %d", value);
         }
     }

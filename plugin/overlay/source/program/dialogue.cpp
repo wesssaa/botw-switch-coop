@@ -251,7 +251,7 @@ namespace coop::dialogue {
                 std::snprintf(text, sizeof(text), Tr("%s praat met %s (%d m)", "%s is talking to %s (%d m)"), coop::net_probe::Name(talk.m_From).c, name, dist);
             else
                 std::snprintf(text, sizeof(text), Tr("%s praat met %s", "%s is talking to %s"), coop::net_probe::Name(talk.m_From).c, name);
-            coop::notify::Post(text);
+            coop::notify::Post(text, coop::notify::TagExtra);
             if (s_Logs++ < 80)
                 Logging.Log("[botw-coop] dialoog van de partner : J%d %s / %s, banner \"%s\"", talk.m_From,
                     talk.m_Event, talk.m_Entry, text);

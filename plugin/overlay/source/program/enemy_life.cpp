@@ -1,6 +1,8 @@
 #include "enemy_life.hpp"
+#include "rune_share.hpp"
 #include "aggro_rules.hpp"
 #include "encounters.hpp"
+#include "enemy_presence.hpp"
 #include "night_enemies.hpp"
 
 #ifdef COOP_TEST_HIT_TRACE
@@ -8,9 +10,11 @@
 #endif
 #include "clock.hpp"
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "game.hpp"
 #include "loot_rules.hpp"
 #include "player_damage.hpp"
+#include "presence_rules.hpp"
 #include "position_correction.hpp"
 #include "puzzle_names.hpp"
 #include "session.hpp"
@@ -41,6 +45,12 @@ namespace coop::enemy_life {
             int m_KillFrom = 0;             /* wie leven 0 meldde (loot_rules::Judge) */
             std::uint64_t m_KillAtUs = 0;   /* wanneer, 0 = nooit */
             bool m_NoLoot = false;          /* die dood gaf hier geen buit : kopie meteen weghalen */
+            /* Verslagen, hier of bij de partner : tot de bloedmaan voor allebei dood. */
+            std::uint64_t m_DeadUs = 0;     /* 0 = leeft */
+            std::uint32_t m_DeadId = 0;     /* acteur die hier zelf stierf */
+            bool          m_DeadSaved = false; /* uit de opgeslagen stand van de server */
+            std::uint64_t m_RemoveAtUs = 0; /* dan de levende kopie weghalen, 0 = nog niet gezien */
+            std::uint32_t m_LifeId = 0;     /* acteur waarvan m_LastLife is */
 
             /* Position : derniere matrice recue d'un autre joueur, et ce qu'on a envoye. */
             float         m_RemoteMtx[12] = {};
@@ -424,24 +434,26 @@ namespace coop::enemy_life {
 
         constexpr int Capacity = 256; /* 128 avant les objets d'enigme (NOTES 6.23) */
         Entry s_Entries[Capacity];
+        std::uint32_t s_Hashes[Capacity] = {}; /* zelfde plekken, om in te zoeken : een Entry is groot en dit gebeurt per acteur */
         int s_Next = 0;
         std::uint64_t s_StageRevision = 0;
         std::uint64_t s_Frames = 0, s_Sent = 0, s_Applied = 0;
 
         Entry* Find(std::uint32_t hash, bool create) {
-            for (auto& e : s_Entries)
-                if (e.m_Hash == hash)
-                    return &e;
+            for (int i = 0; i < Capacity; i++)
+                if (s_Hashes[i] == hash && s_Entries[i].m_Hash == hash) /* elders leeggemaakt : s_Hashes loopt dan achter */
+                    return &s_Entries[i];
             if (!create)
                 return nullptr;
-            for (auto& e : s_Entries)
-                if (e.m_Hash == 0) {
-                    e = {};
-                    e.m_Hash = hash;
-                    return &e;
+            for (int i = 0; i < Capacity; i++)
+                if (s_Entries[i].m_Hash == 0) {
+                    s_Entries[i] = {};
+                    s_Entries[i].m_Hash = s_Hashes[i] = hash;
+                    return &s_Entries[i];
                 }
             /* Table pleine : on recycle a tour de role. */
             Entry& e = s_Entries[s_Next];
+            s_Hashes[s_Next] = hash;
             s_Next = (s_Next + 1) % Capacity;
             e = {};
             e.m_Hash = hash;
@@ -494,6 +506,46 @@ namespace coop::enemy_life {
                 if (hash != 0 && d.m_Hash == hash)
                     return &d;
             return nullptr;
+        }
+
+        /* Vijand zonder kaartnummer : dat van de nachtvijanden, of van een kopie van een kaartvijand van de partner. */
+        std::uintptr_t s_NightActor = 0; /* laatste nachtvijand : die ruimt night_enemies.cpp zelf op */
+        bool Numbered(coop::game::ActorInfo& info) {
+            if (!coop::night_enemies::Number(info))
+                return coop::enemy_presence::Number(info);
+            s_NightActor = info.m_Actor;
+            return true;
+        }
+
+        /* Weg te halen na het rondje langs de vijanden (nooit tijdens het doorlopen van de lijst). */
+        std::uintptr_t s_Removals[16];
+        int s_RemovalCount = 0;
+
+        /*
+         * Wat dood is voor de een, is dood voor allebei tot de bloedmaan. Meestal haalt objects.cpp de kopie weg als de vlag
+         * van de vijand komt, maar soms komt die niet (sessie 22-12-2026 : twee Bokoblins kwamen 20 minuten later terug met
+         * 1 leven). Alleen in de open wereld : in een shrine kan een deur op de dood van een vijand wachten.
+         */
+        void RemoveDead(const coop::game::ActorInfo& info, Entry& e, const char* stageKey) {
+            if (e.m_DeadUs == 0 || std::strcmp(stageKey, "MainField") != 0 || !coop::presence_rules::DeathCounts(info.m_Name)
+                || info.m_Actor == s_NightActor || DyingFor(info.m_HashId) != nullptr)
+                return;
+            const std::uint64_t now = coop::clock::NowUs();
+            const std::uint32_t id = coop::game::GetActorId(info.m_Actor);
+            if (e.m_DeadId != 0 && id == e.m_DeadId) {
+                e.m_DeadUs = 0; /* dezelfde acteur leeft weer : het spel telt dit niet als dood */
+                return;
+            }
+            if (e.m_RemoveAtUs == 0)
+                e.m_RemoveAtUs = now + coop::presence_rules::DeathWaitUs(info.m_Name, e.m_DeadSaved || e.m_DeadId != 0);
+            if (now < e.m_RemoveAtUs || s_RemovalCount >= static_cast<int>(sizeof(s_Removals) / sizeof(s_Removals[0])))
+                return;
+            s_Removals[s_RemovalCount++] = info.m_Actor;
+            e.m_RemoveAtUs = now + 2000000; /* staat hij er dan nog, nog eens */
+            static int s_DeadLogs = 0;
+            if (s_DeadLogs++ < 200)
+                Logging.Log("[botw-coop] vijanddood : %s %08x is al verslagen (%s, %.1f s geleden) maar staat hier nog, weggehaald", info.m_Name,
+                    info.m_HashId, e.m_DeadId != 0 ? "door ons" : e.m_DeadSaved ? "eerder" : "door de partner", static_cast<double>(now - e.m_DeadUs) / 1e6);
         }
 
         /* Faux als de tabel vol is. */
@@ -576,7 +628,7 @@ namespace coop::enemy_life {
         }
 
         bool OnActor(const coop::game::ActorInfo& info, void* context) {
-            if (coop::game::ActorInfo numbered = info; coop::night_enemies::Number(numbered))
+            if (coop::game::ActorInfo numbered = info; Numbered(numbered))
                 return OnActor(numbered, context);
             if (info.m_HashId == 0 || info.m_Name == nullptr || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
                 return false;
@@ -597,6 +649,13 @@ namespace coop::enemy_life {
                 return false;
             Entry* e = Find(info.m_HashId, true);
             const bool bothLoot = coop::loot_rules::BothGetLoot(info.m_Name);
+            const std::uint32_t lifeId = coop::game::GetActorId(info.m_Actor);
+            if (e->m_LifeId != 0 && lifeId != e->m_LifeId && e->m_LastLife > 0 && life > e->m_LastLife && PositionFresh(e->m_RemoteDistAtUs)
+                && (e->m_Pending < 0 || e->m_Pending > e->m_LastLife))
+                e->m_Pending = e->m_LastLife; /* hier opnieuw geladen, bij de partner nog gewond */
+            e->m_LifeId = lifeId;
+            if (life > 0)
+                RemoveDead(info, *e, stage.m_Key);
             if (life <= 0)
                 if (Tracked* t = TrackedByHash(info.m_HashId))
                     t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* mort chez nous : son IA joue la fin */
@@ -626,6 +685,8 @@ namespace coop::enemy_life {
                             t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* sterfanimatie niet weigeren */
                 }
                 const int wanted = e->m_Pending < 1 ? (deathByLife || dieHere ? 0 : 1) : e->m_Pending;
+                if (life > 0 && e->m_Pending < 1)
+                    coop::cutscene::NoteWorldChange(true);
                 e->m_Pending = -1;
                 if (life > wanted) {
                     std::memcpy(reinterpret_cast<void*>(lifePtr), &wanted, sizeof(wanted));
@@ -638,10 +699,17 @@ namespace coop::enemy_life {
                 }
             }
 
+            if (e->m_LastLife > 0 && life <= 0)
+                coop::cutscene::NoteWorldChange(false);
             if (bothLoot && e->m_LastLife > 0 && life <= 0 && StartDying(info, 0))
                 Logging.Log("[botw-coop] buit : %s %08x door ons verslagen, hier gewone buit", info.m_Name, info.m_HashId);
             if (e->m_LastLife >= 0 && life < e->m_LastLife) {
                 e->m_OurHitUs = coop::clock::NowUs();
+                if (life <= 0) {
+                    e->m_DeadUs = e->m_OurHitUs;
+                    e->m_DeadId = lifeId;
+                    e->m_RemoveAtUs = 0;
+                }
                 if (Tracked* t = TrackedByHash(info.m_HashId))
                     t->m_HurtFrame.store(s_Frames, std::memory_order_release);
                 const bool pushed = g_Outgoing.Push({ info.m_HashId, static_cast<std::uint32_t>(life < 0 ? 0 : life),
@@ -981,11 +1049,15 @@ namespace coop::enemy_life {
                 return false;
             if (coop::game::GetActorMotionType(info.m_Actor) != 0)
                 return false;
+            /* Een regel per voorwerp : herhalingen verbruikten de hele voorraad regels voor de eerste schrijn. */
+            static std::uint32_t s_PuzzleLogged[256] = {};
             static int s_PuzzleLogs = 0;
-            if (s_PuzzleLogs++ < 60)
+            std::uint32_t& logged = s_PuzzleLogged[info.m_HashId % 256];
+            if (logged != info.m_HashId && s_PuzzleLogs++ < 300)
                 Logging.Log("[botw-coop] raadselobject : %s %08x gevolgd (dynamisch lichaam) op (%.1f, %.1f, %.1f)", info.m_Name,
                     info.m_HashId, static_cast<double>(info.m_Pos[0]), static_cast<double>(info.m_Pos[1]),
                     static_cast<double>(info.m_Pos[2]));
+            logged = info.m_HashId;
             return true;
         }
 
@@ -1001,7 +1073,7 @@ namespace coop::enemy_life {
         }
 
         bool OnActorPos(const coop::game::ActorInfo& info, void* context) {
-            if (coop::game::ActorInfo numbered = info; coop::night_enemies::Number(numbered))
+            if (coop::game::ActorInfo numbered = info; Numbered(numbered))
                 return OnActorPos(numbered, context);
             if (IsGuardianShot(info.m_Name)) {
                 /* Les rayons au repos sont en (0, 0, 0) (essai gl3 : 11 chez J1 des le chargement, une reserve
@@ -1020,6 +1092,12 @@ namespace coop::enemy_life {
             const auto& stage = *static_cast<const coop::game::LoadedStage*>(context);
             if (enemy && coop::flags::IsQuestLocalEnemy(info.m_HashId, stage.m_Key))
                 return false;
+            if (!enemy && coop::rune_share::Owns(info.m_HashId)) {
+                /* Magnesis of Stasis : die regelt de plek. Oude standen vergeten, anders trekt een kopie straks nog terug. */
+                if (Entry* e = Find(info.m_HashId, false))
+                    *e = {};
+                return false;
+            }
             if (enemy ? !coop::config::g_EnemyPos : !IsPuzzleObject(info))
                 return false;
             if (const Dying* d = enemy ? DyingFor(info.m_HashId) : nullptr; d != nullptr && d->m_GoneUs == 0
@@ -1182,7 +1260,8 @@ namespace coop::enemy_life {
              */
             const auto recent = [](std::uint64_t at) { return at != 0 && s_PositionNowUs - at < BothHitUs; };
             const bool both = recent(e->m_OurHitUs) && recent(e->m_RemoteHitUs);
-            const bool harmless = enemy && coop::config::g_PartnerEnemySafe && (leased ? e->m_LeaseOwner != localId : follow) && !both;
+            const bool dead = enemy && e->m_DeadUs != 0 && coop::presence_rules::DeathCounts(info.m_Name); /* gaat zo weg (RemoveDead) */
+            const bool harmless = dead || (enemy && coop::config::g_PartnerEnemySafe && (leased ? e->m_LeaseOwner != localId : follow) && !both);
             if (harmless)
                 NoteHarmless(info.m_Actor);
             if (harmless != e->m_Harmless) {
@@ -1491,12 +1570,23 @@ namespace coop::enemy_life {
                 e->m_RemoteHitUs = in.m_AtUs;
             if (e->m_Pending < 0 || life < e->m_Pending)
                 e->m_Pending = life;
+            if (life == 0 && e->m_DeadUs == 0) {
+                e->m_DeadUs = coop::clock::NowUs();
+                e->m_DeadId = 0;
+                e->m_DeadSaved = in.m_From == 0;
+                e->m_RemoveAtUs = 0;
+            } else if (life > 0 && in.m_From != 0 && e->m_DeadUs != 0 && coop::clock::NowUs() - e->m_DeadUs > 10000000) {
+                e->m_DeadUs = 0; /* leeft weer bij de partner */
+            }
             if (life == 0 && (in.m_From != 0 || e->m_KillAtUs == 0)) {
                 e->m_KillFrom = in.m_From;
                 e->m_KillAtUs = in.m_AtUs;
             }
         }
+        s_RemovalCount = 0;
         coop::game::ForEachListedActor(OnActor, &stage);
+        for (int i = 0; i < s_RemovalCount; i++)
+            coop::game::DeleteActor(s_Removals[i]);
         UpdateDying();
     }
 
@@ -1605,6 +1695,8 @@ namespace coop::enemy_life {
             e.m_Pending = -1;
             e.m_KillAtUs = 0;
             e.m_NoLoot = false;
+            e.m_DeadUs = 0;
+            e.m_LastLife = -1;
         }
         if (s_LootedCount == 0)
             return;
@@ -1612,9 +1704,32 @@ namespace coop::enemy_life {
         s_LootedCount = 0;
     }
 
+    PartnerView ViewPartner(std::uint32_t hashId) {
+        PartnerView view;
+        const Entry* e = hashId != 0 ? Find(hashId, false) : nullptr;
+        if (e == nullptr)
+            return view;
+        view.m_AtUs = e->m_RemoteDistAtUs;
+        view.m_HasPos = PositionFresh(e->m_RemoteAtUs);
+        for (int k = 0; k < 3; k++)
+            view.m_Pos[k] = e->m_RemoteMtx[4 * k + 3];
+        if (PositionFresh(e->m_LeaseAtUs))
+            view.m_Leader = e->m_LeaseOwner;
+        else if (PositionFresh(e->m_RemoteDistAtUs))
+            view.m_Leader = e->m_Following ? e->m_RemoteFrom : coop::session::g_LocalId;
+        return view;
+    }
+
+    bool IsDead(std::uint32_t hashId) {
+        const Entry* e = hashId != 0 ? Find(hashId, false) : nullptr;
+        return e != nullptr && e->m_DeadUs != 0;
+    }
+
     bool IsFollowingPartner(std::uint32_t hashId) {
         if (hashId == 0)
             return false;
+        if (coop::rune_share::Follows(hashId))
+            return true;
         const Entry* e = Find(hashId, false);
         return e != nullptr && e->m_Following;
     }

@@ -54,6 +54,8 @@ STAY = (1, None)
 # Onbekend (oudere plugin, puzzelvoorwerp) : de oude afstandsregel.
 check("onbekend : even ver blijft", choice((10, 10)), STAY)
 check("onbekend : 2 m marge", (choice((10, 8.1)), choice((10, 7.9))), (STAY, (2, "dichterbij")))
+check("ver weg : 15 % marge", (choice((80, 70)), choice((80, 66))), (STAY, (2, "dichterbij")))
+check("ver weg, geen heen en weer", (choice((80, 66))[0], choice((68, 80))[0]), (2, 1))
 # Een speler sloeg.
 check("ver weg geschoten door 2, vijand vecht met 1", choice((3, 35), (FIGHT, SEEN), {2}), (2, "klap"))
 check("geschoten van te ver", choice((3, 45), (FIGHT, SEEN), {2}), STAY)

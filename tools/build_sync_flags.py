@@ -17,7 +17,10 @@ Groupes :
   4 coffres (TBox_*) des cartes : non actifs par defaut, chaque joueur ouvre son propre coffre et
                   en recoit le contenu (demande de l'utilisateur, 2026-11-15). share_groups=1,2,4 pour
                   qu'un coffre ouvert par l'un le soit aussi chez l'autre.
-  5 (libre)
+  5 queststappen (NextFlag van elke stap in Quest/QuestProduct.sbquestpack, quest-steps.tsv) : gedeeld sinds
+                  nl.7.11 (wens van de gebruiker, 22-12-2026). De regels, met reden, staan bij quest_step_shared.
+                  Objecten op de kaart die van een quest afhangen blijven per speler (quest-local.tsv) : zo houdt
+                  ieder zijn eigen exemplaar en ontbreekt er nooit een voorwerp.
   6 Koroks (MainField_Npc_HiddenKorok*) : partages (actif par defaut), et celui qui recoit le Korok
                   trouve par l'autre recoit aussi sa graine (plugin, recompenses pour les deux,
                   2026-11-16). Ils etaient dans le groupe 1 ; ils ne sont pas retenus par la garde de
@@ -33,6 +36,11 @@ Groupes :
                   fissures, raccourcis, premieres rotations...) : partages (actif par defaut), comme la
                   progression. Sans les petites cles (SmallKey*, chacun ramasse les siennes) ; les rotations
                   (RemainsWind_RotLeft...) ne sont pas sauvegardees par le jeu et restent hors liste.
+
+ 10 voorwerpen op de kaart die vanzelf terugkomen (fruit, paddenstoelen, planten, erts, dieren, vaten, potten,
+                  winkelspullen) : gedeeld op het moment zelf, maar niet blijvend bewaard. Het spel zet hun vlag zelf
+                  terug, buiten de bloedmaan om ; bewaard op de server verdwenen ze bij elk laden opnieuw en bleef
+                  de wereld op den duur leeg (speelsessie van 22-12-2026).
 
 Format de sortie (petit-boutiste) : "CSF1", u32 nombre, nombre x u32 hachage trie, nombre x u8 groupe.
 Les objets de carte lies a une quete non partagee restent individuels (quest-local.tsv, produit par
@@ -66,12 +74,21 @@ UNIQUE = re.compile(r"^" + MAPS + r"_(?:Weapon_[A-Za-z]+_\d{3}|Obj_StaminaUtuwa[
                     r"|Obj_BombArrow[A-Za-z0-9_]*)_\d+$")
 
 
+# Groep 10 : het spel laat het voorwerp zelf terugkomen, na een tijdje (label in ActorInfo, kolom Revival van
+# gamedata_names.py), om middernacht (ResetType 3) of met de Berggod (ResetType 4).
+REGROWS = ("RevivalRandom", "RevivalRandomForDrop")
+
+
+def regrows(r):
+    return r.get("ResetType") in ("3", "4") or (r.get("ResetType") == "0" and r.get("Revival") in REGROWS)
+
+
 def group_of(r):
     if r.get("ResetType") == "0" and UNIQUE.match(r["name"]) and r["IsProgramWritable"] == "True":
         return 9
     for g, rx in RULES:
         if rx.match(r["name"]) and (g == 1 or r["IsProgramWritable"] == "True"):
-            return g
+            return 10 if g == 2 and regrows(r) else g
     return 0
 
 
@@ -104,6 +121,37 @@ def load_quest_local(path):
         raise SystemExit(f"audit des objets de quete incomplet, manquent : {sorted(missing)}")
     return names
 
+# Quests die per speler blijven :
+# - FirstTower : heeft al een eigen regeling (flags.cpp, CompleteSharedFirstTower) ;
+# - TutorialDungeon : uitleg in de eerste schrijn, elke keer opnieuw ;
+# - Gaman (Eventide) en 100enemy (Proef van het Zwaard) : het spel neemt je hele tas af en geeft hem aan het eind terug ;
+#   een stap die van buiten komt kan dat onderbreken ;
+# - minispellen : beginnen telkens opnieuw, hun vlaggen gaan aan en uit.
+QUEST_LOCAL = re.compile(r"^(?:FirstTower|TutorialDungeon|Gaman|100enemy|MiniGame.*"
+                         r"|(?:ShieldofKolog|SunazarashiRace|GoronCamp|Gerudo_CarryIce)_mini)$")
+# Het einde van het spel hoort bij wie Ganon zelf versloeg ; de zeehondenrace begint na opgeven opnieuw.
+QUEST_STEP_LOCAL = {"GanonQuest_Finished", "SunazarashiRace_Activated"}
+
+
+def quest_step_shared(quest, r):
+    """Alleen stappen die bewaard worden en niet teruggaan. Het spel zegt dat zelf (IsOneTrigger : gaat een keer aan) ;
+    zonder dat merk alleen begin en einde van de quest, geen tussenstand als « bezig », « mislukt » of « opnieuw »."""
+    if QUEST_LOCAL.match(quest) or r["name"] in QUEST_STEP_LOCAL:
+        return False
+    if r["type"] != "bool_data" or r["IsSave"] != "True" or r.get("ResetType") != "0":
+        return False
+    return r.get("IsOneTrigger") == "True" or re.search(r"_(?:Activated|Finish|Finished)$", r["name"]) is not None
+
+
+def load_quest_steps(path, by_name):
+    if not os.path.isfile(path):
+        print(f"LET OP : {path} ontbreekt, queststappen worden niet gedeeld")
+        return set()
+    with open(path, encoding="utf-8") as source:
+        steps = [(r["quest"], r["flag"]) for r in csv.DictReader(source, delimiter="\t")]
+    return {flag for quest, flag in steps if flag in by_name and quest_step_shared(quest, by_name[flag])}
+
+
 # Drapeaux lus par le plugin pour ses gardes (jamais partages eux-memes).
 GUARDS = ["IsGet_PlayerStole2", "FirstTouchdown"]
 
@@ -114,6 +162,7 @@ def main(tsv, out, quest_local=None):
     by_name = {r["name"]: r for r in rows}
     local = load_quest_local(quest_local or os.path.join(os.path.dirname(tsv), "quest-local.tsv"))
     kept_local = 0
+    quest_steps = load_quest_steps(os.path.join(os.path.dirname(tsv), "quest-steps.tsv"), by_name)
     # Booleens sauvegardes. Les groupes 2 et 3 exigent aussi IsProgramWritable ; pas le groupe 1 :
     # les tours (MapTower_NN) ne sont posees que par un evenement (IsProgramWritable = False).
     cands = [r for r in rows if r["type"] == "bool_data" and r["IsSave"] == "True"]
@@ -124,7 +173,7 @@ def main(tsv, out, quest_local=None):
         if r["name"] in local:
             kept_local += 1
             continue
-        g = group_of(r)
+        g = group_of(r) or (5 if r["name"] in quest_steps else 0)
         if g:
             h = int(r["crc32"], 16)
             if h in chosen and chosen[h] != g:
