@@ -240,6 +240,12 @@ namespace coop::game {
 #ifdef COOP_TEST_REMOVE_EQUIPPED
     void DebugRemoveEquippedWeapon();
 #endif
+    /* Bommen (acteurs RemoteBomb*) die niet door een treffer van buiten mogen ontploffen ; de rune van de eigenaar en
+       DetonateRemoteBomb werken nog wel. Vervangt de vorige lijst, 0 = leeg. Spelthread, elk beeld. */
+    constexpr int ShieldedBombs = 4;
+    void SetShieldedBombs(const std::uintptr_t (&actors)[ShieldedBombs]);
+    /* Aantal beelden waarin een treffer op de bom van plaats i is tegengehouden (voor het logboek). */
+    std::uint32_t ShieldedBombHits(int i);
     /* Vrai si la bombe de la tablette a commence son explosion (acteur+0x518, bit 0x20). */
     bool IsRemoteBombExploding(std::uintptr_t actor);
     /* Mot entier a acteur+0x518 (0xffffffff si illisible) : journal d'essai de la reutilisation des bombes. */

@@ -28,8 +28,12 @@ cp -r "$PROJECT/plugin/overlay/." "$WORK/"
 
 # Les crochets du jeu dépassent les 20 trampolines de la réserve exlaunch par défaut.
 SETTINGS="$WORK/source/program/setting.hpp"
-sed -i 's/constexpr size_t JitSize = 0x1000;/constexpr size_t JitSize = 0x2000;/' "$SETTINGS"
-grep -q 'constexpr size_t JitSize = 0x2000;' "$SETTINGS"
+sed -i 's/constexpr size_t JitSize = 0x1000;/constexpr size_t JitSize = 0x3000;/' "$SETTINGS"
+grep -q 'constexpr size_t JitSize = 0x3000;' "$SETTINGS"
+# Un cran trop loin : au dela de la reserve, le crochet doit echouer au lieu d'ecrire a cote.
+HOOK_IMPL="$WORK/source/lib/hook/nx64/hook_impl.cpp"
+sed -i 's/if(i > HookMax)/if(i >= HookMax)/' "$HOOK_IMPL"
+grep -q 'if(i >= HookMax)' "$HOOK_IMPL"
 
 # Conversions de nombres de la libc sous verrou (source/program/libc_lock.cpp) : newlib partage une seule
 # structure _reent entre le fil du jeu et le fil reseau (essai ganon13 : jeu fige apres corruption des

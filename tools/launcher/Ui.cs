@@ -25,8 +25,30 @@ static class Theme
     public static Font Font(float size, FontStyle style = FontStyle.Regular, bool semibold = false) =>
         new(semibold ? "Segoe UI Semibold" : "Segoe UI", size, style, GraphicsUnit.Point);
 
-    static readonly HashSet<string> Installed = new(
-        new System.Drawing.Text.InstalledFontCollection().Families.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+    // Per lettertype één keer nagaan of het bestaat (vroeger: de lijst van alle geïnstalleerde lettertypen bij het
+    // opstarten, dat kostte tientallen ms op een pc met veel lettertypen).
+    static readonly Dictionary<string, bool> Installed = new(StringComparer.OrdinalIgnoreCase);
+
+    static bool IsInstalled(string name)
+    {
+        lock (Installed)
+        {
+            if (!Installed.TryGetValue(name, out var found))
+            {
+                try
+                {
+                    using var family = new FontFamily(name);
+                    found = string.Equals(family.Name, name, StringComparison.OrdinalIgnoreCase);
+                }
+                catch (ArgumentException)
+                {
+                    found = false;   // niet geïnstalleerd
+                }
+                Installed[name] = found;
+            }
+            return found;
+        }
+    }
 
     /// <summary>
     /// Wegwijzerletter voor titel en knoppen: Bahnschrift (standaard in Windows 10/11), anders Segoe UI.
@@ -34,7 +56,7 @@ static class Theme
     public static Font Display(float size, bool bold = true, bool condensed = false)
     {
         var name = "Bahnschrift" + (bold ? " SemiBold" : "") + (condensed ? " Condensed" : "");
-        if (Installed.Contains(name))
+        if (IsInstalled(name))
             return new Font(name, size, FontStyle.Regular, GraphicsUnit.Point);
         return Font(size, bold ? FontStyle.Bold : FontStyle.Regular);
     }
@@ -785,97 +807,441 @@ sealed class Carousel : Painted
 }
 
 /// <summary>
-/// Liste deroulante sombre (DropDownList dessinee par nos soins) : fond Surface2, bord arrondi comme
-/// InputBox, chevron ; un element peut avoir sa propre couleur (IColoredItem).
+/// Donkere keuzelijst, helemaal zelf getekend, ook het uitklapmenu (de systeemlijst was licht omrand, smaller dan het
+/// veld en zag er anders uit dan de rest). Dicht: zoals InputBox (Surface2, ronde rand, chevron). Open: een eigen
+/// paneel in dezelfde stijl, met zweefkleur, vinkje bij de keuze en een dun schuifbalkje bij veel regels.
+/// Een element kan een eigen kleur en een scheidingslijn erboven hebben (IColoredItem). Bediening: klik, of met het
+/// toetsenbord pijltjes (kiezen), F4 / Alt+pijl / spatie / Enter (openen), Esc (dicht).
 /// </summary>
-sealed class DarkCombo : ComboBox
+sealed class DarkCombo : Painted
 {
     public interface IColoredItem
     {
         Color? Color { get; }
+        /// <summary>Dunne lijn boven dit element in de open lijst (bv. boven « Nieuw profiel maken… »).</summary>
+        bool SeparatorAbove => false;
     }
+
+    /// <summary>Elementen; leegmaken of verwijderen houdt de keuze kloppend.</summary>
+    public sealed class ItemList : System.Collections.ObjectModel.Collection<object>
+    {
+        readonly DarkCombo _owner;
+        internal ItemList(DarkCombo owner) { _owner = owner; }
+        protected override void ClearItems() { base.ClearItems(); _owner._selected = -1; _owner.Changed(); }
+        protected override void InsertItem(int index, object item)
+        {
+            base.InsertItem(index, item);
+            if (_owner._selected >= index) _owner._selected++;
+            _owner.Changed();
+        }
+        protected override void RemoveItem(int index)
+        {
+            base.RemoveItem(index);
+            if (_owner._selected == index) _owner._selected = -1;
+            else if (_owner._selected > index) _owner._selected--;
+            _owner.Changed();
+        }
+        protected override void SetItem(int index, object item) { base.SetItem(index, item); _owner.Changed(); }
+    }
+
+    public readonly ItemList Items;
+    public event EventHandler SelectedIndexChanged;
+    /// <summary>Hoogte van een regel in de open lijst (in pixels, al geschaald).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int ItemHeight { get; set; } = 30;
+    /// <summary>Minimale breedte van de open lijst; nooit smaller dan het veld.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int DropDownWidth { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int MaxDropDownItems { get; set; } = 8;
+
+    int _selected = -1, _updating;
+    bool _hover, _renderOpen;
+    Popup _popup;
+    long _closedAt;
 
     public DarkCombo()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList;
-        DrawMode = DrawMode.OwnerDrawFixed;
-        FlatStyle = FlatStyle.Flat;
-        BackColor = Theme.Surface2;
-        ForeColor = Theme.Text;
+        Items = new ItemList(this);
+        SetStyle(ControlStyles.Selectable | ControlStyles.StandardClick, true);
+        TabStop = true;
         Font = Theme.Font(10.5f);
+        ForeColor = Theme.Text;
         Cursor = Cursors.Hand;
+        AccessibleRole = AccessibleRole.ComboBox;
     }
 
-    protected override void OnDrawItem(DrawItemEventArgs e)
+    float K => DeviceDpi / 96f;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int SelectedIndex
     {
-        if (e.Index < 0)
-            return;
+        get => _selected;
+        set
+        {
+            if (value < -1 || value >= Items.Count)
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (value == _selected)
+                return;
+            _selected = value;
+            AccessibleName = SelectedItem?.ToString();
+            Invalidate();
+            SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public object SelectedItem => _selected >= 0 && _selected < Items.Count ? Items[_selected] : null;
+
+    public bool DroppedDown => _popup is { Visible: true };
+
+    public void BeginUpdate() => _updating++;
+
+    public void EndUpdate()
+    {
+        _updating = Math.Max(0, _updating - 1);
+        Changed();
+    }
+
+    void Changed()
+    {
+        if (_updating == 0)
+            Invalidate();
+    }
+
+    internal static Color ItemColor(object item) => (item as IColoredItem)?.Color ?? Theme.Text;
+
+    // ---- Dicht veld ----
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
         var g = e.Graphics;
-        bool edit = (e.State & DrawItemState.ComboBoxEdit) != 0;
-        bool hot = !edit && (e.State & DrawItemState.Selected) != 0;
-        using (var bg = new SolidBrush(hot ? Color.FromArgb(0x2E, 0x3B, 0x33) : Theme.Surface2))
-            g.FillRectangle(bg, e.Bounds);
-        var item = Items[e.Index];
-        var color = (item as IColoredItem)?.Color ?? Theme.Text;
-        var r = new Rectangle(e.Bounds.X + (edit ? 8 : 10), e.Bounds.Y, e.Bounds.Width - (edit ? 8 : 10), e.Bounds.Height);
-        TextRenderer.DrawText(g, item?.ToString() ?? "", Font, r, color,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        Theme.Smooth(g);
+        g.Clear(Parent?.BackColor ?? Theme.Surface);
+        float k = K;
+        bool open = DroppedDown || _renderOpen;
+        using (var path = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8))
+        {
+            using (var b = new SolidBrush(_hover && !open ? Color.FromArgb(0x29, 0x35, 0x2E) : Theme.Surface2))
+                g.FillPath(b, path);
+            var edge = open || Focused ? Theme.Sheikah : _hover ? Color.FromArgb(0x4A, 0x58, 0x4F) : Theme.Border;
+            using var pen = new Pen(edge, open || Focused ? 1.6f : 1f);
+            g.DrawPath(pen, path);
+        }
+        var chevronW = (int)(30 * k);
+        var item = SelectedItem;
+        if (item != null)
+        {
+            var r = new Rectangle(12, 0, Width - 12 - chevronW, Height);
+            TextRenderer.DrawText(g, item.ToString(), Font, r, Enabled ? ItemColor(item) : Theme.Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+        // Chevron: omlaag, open omhoog.
+        float cx = Width - chevronW / 2f - 2 * k, cy = Height / 2f, a = 4.5f * k, b2 = 2.4f * k;
+        using var chevron = new Pen(open ? Theme.Sheikah : Theme.Muted, 1.7f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(chevron, open
+            ? new[] { new PointF(cx - a, cy + b2), new PointF(cx, cy - b2), new PointF(cx + a, cy + b2) }
+            : new[] { new PointF(cx - a, cy - b2), new PointF(cx, cy + b2), new PointF(cx + a, cy - b2) });
     }
 
-    protected override void OnSelectedIndexChanged(EventArgs e)
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+    protected override void OnMouseDown(MouseEventArgs e)
     {
-        base.OnSelectedIndexChanged(e);
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left)
+            return;
+        Focus();
+        // Deze klik sloot de lijst net (klik buiten het paneel, op het veld zelf): niet meteen weer openen.
+        if (Environment.TickCount64 - _closedAt < 200)
+            return;
+        if (DroppedDown)
+            _popup.Close();
+        else
+            Open();
+    }
+
+    protected override bool IsInputKey(Keys keyData) =>
+        (keyData & Keys.KeyCode) is Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.F4 || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.F4 || (e.Alt && e.KeyCode is Keys.Down or Keys.Up) || e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter && !e.Alt)
+        {
+            Open();
+            e.Handled = e.SuppressKeyPress = true;
+        }
+        else if (Items.Count > 0 && e.KeyCode is Keys.Up or Keys.Down or Keys.Home or Keys.End)
+        {
+            // Alleen openklappen, niet meteen kiezen: een losse pijltoets mag nooit ongemerkt een ander profiel
+            // (en dus andere saves) kiezen. Kiezen gaat met Enter of een klik.
+            Open();
+            e.Handled = e.SuppressKeyPress = true;
+        }
+    }
+
+    /// <summary>De lijst openklappen onder het veld (boven als er onder geen plaats is; dat regelt ToolStripDropDown).</summary>
+    public void Open()
+    {
+        if (DroppedDown || Items.Count == 0 || !Enabled)
+            return;
+        _popup?.Dispose();
+        _popup = new Popup(this);
+        _popup.Closed += (_, _) =>
+        {
+            _closedAt = Environment.TickCount64;
+            Invalidate();
+        };
+        _popup.Show(this, new Point(0, Height + (int)(4 * K)));
         Invalidate();
     }
 
-    const int WM_PAINT = 0x0F, WM_PRINT = 0x317;
-
-    protected override void WndProc(ref Message m)
+    protected override void Dispose(bool disposing)
     {
-        base.WndProc(ref m);
-        if (m.Msg == WM_PAINT)
-        {
-            using var g = Graphics.FromHwnd(Handle);
-            PaintChrome(g);
-        }
-        else if (m.Msg == WM_PRINT && m.WParam != IntPtr.Zero)
-        {
-            using var g = Graphics.FromHdc(m.WParam);
-            PaintChrome(g);
-        }
+        if (disposing)
+            _popup?.Dispose();
+        base.Dispose(disposing);
     }
 
-    /// <summary>Repeint le cadre et le bouton systeme : bord arrondi et chevron dans le theme.</summary>
-    void PaintChrome(Graphics g)
+    /// <summary>Test (--render-test): de open lijst als los besturingselement, plus het veld in de open stand.</summary>
+    internal Control CreateListForTest(bool open)
     {
-        Theme.Smooth(g);
-        var w = Width;
-        var h = Height;
-        var arrowW = SystemInformation.VerticalScrollBarWidth + 4;
-        // Cadre systeme et bouton : recouverts par le fond, coins hors de l'arrondi a la couleur du parent.
-        using (var frame = new Pen(Theme.Surface2, 3))
-            g.DrawRectangle(frame, 1, 1, w - 3, h - 3);
-        using (var bg = new SolidBrush(Theme.Surface2))
-            g.FillRectangle(bg, w - arrowW - 2, 2, arrowW, h - 4);
-        using (var path = Theme.Round(new RectangleF(0.5f, 0.5f, w - 1.5f, h - 1.5f), 8))
+        _renderOpen = open;
+        Invalidate();
+        if (!open)
+            return null;
+        var list = new DropList(this, null);
+        list.Size = list.PreferredListSize();
+        return list;
+    }
+
+    void Choose(int index)
+    {
+        _popup?.Close();
+        if (index >= 0 && index < Items.Count)
+            SelectedIndex = index;
+        Focus();
+    }
+
+    // ---- Open lijst ----
+
+    /// <summary>Het zwevende paneel (ToolStripDropDown sluit vanzelf bij een klik ernaast of bij Esc).</summary>
+    sealed class Popup : ToolStripDropDown
+    {
+        readonly DropList _list;
+
+        public Popup(DarkCombo owner)
         {
-            using (var outside = new Region(new Rectangle(0, 0, w, h)))
-            using (var parentBg = new SolidBrush(Parent?.BackColor ?? Theme.Surface))
+            _list = new DropList(owner, this);
+            var host = new ToolStripControlHost(_list) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false };
+            Padding = Padding.Empty;
+            AutoSize = false;
+            BackColor = DropList.Back;
+            DropShadowEnabled = true;
+            var size = _list.PreferredListSize();
+            host.Size = size;
+            _list.Size = size;
+            Size = size;
+            Items.Add(host);
+            Opened += (_, _) => _list.Focus();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Windows 11: kleine ronde hoeken en een randkleur uit het thema (elders genegeerd: dan de eigen rand).
+            try
             {
-                outside.Exclude(path);
-                g.FillRegion(parentBg, outside);
+                int round = 3;
+                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+                int border = ColorTranslator.ToWin32(Theme.Border);
+                DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
             }
-            using var pen = new Pen(Focused || DroppedDown ? Theme.Sheikah : Theme.Border, Focused ? 1.6f : 1f);
-            g.DrawPath(pen, path);
+            catch (Exception)
+            {
+                // Geen DWM: rechte hoeken.
+            }
         }
-        var cx = w - arrowW / 2f - 4;
-        var cy = h / 2f;
-        using var chevron = new Pen(Theme.Muted, 1.6f);
-        g.DrawLines(chevron, new[] { new PointF(cx - 4, cy - 2), new PointF(cx, cy + 2), new PointF(cx + 4, cy - 2) });
+
+        protected override bool ProcessDialogKey(Keys keyData) => _list.HandleKey(keyData) || base.ProcessDialogKey(keyData);
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     }
 
-    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    sealed class DropList : Painted
+    {
+        public static readonly Color Back = Color.FromArgb(0x22, 0x2C, 0x27);
+        static readonly Color Hot = Color.FromArgb(0x31, 0x3F, 0x37);
+        readonly DarkCombo _owner;
+        readonly ToolStripDropDown _popup;
+        int _hot = -1, _top;
+
+        public DropList(DarkCombo owner, ToolStripDropDown popup)
+        {
+            _owner = owner;
+            _popup = popup;
+            SetStyle(ControlStyles.Selectable, true);
+            Font = owner.Font;
+            Cursor = Cursors.Hand;
+            _hot = owner._selected;
+            EnsureVisible(_hot);
+        }
+
+        float K => _owner.DeviceDpi / 96f;
+        int Pad => (int)Math.Round(5 * K);
+        int Count => _owner.Items.Count;
+        int Rows => Math.Max(1, Math.Min(Count, _owner.MaxDropDownItems));
+        bool Scrolls => Count > Rows;
+
+        public Size PreferredListSize() =>
+            new(Math.Max(_owner.Width, _owner.DropDownWidth), Rows * _owner.ItemHeight + 2 * Pad + 2);
+
+        Rectangle RowRect(int index) =>
+            new(1 + Pad, 1 + Pad + (index - _top) * _owner.ItemHeight, Width - 2 - 2 * Pad - (Scrolls ? (int)(8 * K) : 0), _owner.ItemHeight);
+
+        int IndexAt(Point p)
+        {
+            if (p.Y < 1 + Pad || p.Y >= Height - 1 - Pad)
+                return -1;
+            int i = _top + (p.Y - 1 - Pad) / _owner.ItemHeight;
+            return i >= 0 && i < Count ? i : -1;
+        }
+
+        void EnsureVisible(int index)
+        {
+            if (index < 0)
+                return;
+            if (index < _top)
+                _top = index;
+            else if (index >= _top + Rows)
+                _top = index - Rows + 1;
+            _top = Math.Clamp(_top, 0, Math.Max(0, Count - Rows));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            Theme.Smooth(g);
+            g.Clear(Back);
+            float k = K;
+            using var check = new Pen(Theme.Sheikah, 1.8f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var line = new Pen(Theme.Border, 1f);
+            for (int i = _top; i < Math.Min(Count, _top + Rows); i++)
+            {
+                var r = RowRect(i);
+                var item = _owner.Items[i];
+                if ((item as IColoredItem)?.SeparatorAbove == true && i > _top)
+                    g.DrawLine(line, r.X + 6 * k, r.Y + 0.5f, r.Right - 6 * k, r.Y + 0.5f);
+                bool selected = i == _owner._selected;
+                if (i == _hot)
+                {
+                    using var path = Theme.Round(new RectangleF(r.X + 0.5f, r.Y + 2.5f * k, r.Width - 1, r.Height - 5 * k), 6 * k);
+                    using var b = new SolidBrush(Hot);
+                    g.FillPath(b, path);
+                }
+                if (selected)
+                {
+                    // Kleine streep links en een vinkje rechts: dit is de huidige keuze.
+                    using var bar = new SolidBrush(Theme.Sheikah);
+                    using var barPath = Theme.Round(new RectangleF(r.X + 2 * k, r.Y + r.Height * 0.3f, 3 * k, r.Height * 0.4f), 1.5f * k);
+                    g.FillPath(bar, barPath);
+                    float cx = r.Right - 16 * k, cy = r.Y + r.Height / 2f;
+                    g.DrawLines(check, new[] { new PointF(cx - 5 * k, cy), new PointF(cx - 1.5f * k, cy + 3.5f * k), new PointF(cx + 5 * k, cy - 4 * k) });
+                }
+                var text = new Rectangle(r.X + (int)(12 * k), r.Y, r.Width - (int)(12 * k) - (int)(30 * k), r.Height);
+                TextRenderer.DrawText(g, item?.ToString() ?? "", Font, text, ItemColor(item),
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+            if (Scrolls)
+            {
+                // Dun schuifbalkje rechts.
+                float trackH = Height - 2 - 2 * Pad, thumbH = Math.Max(16 * k, trackH * Rows / Count);
+                float y = 1 + Pad + (trackH - thumbH) * _top / Math.Max(1, Count - Rows);
+                using var thumb = Theme.Round(new RectangleF(Width - 1 - Pad - 4 * k, y, 4 * k, thumbH), 2 * k);
+                using var b = new SolidBrush(Theme.Border);
+                g.FillPath(b, thumb);
+            }
+            // Rand (op Windows 11 tekent DWM hem ook, met ronde hoeken).
+            using var edge = new Pen(Theme.Border, 1f);
+            g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            var i = IndexAt(e.Location);
+            if (i >= 0 && i != _hot)
+            {
+                _hot = i;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            var i = IndexAt(e.Location);
+            if (e.Button == MouseButtons.Left && i >= 0)
+                _owner.Choose(i);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (!Scrolls)
+                return;
+            _top = Math.Clamp(_top - Math.Sign(e.Delta), 0, Count - Rows);
+            Invalidate();
+        }
+
+        protected override bool IsInputKey(Keys keyData) =>
+            (keyData & Keys.KeyCode) is Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown or Keys.Enter or Keys.Space or Keys.Escape or Keys.Tab
+            || base.IsInputKey(keyData);
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (HandleKey(e.KeyData))
+                e.Handled = e.SuppressKeyPress = true;
+        }
+
+        /// <summary>Toetsen in de open lijst: pijltjes, Home/End, PgUp/PgDn, Enter/spatie kiezen, Esc/Tab/F4 dicht.</summary>
+        public bool HandleKey(Keys keyData)
+        {
+            var key = keyData & Keys.KeyCode;
+            int next = _hot < 0 ? Math.Max(0, _owner._selected) : _hot;
+            switch (key)
+            {
+                case Keys.Up: next = Math.Max(0, next - 1); break;
+                case Keys.Down: next = Math.Min(Count - 1, next + 1); break;
+                case Keys.Home: next = 0; break;
+                case Keys.End: next = Count - 1; break;
+                case Keys.PageUp: next = Math.Max(0, next - Rows); break;
+                case Keys.PageDown: next = Math.Min(Count - 1, next + Rows); break;
+                case Keys.Enter:
+                case Keys.Space:
+                    _owner.Choose(_hot);
+                    return true;
+                case Keys.Escape:
+                case Keys.Tab:
+                case Keys.F4:
+                    _popup?.Close();
+                    _owner.Focus();
+                    return true;
+                default:
+                    return false;
+            }
+            _hot = next;
+            EnsureVisible(_hot);
+            Invalidate();
+            return true;
+        }
+    }
 }
 
 /// <summary>Groot, duidelijk vinkje als knop: groot vakje met vinkje en tekst met AAN/UIT.</summary>

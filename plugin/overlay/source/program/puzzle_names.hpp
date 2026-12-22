@@ -13,6 +13,21 @@
  */
 namespace coop::puzzle_names {
 
+    /*
+     * Losse voorwerpen in de open wereld (namen uit ActorInfo.product.sbyml, 1.9.0) : optilbare rotsen, breekbare en
+     * gewone kisten, rotsblokken, ijzeren schatkist. Ze worden pas gevolgd nadat ze verplaatst zijn (enemy_life.cpp).
+     * Niet de Korok-rotsen : hun puzzel hoort bij elke speler. Van een schatkist wordt alleen de plaats gedeeld,
+     * de inhoud blijft per speler.
+     */
+    inline bool IsLooseWorldObject(const char* name) {
+        if (std::strncmp(name, "Obj_LiftRock", 12) == 0)
+            return std::strstr(name, "_Korok_") == nullptr;
+        if (std::strncmp(name, "Kibako", 6) == 0)
+            return std::strstr(name, "_Contain_") != nullptr;
+        return std::strncmp(name, "Obj_BreakBoxIron", 16) == 0 || std::strncmp(name, "Obj_RockBroken", 14) == 0
+            || std::strcmp(name, "TBox_Field_Iron") == 0;
+    }
+
     /* Objets mobiles dont la position est partagee comme celle des DgnObj_ / FldObj_ a corps dynamique. */
     inline bool IsExtraMovable(const char* name) {
         static constexpr const char* Names[] = {
@@ -24,7 +39,8 @@ namespace coop::puzzle_names {
         for (const char* n : Names)
             if (std::strcmp(name, n) == 0)
                 return true;
-        return std::strncmp(name, "Obj_BoxIron_", 12) == 0; /* caisses de metal (magnetisme) */
+        return std::strncmp(name, "Obj_BoxIron_", 12) == 0 /* caisses de metal (magnetisme) */
+            || IsLooseWorldObject(name);
     }
 
     /* Objets qui peuvent etre detruits (casses, brules, explosifs) : leur disparition est partagee comme celle des

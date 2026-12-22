@@ -20,6 +20,12 @@
  *   le type passe a 0 (bombe explosee ou rangee), quand le numero change ou sans nouvelles depuis ~3 s.
  * - explosion : le drapeau « explosee » et la derniere position de la bombe declenchent la mise a feu de la
  *   copie deja montree, si les deux joueurs sont toujours dans la meme scene.
+ *
+ * Ieder zijn eigen bom : de tablet vindt zijn bommen via eigen koppelingen (RuneMgr, main+0xb3b5f4 en +0xb3b66c), nooit
+ * door acteurs te zoeken, dus de rune raakt de kopie niet en de kopie blokkeert geen eigen bom. Daarbovenop :
+ * - de kopie kan niet worden opgepakt (haar enige interactie, Grab, gaat eraf) ;
+ * - de kopie ontploft alleen op bericht van de eigenaar, niet door een treffer in deze wereld ;
+ * - onze eigen bom gaat niet af door de ontploffing van de kopie ernaast (geen kettingreactie tussen spelers).
  */
 namespace coop::bombs {
 

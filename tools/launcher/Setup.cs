@@ -54,12 +54,23 @@ public sealed class Setup
     public const string Repo = "dorianskyfr/BOTW-COOP-mod";
     public const string TitleId = "01007ef00011e000";
 
-    /// <summary>Python portable officiel (python.org), meme version que celle des essais du projet.</summary>
-    const string PythonZipUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip";
-    /// <summary>Installeur officiel de pip (PyPA).</summary>
-    const string GetPipUrl = "https://bootstrap.pypa.io/get-pip.py";
-    /// <summary>Paquets PyPI utilises par les scripts, versions des essais du projet.</summary>
-    static readonly string[] PythonPackages = { "oead==1.3.0", "rstb==1.2.2" };
+    /// <summary>
+    /// Python-onderdelen: vaste versie en vaste SHA-256; klopt de hash niet, dan wordt het bestand geweigerd.
+    /// Bron van de hashes (22-12-2026):
+    /// - Python: SBOM van python.org, https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip.spdx.json;
+    /// - oead en rstb: PyPI, https://pypi.org/pypi/oead/1.3.0/json en https://pypi.org/pypi/rstb/1.2.2/json.
+    /// Een nieuwe versie: adres en hash samen aanpassen. De wheels worden zelf uitgepakt, pip is niet nodig.
+    /// </summary>
+    static readonly (string Url, string Sha256) PythonZip = (
+        "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
+        "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3");
+    static readonly (string Url, string Sha256)[] PythonWheels =
+    {
+        ("https://files.pythonhosted.org/packages/7b/13/1dd11eae3e952cdd59d3eda8b049d674403b2eeccb267efc1b5c47bb4da4/oead-1.3.0-cp312-cp312-win_amd64.whl",
+            "818f15bf6eb814d4faa535593952ae98580ed89da1529c1d2dda913b7bf31578"),
+        ("https://files.pythonhosted.org/packages/0c/9d/09a3e82d35ff036f00980577d4e586bcc92a719d7a97f5f89dfd5eed882f/rstb-1.2.2-py3-none-any.whl",
+            "5f3b6a66172d5cd22c0d351bdb4d750d08953c4cab9502eded3ff4043fc83592"),
+    };
 
     /// <summary>Taal van de objectnamen (build_item_names.py) : Nederlands.</summary>
     public const string ItemNameLanguage = "EUnl";
@@ -73,6 +84,9 @@ public sealed class Setup
         "/Pack/Bootup.pack", "/Pack/Bootup_" + ItemNameLanguage + ".pack", "/Pack/Bootup_EUen.pack",
         "/Actor/Pack/Npc_DungeonPriest001.sbactorpack", "/Actor/Pack/PauseMenuPlayer.sbactorpack",
         "/Actor/Pack/Armor_", "/Actor/Pack/Weapon_", "/Model/Armor_",
+        "/Actor/Pack/GameROMMotorcycle.sbactorpack", "/Actor/Pack/Dm_PlayerStole2.sbactorpack",
+        "/Actor/Pack/PlayerStole2_Vagrant.sbactorpack",
+        "/Actor/Pack/GameRomHorse", "/Actor/Pack/Horse_Link_Mane",
         "/Actor/ActorInfo.product.sbyml", "/System/Resource/ResourceSizeTable.product.srsizetable",
         "/Event/Demo",
     };
@@ -151,6 +165,16 @@ public sealed class Setup
     {
         // Versie lokaal: alleen het archief naast de launcher telt, er wordt niets gedownload.
         var zipVersion = ZipVersion(o.LocalModZip);
+        // Vorige installatie afgebroken, of een andere emulator gekozen waar de mod nog niet in staat: opnieuw installeren
+        // (anders start het spel met een halve mod of zonder mod).
+        var dataDir = o.Settings.RyujinxDataDir(o.DataDirOverride);
+        if (o.Settings.InstallPending || !File.Exists(Path.Combine(ModTarget(dataDir), "exefs", "subsdk9"))
+            || (!string.IsNullOrEmpty(o.Settings.InstalledDataDir) && !PathEquals(o.Settings.InstalledDataDir, dataDir)))
+        {
+            _log(L.T("De mod staat niet volledig in de emulator: opnieuw installeren.", "The mod is not fully installed in the emulator: installing again."));
+            await InstallAsync(o);
+            return true;
+        }
         if (zipVersion == null)
         {
             _log(L.T($"Geen modarchief gevonden ({LocalModZipName} naast de launcher): versie {o.Settings.InstalledVersion} blijft.",
@@ -219,16 +243,17 @@ public sealed class Setup
         }
     }
 
-    async Task DownloadAsync(string url, string dest)
+    /// <summary>Bestand met vaste SHA-256 in Work/downloads; een goede kopie van een vorige keer wordt hergebruikt.</summary>
+    async Task<string> DownloadPinnedAsync((string Url, string Sha256) file)
     {
-        _log(L.T($"Downloaden: {url}", $"Downloading: {url}"));
+        var dest = Path.Combine(Work, "downloads", Path.GetFileName(file.Url));
+        if (File.Exists(dest) && SelfUpdate.FileSha256(dest).Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+            return dest;
+        _log(L.T($"Downloaden: {file.Url}", $"Downloading: {file.Url}"));
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-        resp.EnsureSuccessStatusCode();
-        var tmp = dest + ".part";
-        await using (var fs = File.Create(tmp))
-            await resp.Content.CopyToAsync(fs);
-        File.Move(tmp, dest, true);
+        await SelfUpdate.DownloadAsync(file.Url, file.Sha256, dest + ".part", null);
+        File.Move(dest + ".part", dest, true);
+        return dest;
     }
 
     // Zelf-update van de launcher is verwijderd: deze versie downloadt of vervangt zichzelf nooit.
@@ -274,11 +299,13 @@ public sealed class Setup
             Directory.Delete(fresh, true);
             throw new InvalidOperationException(L.T("Modarchief onvolledig (subsdk9 ontbreekt).", "Mod archive incomplete (subsdk9 is missing)."));
         }
+        // Vanaf hier is de installatie half tot hij klaar is: dat staat op schijf, zodat « Spelen » hem na afbreken overdoet.
+        s.InstallPending = true;
+        s.Save();
         if (Directory.Exists(modDir))
             Directory.Delete(modDir, true);
         Directory.Move(fresh, modDir);
         var modVersion = File.Exists(Path.Combine(modDir, "VERSION")) ? File.ReadAllText(Path.Combine(modDir, "VERSION")).Trim() : version;
-        RememberInstalledZip(s, zip, modVersion);
         _log(L.T($"Mod: versie {modVersion}", $"Mod: version {modVersion}"));
         _progress(10);
 
@@ -298,6 +325,8 @@ public sealed class Setup
             var romfs = Path.Combine(Work, "romfs-1.9.0");
             ExtractRomfs(keys, s.BaseNsp, s.UpdateNsp, romfs, hasQuestAudit);
             _progress(50);
+            s.GeneratedKey = "";
+            s.Save();
             if (Directory.Exists(Path.Combine(Work, "generated")))
                 Directory.Delete(Path.Combine(Work, "generated"), true);
             Directory.CreateDirectory(Path.Combine(generated, "botw-coop"));
@@ -321,7 +350,7 @@ public sealed class Setup
             {
                 await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_item_names.py")}\" \"{romfs}\" EUen \"{generated}\" item-names-en.bin", L.T("namen van voorwerpen (Engels)", "item names (English)"));
             }
-            catch (Exception e)
+            catch (Exception e) when (!s_aborted)
             {
                 // Niet nodig om te spelen: zonder dit bestand toont de mod de Nederlandse namen.
                 _log(L.T($"Engelse namen van voorwerpen niet gemaakt: {e.Message}", $"English item names not created: {e.Message}"));
@@ -341,7 +370,7 @@ public sealed class Setup
                 {
                     await RunAsync(python, $"-I \"{coopLayout}\" \"{romfs}\" \"{generated}\"", L.T("icoon en teksten van je partner in het spel", "your partner's icon and texts in the game"));
                 }
-                catch (Exception e)
+                catch (Exception e) when (!s_aborted)
                 {
                     var half = Path.Combine(generated, "Pack");
                     if (Directory.Exists(half))
@@ -379,7 +408,10 @@ public sealed class Setup
                 FixRyujinxConfig(dataDir);
             EnsureUpdateSelected(dataDir, s.UpdateNsp);
         }
+        RememberInstalledZip(s, zip, modVersion);
         s.InstalledVersion = modVersion;
+        s.InstalledDataDir = dataDir;
+        s.InstallPending = false;
         // Installatie vanuit het archief naast de launcher: automatisch bijwerken gaat weer aan
         // (RollbackAsync zet HoldVersion daarna zelf weer op waar).
         s.HoldVersion = false;
@@ -731,6 +763,7 @@ public sealed class Setup
             _log(L.T($"Verwijderd: {p2}", $"Removed: {p2}"));
         }
         s.InstalledVersion = "";
+        s.InstallPending = false;
         s.Save();
     }
 
@@ -740,26 +773,42 @@ public sealed class Setup
     {
         var dir = Path.Combine(Work, "python");
         var exe = Path.Combine(dir, "python.exe");
-        if (File.Exists(exe) && await TryRunAsync(exe, "-c \"import oead, rstb\""))
+        if (File.Exists(exe) && await TryRunAsync(exe, "-I -c \"import oead, rstb.util\""))
             return exe;
         _log(L.T("Draagbare Python (python.org) en de pakketten oead, rstb (PyPI) installeren…", "Installing portable Python (python.org) and the packages oead, rstb (PyPI)…"));
-        var zip = Path.Combine(Work, "downloads", Path.GetFileName(PythonZipUrl));
-        if (!File.Exists(zip))
-            await DownloadAsync(PythonZipUrl, zip);
+        // Eerst alles binnen en gecontroleerd, dan pas de oude map weg.
+        var zip = await DownloadPinnedAsync(PythonZip);
+        var wheels = new List<string>();
+        foreach (var wheel in PythonWheels)
+            wheels.Add(await DownloadPinnedAsync(wheel));
         if (Directory.Exists(dir))
             Directory.Delete(dir, true);
         ZipFile.ExtractToDirectory(zip, dir);
-        // Python portable : « import site » est commente dans pythonXY._pth ; il faut l'activer pour pip.
+        // Python portable : « import site » est commente dans pythonXY._pth ; il faut l'activer pour site-packages.
         foreach (var pth in Directory.GetFiles(dir, "python*._pth"))
         {
             var text = File.ReadAllText(pth).Replace("#import site", "import site");
             File.WriteAllText(pth, text);
         }
-        var getPip = Path.Combine(Work, "downloads", "get-pip.py");
-        await DownloadAsync(GetPipUrl, getPip);
-        await RunAsync(exe, $"\"{getPip}\" --no-warn-script-location", L.T("pip installeren", "installing pip"));
-        await RunAsync(exe, "-m pip install --no-warn-script-location " + string.Join(' ', PythonPackages), L.T("Python-pakketten", "Python packages"));
+        foreach (var wheel in wheels)
+            ExtractWheel(wheel, Path.Combine(dir, "Lib", "site-packages"));
+        if (!await TryRunAsync(exe, "-I -c \"import oead, rstb.util\""))
+            throw new InvalidOperationException(L.T("Python is uitgepakt, maar de pakketten oead en rstb werken niet.",
+                "Python was extracted, but the packages oead and rstb do not work."));
         return exe;
+    }
+
+    /// <summary>Wheel (een zip) uitpakken zoals pip: de inhoud van *.data/platlib en purelib hoort in site-packages zelf.</summary>
+    static void ExtractWheel(string wheel, string sitePackages)
+    {
+        using var archive = ZipFile.OpenRead(wheel);
+        foreach (var entry in archive.Entries.Where(e => e.Name.Length > 0))
+        {
+            var name = System.Text.RegularExpressions.Regex.Replace(entry.FullName, @"^[^/]+\.data/(platlib|purelib)/", "");
+            var dest = Path.Combine(sitePackages, name.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            entry.ExtractToFile(dest, true);
+        }
     }
 
     static async Task<bool> TryRunAsync(string exe, string args)
@@ -779,8 +828,22 @@ public sealed class Setup
         }
     }
 
+    /// <summary>Script dat nu draait (installatie), en of de speler de installatie heeft afgebroken.</summary>
+    static volatile Process s_script;
+    static volatile bool s_aborted;
+
+    /// <summary>Installatie afbreken (launcher gaat dicht): het script stoppen, zodat het geen bestanden bezet houdt.</summary>
+    public static void AbortInstall()
+    {
+        s_aborted = true;
+        try { s_script?.Kill(true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { /* al klaar */ }
+    }
+
     async Task RunAsync(string exe, string args, string what)
     {
+        if (s_aborted)
+            throw new OperationCanceledException();
         _log($"→ {what}");
         var psi = new ProcessStartInfo(exe, args)
         {
@@ -790,9 +853,11 @@ public sealed class Setup
         };
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
         using var p = Process.Start(psi) ?? throw new InvalidOperationException(L.T($"{what}: kan {exe} niet starten", $"{what}: cannot start {exe}"));
+        s_script = p;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
         await p.WaitForExitAsync();
+        s_script = null;
         var outText = (await stdout).Trim();
         var errText = (await stderr).Trim();
         foreach (var line in outText.Split('\n').TakeLast(4))
@@ -1016,8 +1081,6 @@ public sealed class Setup
         // Journal SQLite des transferts d'objets, a cote de la partie coop (relais plus ancien : absent).
         if (File.Exists(Path.Combine(Path.GetDirectoryName(relay)!, "coop_ledger.py")))
             args += $" --ledger \"{CoopLedgerPath}\"";
-        if (!string.IsNullOrEmpty(s.Password))
-            args += $" --password \"{s.Password}\"";
         var save = ReadCoopSave();
         _log(s.LocalDuo
             ? L.T($"Server gestart op {ip}:47800 voor de twee vensters op deze pc.", $"Server started on {ip}:47800 for the two windows on this PC.")
@@ -1026,7 +1089,10 @@ public sealed class Setup
         if (vpn != null)
             _log(L.T($"Via internet: server ook op {vpn}:47800 (VPN). Geef dit adres aan de andere speler als die van thuis speelt.",
                 $"Over the internet: server also on {vpn}:47800 (VPN). Give this address to the other player if they play from their own home."));
-        else if (s.UseVpn && !s.LocalDuo)
+        if (vpn != null && string.IsNullOrEmpty(s.Password))
+            _log(L.T("Let op: zonder wachtwoord kan iedereen in je VPN-netwerk meedoen. Spreek een wachtwoord af en vul het bij allebei in.",
+                "Note: without a password, anyone in your VPN network can join. Agree on a password and enter it on both sides."));
+        if (vpn == null && s.UseVpn && !s.LocalDuo)
             _log(L.T("Via internet: geen VPN (Radmin VPN, Tailscale, ZeroTier) actief op deze pc, alleen het thuisnetwerk is open.",
                 "Over the internet: no VPN (Radmin VPN, Tailscale, ZeroTier) active on this PC, only the home network is open."));
         _log(save.Exists
@@ -1042,6 +1108,10 @@ public sealed class Setup
         };
         // Les anciens relais ignorent cette variable et peuvent encore démarrer.
         startInfo.Environment["BOTW_COOP_SHUTDOWN_STDIN"] = "1";
+        // Niet op de opdrachtregel : die is voor andere programma's zichtbaar en breekt op een aanhalingsteken.
+        startInfo.Environment.Remove("COOP_PASSWORD");
+        if (!string.IsNullOrEmpty(s.Password))
+            startInfo.Environment["COOP_PASSWORD"] = s.Password;
         return Process.Start(startInfo);
     }
 
@@ -1198,6 +1268,9 @@ public sealed class Setup
             // Eden : le joueur 2 sur ce PC a sa propre copie d'Eden (rootDataDir = son dossier de donnees).
             var exe = rootDataDir != null && Path.GetFullPath(rootDataDir) == Path.GetFullPath(Eden.Player2DataDir) ? Eden.Player2Exe : s.RyujinxExe;
             _log(who == null ? L.T("Eden starten…", "Starting Eden…") : L.T($"Eden starten ({who})…", $"Starting Eden ({PlayerLabel(who)})…"));
+            // Eden: het profiel is hier niet te controleren (het venster vraagt het de speler, MainForm.ConfirmEdenProfile).
+            _log(L.T("Let op: bij Eden controleert de launcher het profiel niet. Kijk zelf of je co-op-profiel aan staat.",
+                "Note: with Eden the launcher does not check the profile. Check yourself that your co-op profile is active."));
             var edenData = Eden.DataDir(exe);
             if (s.EdenImmediatePresent)
                 Eden.ApplyImmediatePresent(edenData, _log);
@@ -1402,7 +1475,7 @@ public sealed class Setup
             // Lecture partagee : le jeu et le relais peuvent encore ecrire dans ces fichiers.
             using var src = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var dst = zip.CreateEntry(Path.GetFileName(name), CompressionLevel.Optimal).Open();
-            src.CopyTo(dst);
+            Privacy.CopyLog(src, dst);
         }
         // Eden ecrit son journal (et celui du mod) dans son propre dossier.
         if (Eden.IsEdenExe(s.RyujinxExe))
@@ -1413,7 +1486,7 @@ public sealed class Setup
                     continue;
                 using var src = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var dst = zip.CreateEntry(label, CompressionLevel.Optimal).Open();
-                src.CopyTo(dst);
+                Privacy.CopyLog(src, dst);
             }
         }
         var info = new StringBuilder();
@@ -1426,7 +1499,7 @@ public sealed class Setup
         info.AppendLine($"Windows {Environment.OSVersion.Version}");
         var entry = zip.CreateEntry("infos.txt");
         using (var w = new StreamWriter(entry.Open(), new UTF8Encoding(false)))
-            w.Write(info.ToString());
+            w.Write(Privacy.MaskLog(info.ToString()));
         return dest;
     }
 
@@ -1437,10 +1510,11 @@ public sealed class Setup
     /// joueur 2 (son dossier) quelques secondes plus tard, pour que le joueur 1 se connecte en premier.
     /// Le relais (hote) doit deja tourner.
     /// </summary>
-    public async Task<Process[]> StartLocalDuoAsync(Settings s, string dataDirOverride)
+    public async Task<Process[]> StartLocalDuoAsync(Settings s, string dataDirOverride, Action<Process> firstStarted = null)
     {
         await Task.Run(() => PreparePlayer2(s, dataDirOverride));
         var p1 = StartGame(s, dataDirOverride, Player1);
+        firstStarted?.Invoke(p1);
         await Task.Delay(8000);
         var p2 = StartGame(s, Player2DataDirFor(s), Player2);
         _log(L.T("Twee vensters gestart: één controller per speler.", "Two windows started: one controller per player."));

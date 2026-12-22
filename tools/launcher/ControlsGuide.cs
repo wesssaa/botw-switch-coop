@@ -11,7 +11,8 @@ namespace BotwCoopLauncher;
 ///  - linker stick bij een Divine Beast van de partner : warp.cpp AnnounceBeast (« Mee? Houd linker stick ingedrukt ») ;
 ///  - L + R + Y/A/B/X/pijltjes : transfers.cpp TradeChord en ActionButtons (snel geven, aannemen, weigeren,
 ///    terugnemen, voorwerp en aantal kiezen) ; L + R gaat dan niet naar het spel ;
-///  - min (kaart) : map_marker.cpp (je vriend op de kaart) en map_share.cpp (gedeelde pins en stempels).
+///  - min (kaart) : map_marker.cpp (je vriend op de kaart) en map_share.cpp (gedeelde pins en stempels) ;
+///  - ZL met schild : anim_state.cpp (Guard-pose op de pop) en pvp.cpp (blok van voren tegen klappen van de partner).
 /// </summary>
 static class ControlsGuide
 {
@@ -24,7 +25,7 @@ static class ControlsGuide
     internal static Form Build(Func<int, int> S)
     {
         const int margin = 24, gap = 16, padTop = 52;
-        const int padW = 650, comboW = 500;
+        const int padW = 690, comboW = 460;
         int width = margin * 2 + padW + gap + comboW;
         float k = S(1000) / 1000f;
         var dialog = new Form
@@ -46,7 +47,9 @@ static class ControlsGuide
         };
         sub.Location = new Point(S(margin), S(56));
         var legend = new Legend { BackColor = Theme.Bg };
-        legend.SetBounds(S(width - margin - 240), S(60), S(240), S(20));
+        // Legenda op dezelfde hoogte als de eerste regel van de uitleg ernaast.
+        int subLine = TextRenderer.MeasureText("Ag", sub.Font).Height;
+        legend.SetBounds(S(width - margin - 240), S(56) + (subLine - S(20)) / 2, S(240), S(20));
         dialog.Controls.AddRange(new Control[] { title, sub, legend });
 
         int top = Math.Max(S(96), sub.Bottom + S(16));
@@ -68,9 +71,10 @@ static class ControlsGuide
         dialog.Controls.AddRange(new Control[] { padCard, comboCard });
         int comboInner = S(comboW - 40);
         int comboHeight = combos.Measure(comboInner);
-        int cardH = Math.Max(S(padTop) + S(PadView.LogicalHeight), S(padTop) + comboHeight + S(14));
+        int cardH = Math.Max(S(padTop) + S(PadView.LogicalHeight) + S(10), S(padTop) + comboHeight + S(14));
         padCard.SetBounds(S(margin), top, S(padW), cardH);
-        pad.SetBounds(S(1), S(padTop), S(padW) - S(2), cardH - S(padTop) - S(2));
+        // Niet tot de rand: anders bedekt de tekening de ronde onderhoeken van de kaart.
+        pad.SetBounds(S(2), S(padTop), S(padW) - S(4), cardH - S(padTop) - S(12));
         comboCard.SetBounds(S(margin + padW + gap), top, S(comboW), cardH);
         combos.SetBounds(S(20), S(padTop), comboInner, cardH - S(padTop) - S(8));
 
@@ -130,7 +134,7 @@ static class ControlsGuide
     /// </summary>
     sealed class PadView : Painted
     {
-        public const int LogicalHeight = 376;
+        public const int LogicalHeight = 392;
         const float OriginY = 178, ColumnGap = 150, Elbow = 140;
         readonly float _k;
 
@@ -145,18 +149,19 @@ static class ControlsGuide
 
         static List<Pin> Pins() => new()
         {
-            new(new(-112, -82), false, "ZL", L.T("Doel vastzetten, schild", "Lock on, shield"), null),
+            new(new(-112, -82), false, "ZL", L.T("Doel vastzetten", "Lock on"),
+                L.T("met schild: blokkeren, ook tegen je vriend", "with a shield: block, also against your friend")),
             new(new(-120, -66), false, "L", L.T("Rune gebruiken", "Use rune"), L.T("met R erbij: geven (zie rechts)", "together with R: giving (see right)")),
             new(new(LStick.X - WellR, LStick.Y), false, L.T("Linker stick", "Left stick"), L.T("Lopen · klik: hurken", "Move · click: crouch"),
-                L.T("1,5 s indrukken: naar je vriend teleporteren, of ja zeggen op een vraag", "Hold 1.5 s: teleport to your friend, or say yes to a request")),
+                L.T("1,5 s indrukken: naar je vriend teleporteren, of ja zeggen", "Hold 1.5 s: teleport to your friend, or say yes")),
             new(new(Dpad.X - 22, Dpad.Y), false, L.T("Pijltjes", "D-pad"), L.T("Runes, uitrusting, fluiten", "Runes, gear, whistle"),
                 L.T("met L+R: voorwerp en aantal kiezen", "with L+R: choose item and amount")),
             new(new(112, -82), true, "ZR", L.T("Boog spannen", "Draw bow"), null),
             new(new(120, -66), true, "R", L.T("Wapen gooien", "Throw weapon"), L.T("met L erbij: geven (zie rechts)", "together with L: giving (see right)")),
             new(new(Face.X + FaceOff + FaceR, Face.Y), true, "A  B  X  Y", L.T("A actie · B rennen\nX springen · Y slaan", "A action · B sprint\nX jump · Y attack"),
-                L.T("met L+R: Y geven · A ja\nB nee · X terugnemen", "with L+R: Y give · A yes\nB no · X take back")),
+                L.T("met L+R: Y geven\nA aannemen · B weigeren\nX terugnemen", "with L+R: Y give\nA accept · B decline\nX take back")),
             new(new(RStick.X + WellR, RStick.Y), true, L.T("Rechter stick", "Right stick"), L.T("Camera · klik: verrekijker", "Camera · click: scope"),
-                L.T("1,5 s indrukken: je vriend vragen naar jou te komen, of nee zeggen", "Hold 1.5 s: ask your friend to come to you, or say no")),
+                L.T("1,5 s indrukken: je vriend vragen te komen, of nee zeggen", "Hold 1.5 s: ask your friend to come, or say no")),
         };
 
         float K(float v) => v * _k;
@@ -173,7 +178,7 @@ static class ControlsGuide
 
             using var head = Theme.Font(9.5f, semibold: true);
             using var small = Theme.Font(9f);
-            using var coopFont = Theme.Font(9f, semibold: true);
+            using var coopFont = Theme.Font(9f);
             var coopLine = Color.FromArgb(0xC8, Theme.Accent);
             var normalLine = Color.FromArgb(0x5A, 0x6A, 0x60);
 
@@ -234,7 +239,7 @@ static class ControlsGuide
             {
                 float h = Block(g, pin, topW, head, small, coopFont, out _);
                 float bottom = oy + K(-108);
-                float x = pin.Right ? ox + K(10) : ox - K(10) - topW;
+                float x = pin.Right ? ox + K(18) : ox - K(18) - topW;
                 var rect = new Rectangle((int)x, (int)(bottom - h), topW, (int)Math.Ceiling(h));
                 DrawBlock(g, pin, rect, pin.Right, head, small, coopFont);
                 var a = P(pin.Anchor);
@@ -271,7 +276,8 @@ static class ControlsGuide
                 TextRenderer.DrawText(g, text, font, new Rectangle(r.X, y, r.Width, h), color, f);
                 y += h;
             }
-            Line(pin.Head, head, pin.Coop != null ? Theme.Accent : Theme.Text);
+            // Kop wit, gewoon spel grijs, co-op oranje: de kleur zegt van wie de functie is, de kop blijft rustig.
+            Line(pin.Head, head, Theme.Text);
             if (pin.Normal != null)
                 Line(pin.Normal, small, Theme.Muted);
             if (pin.Coop != null)
@@ -297,7 +303,7 @@ static class ControlsGuide
             }
 
             // Schouderknoppen (achter de behuizing).
-            using (var zl = Theme.Round(R(-112, -94, 66, 26), K(11))) Shape(zl, key, edge);
+            using (var zl = Theme.Round(R(-112, -94, 66, 26), K(11))) Shape(zl, key, coopEdge, 1.6f);
             using (var zr = Theme.Round(R(46, -94, 66, 26), K(11))) Shape(zr, key, edge);
             using (var l = Theme.Round(R(-120, -76, 84, 26), K(11))) Shape(l, key, coopEdge, 1.6f);
             using (var r = Theme.Round(R(36, -76, 84, 26), K(11))) Shape(r, key, coopEdge, 1.6f);
@@ -502,7 +508,7 @@ static class ControlsGuide
                 float ty = y + (chipH - line) / 2;
                 if (draw)
                     TextRenderer.DrawText(g, row.Text, text, new Rectangle((int)keysW, (int)ty, textW, ts.Height), Theme.Text, Wrap);
-                y = Math.Max(y + chipH, ty + ts.Height) + K(5);
+                y = Math.Max(y + chipH, ty + ts.Height) + K(8);
             }
             return y;
         }

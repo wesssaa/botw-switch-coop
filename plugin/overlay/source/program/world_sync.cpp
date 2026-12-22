@@ -79,6 +79,8 @@ namespace coop::world_sync {
             s_PrevMoon = local;
             if (remote < 0.0f || s_Frames < s_MoonHoldUntil || remote <= local + MoonTolerance)
                 return;
+            if (!(remote < 100000.0f)) /* onmogelijke waarde van het net (ook inf en NaN) : zelfde grens als SetBloodMoonTimerField */
+                return;
 #ifdef COOP_MOON_DIAG
             if (s_MoonDiagCount < 2)
                 coop::flags::LogMoonFlagState("avant");

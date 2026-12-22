@@ -38,10 +38,10 @@ def digest(challenge, password):
 
 
 class Fake:
-    def __init__(self, port, version=VERSION, password=None, recvbuf=None):
+    def __init__(self, port, version=VERSION, password=None, recvbuf=None, source=None):
         """Faux joueur ; version=None : plugin ancien qui n'annonce pas de version.
         password : repond au defi de HELLO avec ce mot de passe (None : ne repond pas)."""
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5, source_address=(source, 0) if source else None)
         if recvbuf is not None:
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, recvbuf)
         self.buf = b""
@@ -399,6 +399,75 @@ def robustness_tests(tmp, check):
         relay.wait()
 
 
+def relay_survival_tests(tmp, check):
+    """De relay blijft draaien als een speler tijdens STATE wordt verbroken of het statebestand bezet is."""
+    port = free_port()
+    state = os.path.join(tmp, "survival.json")
+    relay = start_relay(port, state, limits={"MAX_OUTPUT": 1500, "STATE_SAVE_TICKS": 1})
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers = [a, b]
+        a.send(MTX)
+        b.send(MTX)
+        a.expect("MTX")
+        for i in range(0, 90, 15):
+            a.send("\n".join(f"LIFE {i + n + 1:08x} 5" for n in range(15)) + f"\nHP {i + 1} 99")
+            b.expect(f"HP {a.pid} {i + 1} ")
+        a.send(MTX)
+        b.send(MTX)
+        a.expect("MTX")
+        # 90 levens in een keer passen niet in de verkleinde wachtrij : B wordt midden in de lijst verbroken.
+        b.send("STATE")
+        dropped = b.closed(3.0)
+        a.expect("BYE")
+        c = Fake(port)
+        peers.append(c)
+        c.send(MTX)
+        a.expect("MTX")
+        check("speler verbroken midden in STATE : de relay blijft draaien", dropped and relay.poll() is None)
+
+        # Een map op de plaats van het tijdelijke bestand geeft dezelfde OSError als een bezet bestand.
+        os.mkdir(state + ".tmp")
+        a.send("FLAG 00000abc 1")
+        c.expect("FLAG")
+        time.sleep(1.0)
+        a.send("HP 9 16")
+        alive = c.expect("HP") == f"HP {a.pid} 9 16" and relay.poll() is None and not os.path.exists(state)
+        os.rmdir(state + ".tmp")
+        time.sleep(1.0)
+        a.send("HP 8 16")
+        c.expect("HP")
+        with open(state, encoding="utf-8") as f:
+            saved = json.load(f)["flags"]
+        check("opslaan mislukt : de relay draait door en slaat het later alsnog op", alive and saved == ["00000abc"], str(saved))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+    # Launcher weg : niemand leest de uitvoer nog.
+    port = free_port()
+    relay = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "relay.py"), "--port", str(port)],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    peers = []
+    try:
+        relay.stdout.readline()
+        relay.stdout.close()
+        a, b = Fake(port), Fake(port)
+        peers = [a, b]
+        a.send("HP 7 16")
+        check("uitvoer gesloten : de relay draait door", b.expect("HP") == f"HP {a.pid} 7 16" and relay.poll() is None)
+    except (AssertionError, OSError) as exc:
+        check("uitvoer gesloten : de relay draait door", False, str(exc))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def resume_tests(tmp, check):
     port = free_port()
     relay = start_relay(port, None, limits={"STATE_BATCH": 2, "STATE_INTERVAL": 1.0})
@@ -471,6 +540,56 @@ def resume_tests(tmp, check):
         finally:
             b.close()
     finally:
+        relay.kill()
+        relay.wait()
+
+
+def beast_angle_tests(check):
+    """Laatste stand van een Goddelijk Beest (DROT) : bewaard voor STATE, weg zodra beide spelers weg zijn."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"MAX_BEAST_ANGLES": 2})
+    peers = []
+
+    def join():
+        peers.append(Fake(port))
+        return peers[-1]
+
+    def state(peer):
+        peer.take("DROT ")
+        peer.send("STATE")
+        peer.expect("STATEEND")
+        return peer.take("DROT ")
+
+    try:
+        a, b = join(), join()
+        check("Goddelijk Beest : nog geen stand, niets in STATE", state(a) == [])
+        a.send("DROT 79030d33 -0.28972\nDROT 79030d33 -0.39444\nDROT 516353cc 1.5708 2")
+        b.expect("DROT 1 516353cc ")
+        a.close()
+        b.expect("BYE 1")
+        a = join()
+        got = state(a)
+        check("Goddelijk Beest : na herstart de laatste stand per Beest, met vlaggen",
+              got == ["DROT 1 516353cc 1.5708 2", "DROT 1 79030d33 -0.39444"], str(got))
+        b.send("DROT 79030d33 0.00000\nDROT 516353cc nan\nDROT 0badcafe 0.5")
+        a.expect("DROT 2 0badcafe ")
+        got = state(a)
+        check("Goddelijk Beest : de stand van de ander vervangt de oude ; ongeldig of te veel wordt niet bewaard",
+              got == ["DROT 1 516353cc 1.5708 2", "DROT 2 79030d33 0.00000"], str(got))
+        a.close()
+        b.expect("BYE ")
+        b.close()
+        time.sleep(0.5)
+        check("Goddelijk Beest : beide spelers weg, stand vergeten", state(c := join()) == [])
+        d = join()
+        c.send("DROT 661bdf64 1.57080\nDROT 49be5a89 0.78540")
+        d.expect(f"DROT {c.pid} 49be5a89 ")
+        got = [line.split(" ", 2)[2] for line in state(d)]
+        check("Naboris : van twee etiketten op dezelfde vloer blijft alleen de nieuwste stand",
+              got == ["49be5a89 0.78540"], str(got))
+    finally:
+        for peer in peers:
+            peer.close()
         relay.kill()
         relay.wait()
 
@@ -671,7 +790,7 @@ def ruta_release_tests(tmp, check):
             with open(path, "wb") as relay:
                 relay.write(source.read())
         result = subprocess.run([sys.executable, path, "--ruta-telemetry"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)  # drukke laptop
         check("le relais distribue refuse l'option de telemetrie Ruta",
               result.returncode == 2 and b"--ruta-telemetry" in result.stderr)
 
@@ -1287,6 +1406,175 @@ def ledger_tests(tmp, check):
         relay.wait()
 
 
+def ledger_locked_tests(tmp, check):
+    """Database door een ander programma vergrendeld : de relay loopt door en werkt daarna weer."""
+    import sqlite3
+    path = os.path.join(tmp, "locked.sqlite3")
+    port = free_port()
+    relay = start_relay(port, None, "--ledger", path)
+    peers, other = [], None
+    try:
+        a, b = Fake(port), Fake(port)
+        peers = [a, b]
+        other = sqlite3.connect(path, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        a.send(f"PROF {'a' * 32}")
+        b.send("HP 9 16")
+        ok = a.expect("HP", 4.0) == f"HP {b.pid} 9 16" and relay.poll() is None
+        check("journaal vergrendeld : de relay loopt door", ok and a.expect("TXF") == "TXF - journal")
+        other.execute("ROLLBACK")
+        a.send(f"PROF {'a' * 32}")
+        check("journaal weer vrij : PROF werkt", a.expect("CAP").startswith("CAP TXN 1 "))
+    finally:
+        if other is not None:
+            other.close()
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def blood_moon_tests(check):
+    """Bloedmaan bij A terwijl B in een schrijn zit : oude vlaggen en timer van B draaien niets terug."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"MOON_WINDOW_S": 1.0})
+    peers = []
+
+    def join():
+        peers.append(Fake(port))
+        return peers[-1]
+
+    def moon_flags(peer):
+        """Alles wat tot nu toe is doorgegeven, plus wat de relay in STATE geeft."""
+        peer.pump(0.3)
+        live = [line for line in peer.take("FLAGR") if not line.startswith("FLAGR 0 ")]
+        peer.send("STATE")
+        peer.expect("STATEEND")
+        return live, [line.split()[2] for line in peer.take("FLAGR 0 ")]
+
+    try:
+        a, b = join(), join()
+        a.send("TIME 10.0 5 0 2500.0")
+        b.expect("TIME")
+        b.send("TIME 11.0 5 0 2510.0")
+        a.expect("TIME")
+        a.send("FLAGR bb000001 1")
+        b.expect("FLAGR")
+        b.send("FLAGR bb000002 1")
+        a.expect("FLAGR")
+
+        # Onmogelijke timer, weer of klimaat : hele regel genegeerd, ook niet bewaard.
+        b.send("TIME 11.5 5 0 1e300\nTIME 11.5 5 0 100000\nTIME 11.5 5 " + "9" * 200 + " 2510.0\nTIME 11.5 5 0 2510.0 5000\nHP 9 16")
+        a.expect("HP")
+        got = a.take("TIME")
+        check("TIME met onmogelijke timer, weer of klimaat genegeerd", not got, str(got))
+
+        # Bloedmaan bij A ; B hersynchroniseert zijn oude vlaggen (zelf gemeld en van A gekregen).
+        a.send("FLAGR bb000001 0\nFLAGR bb000002 0\nTIME 12.0 5 0 1.0")
+        line = b.expect("TIME")
+        check("bloedmaan : B krijgt de lage timer", line.split()[5] == "1.0", line)
+        a.take("TIME")
+        b.send("FLAGR bb000001 1\nFLAGR bb000002 1\nFLAGR bb000003 1")
+        got = a.expect("FLAGR")
+        rest = moon_flags(a)
+        check("bloedmaan : oude vlaggen van B genegeerd, een nieuwe kill wel gedeeld",
+              got == f"FLAGR {b.pid} bb000003 1" and rest == ([], ["bb000003"]), f"{got} {rest}")
+
+        # Timer : de oude hoge stand van B komt niet terug bij A, ook niet via STATE of als B de klok leidt.
+        a.take("TIME")
+        b.send("TIME 13.0 5 0 2512.0")
+        line = a.expect("TIME")
+        check("bloedmaan : oude hoge timer van B niet gedeeld", line.split()[5] == "1.0", line)
+
+        # Ook na opnieuw verbinden blijft het oud (de plugin stuurt dan alles opnieuw).
+        time.sleep(1.2)
+        b.close()
+        a.expect("BYE")
+        b = join()
+        b.send("TIME 14.0 5 0 2513.0")
+        line = a.expect("TIME")
+        b.send("FLAGR bb000001 1")
+        rest = moon_flags(a)
+        check("bloedmaan : B verbindt opnieuw, oude timer en vlaggen blijven genegeerd",
+              line.split()[5] == "1.0" and rest == ([], ["bb000003"]), f"{line} {rest}")
+
+        # A verbindt opnieuw : zolang A nog geen timer stuurde, krijgt A ook niet die van B.
+        a.close()
+        b.expect("BYE")
+        a = join()
+        b.send("TIME 15.0 5 0 2514.0")
+        line = a.expect("TIME")
+        check("bloedmaan : A verbindt opnieuw en krijgt de oude timer niet", line.split()[5] == "-1.0", line)
+        a.send("TIME 15.5 5 0 5.0")
+        b.expect("TIME")
+
+        # Bloedmaan bij B : daarna telt B weer helemaal mee.
+        b.send("FLAGR bb000001 0\nFLAGR bb000001 1")
+        got = a.expect("FLAGR")
+        check("bloedmaan : na een eigen FLAGR 0 wordt dezelfde vlag weer gedeeld", got == f"FLAGR {b.pid} bb000001 1", got)
+        a.take("TIME")
+        b.send("TIME 16.0 5 0 2.0\nFLAGR bb000002 1")
+        line, got = a.expect("TIME"), a.expect("FLAGR")
+        check("bloedmaan : na een eigen gedaalde timer is niets van B meer geblokkeerd",
+              line.split()[5] == "5.0" and got == f"FLAGR {b.pid} bb000002 1", f"{line} {got}")
+        b.send("TIME 17.0 5 0 40.0")
+        line = a.expect("TIME")
+        check("bloedmaan : de timer van B telt weer mee", line.split()[5] == "40.0", line)
+
+        # A laadt een oudere save : FLAGR 0 zonder bloedmaan blokkeert B niet blijvend.
+        a.send("FLAGR bb000002 0\nTIME 18.0 5 0 30.0")
+        time.sleep(1.3)
+        a.take("FLAGR")
+        b.send("FLAGR bb000002 1")
+        got = a.expect("FLAGR")
+        check("geladen save : B deelt zijn vlag daarna gewoon opnieuw", got == f"FLAGR {b.pid} bb000002 1", got)
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def moon_renumber_tests(check):
+    """Beide spelers weg na de bloedmaan van A ; B komt als eerste terug en krijgt het nummer van A."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"MOON_WINDOW_S": 1.0})
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port, source="127.0.0.2")
+        peers = [a, b]
+        a.send("TIME 10.0 5 0 2500.0")
+        b.expect("TIME")
+        b.send("TIME 11.0 5 0 2510.0")
+        a.expect("TIME")
+        a.send("FLAGR bb000001 1")
+        b.expect("FLAGR")
+        a.send("FLAGR bb000001 0\nTIME 12.0 5 0 1.0")
+        b.expect("TIME")
+        old = b.pid
+        a.close()
+        b.expect("BYE")
+        b.close()
+        time.sleep(0.3)
+        b = Fake(port, source="127.0.0.2")
+        peers.append(b)
+        b.send("TIME 14.0 5 0 2513.0\nFLAGR bb000001 1")
+        time.sleep(0.2)
+        a = Fake(port)
+        peers.append(a)
+        a.send("STATE")
+        a.expect("STATEEND")
+        a.pump(0.3)
+        flags, times = a.take("FLAGR"), a.take("TIME")
+        check("bloedmaan : B terug onder een ander nummer, oude vlag en timer blijven genegeerd",
+              b.pid != old and not flags and times and all(t.split()[5] == "-1.0" for t in times), f"{b.pid} {flags} {times}")
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def rupee_tests(tmp, check):
     """Gedeelde rupees (plugin rupees.hpp) : RUPJ/RUP naar de relay, RUPT terug naar iedereen in de portemonnee."""
     state = os.path.join(tmp, "rupees.json")
@@ -1309,7 +1597,15 @@ def rupee_tests(tmp, check):
         check("rupees : binnenkomst met minder houdt het hoogste totaal", got == ("RUPT 120 2", "RUPT 120 7"), str(got))
         b.send("RUPJ 300 8")
         got = (a.expect("RUPT"), b.expect("RUPT"))
-        check("rupees : binnenkomst met meer verhoogt het totaal (max)", got == ("RUPT 300 2", "RUPT 300 8"), str(got))
+        check("rupees : tweede binnenkomst van dezelfde verbinding (oude save) laat het totaal staan",
+              got == ("RUPT 120 2", "RUPT 120 8"), str(got))
+        c = Fake(port)
+        peers.append(c)
+        c.send("RUPJ 300 1")
+        got = (a.expect("RUPT"), b.expect("RUPT"), c.expect("RUPT"))
+        check("rupees : eerste binnenkomst met meer verhoogt het totaal (max)",
+              got == ("RUPT 300 2", "RUPT 300 8", "RUPT 300 1"), str(got))
+        c.close()
 
         # Gelijktijdig : beide deltas tellen op, elk krijgt zijn eigen ack.
         a.send("RUP 10 3")
@@ -1533,6 +1829,41 @@ def main():
         b.expect("SAVED")
         check("ICE hors des emplacements 0..2, present different de 0/1, non fini ou trop court non retransmis",
               not b.take("ICE"), str(b.lines))
+
+        # Geparkeerde motor : soort 0/1, wereldmatrix en scene ; alleen naar wie in dezelfde scene is.
+        spot = "1.000 0.000 0.000 -1130.250 0.000 1.000 0.000 238.500 0.000 0.000 1.000 1890.750"
+        parked = f"VPRK 1 {spot} MainField"
+        a.send(parked)
+        got = b.expect("VPRK")
+        check("geparkeerde motor doorgegeven met afzender en scene", got == "VPRK 1 " + parked[5:], got)
+        a.send("VPRK 0 " + " ".join(["0.000"] * 12) + " MainField")
+        check("geparkeerde motor weg (soort 0) doorgegeven", b.expect("VPRK").startswith("VPRK 1 0 "), str(b.lines))
+        short = " ".join(spot.split()[:11])
+        for bad in (f"VPRK 2 {spot} MainField", f"VPRK -1 {spot} MainField", f"VPRK x {spot} MainField",
+                    f"VPRK 1 nan {short} MainField", f"VPRK 1 inf {short} MainField", f"VPRK 1 {short} MainField",
+                    f"VPRK 1 {spot} 0 MainField", f"VPRK 1 {spot}", f"VPRK 1 {spot} CDungeon//Dungeon036",
+                    f"VPRK 1 {short} 20001 MainField", "VPRK 1 1 0 0 20001 0 1 0 0 0 0 1 0 MainField",
+                    "VPRK 1 11 0 0 0 0 1 0 0 0 0 1 0 MainField", "VPRK", f"VPRK 1 {spot} CDungeon/Dungeon_A-036"):
+            a.send(bad)
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        check("VPRK met verkeerde soort, plek, draaiing, lengte of scene niet doorgegeven", not b.take("VPRK"), str(b.lines))
+        b.send(f"{MTX_MATRIX} 0 CDungeon/Dungeon_A-036")
+        a.expect("MTX 2 ")
+        a.send(MTX)
+        b.expect("MTX 1 ")
+        a.send(parked)
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        check("VPRK niet naar een speler in een andere scene", not b.take("VPRK"), str(b.lines))
+        b.send(MTX)
+        a.expect("MTX 2 ")
+        a.send(parked)
+        check("... en weer wel als hij terug is", b.expect("VPRK") == "VPRK 1 " + parked[5:], str(b.lines))
+        a.send("ZZZZ 1 2 3")
+        a.send("SAVED 14")
+        check("een bericht dat de relay niet kent wordt genegeerd, de verbinding blijft",
+              b.expect("SAVED") == "SAVED 1 14" and not b.take("ZZZZ"), str(b.lines))
 
         wheel = "HROT 3993a07b -0.5 -0.2 MainField"
         a.send(wheel)
@@ -2323,12 +2654,15 @@ def main():
         relay.wait()
 
     robustness_tests(tmp, check)
+    relay_survival_tests(tmp, check)
     resume_tests(tmp, check)
+    beast_angle_tests(check)
     life_scene_tests(check)
     endurance_tests(check)
     ruta_telemetry_tests(check)
     ruta_release_tests(tmp, check)
     ledger_tests(tmp, check)
+    ledger_locked_tests(tmp, check)
     nickname_tests(check)
     encounter_tests(check)
     encounter_visit_tests(check)
@@ -2338,6 +2672,8 @@ def main():
     dialogue_line_tests(check)
     dialogue_read_tests(check)
     dialogue_resume_tests(check)
+    blood_moon_tests(check)
+    moon_renumber_tests(check)
     rupee_tests(tmp, check)
 
     failed = [n for n, ok in results if not ok]

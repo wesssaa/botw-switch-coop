@@ -11,7 +11,8 @@ namespace BotwCoopLauncher;
 /// van <see cref="Repo"/> en vraagt (Ja/Nee) of hij die mag binnenhalen. Bij Ja:
 /// - het modarchief botw-coop-mod-nl.zip naast de launcher wordt vervangen (de oude wordt .oud);
 /// - is de launcher zelf nieuwer, dan wordt BotwCoopLauncher.exe vervangen (de oude wordt .oud) en herstart hij.
-/// Downloads komen alleen uit de releases van dat ene depot en worden gecontroleerd met de SHA-256 uit update.json.
+/// Downloads komen alleen uit de releases van dat ene depot en worden gecontroleerd met de SHA-256 uit update.json. Die
+/// moet ook gelijk zijn aan de digest die GitHub zelf bij elk bestand van de release geeft; anders wordt er niets aangeboden.
 /// Geen persoonlijke gegevens in de requests (alleen een algemene User-Agent). Offline of fout: stil niets.
 /// </summary>
 static class SelfUpdate
@@ -29,7 +30,17 @@ static class SelfUpdate
         public Version LauncherVersion;
         public string ZipUrl, ExeUrl, ZipSha, ExeSha;
         public bool NewerMod, NewerLauncher;
+        /// <summary>De SHA-256 uit update.json en de digest van GitHub spreken elkaar tegen: niets downloaden.</summary>
+        public bool Refused;
     }
+
+    /// <summary>SHA-256 die GitHub zelf bij een bestand van de release geeft ("digest": "sha256:..."), of null.</summary>
+    static string Digest(JsonElement asset) =>
+        asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
+            && d.GetString().StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? d.GetString()[7..] : null;
+
+    static bool Agrees(string digest, string sha) =>
+        digest == null || string.IsNullOrWhiteSpace(sha) || digest.Equals(sha.Trim(), StringComparison.OrdinalIgnoreCase);
 
     static HttpClient NewHttp(TimeSpan timeout)
     {
@@ -81,20 +92,27 @@ static class SelfUpdate
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
             var root = doc.RootElement;
             var info = new Info { Tag = root.GetProperty("tag_name").GetString() ?? "" };
-            string infoUrl = null;
+            string infoUrl = null, infoDigest = null, zipDigest = null, exeDigest = null;
             foreach (var a in root.GetProperty("assets").EnumerateArray())
             {
                 var name = a.GetProperty("name").GetString() ?? "";
                 var url = a.GetProperty("browser_download_url").GetString();
                 if (!FromRepo(url))
                     continue;
-                if (name.Equals(ZipAsset, StringComparison.OrdinalIgnoreCase)) info.ZipUrl = url;
-                else if (name.Equals(ExeAsset, StringComparison.OrdinalIgnoreCase)) info.ExeUrl = url;
-                else if (name.Equals(InfoAsset, StringComparison.OrdinalIgnoreCase)) infoUrl = url;
+                if (name.Equals(ZipAsset, StringComparison.OrdinalIgnoreCase)) (info.ZipUrl, zipDigest) = (url, Digest(a));
+                else if (name.Equals(ExeAsset, StringComparison.OrdinalIgnoreCase)) (info.ExeUrl, exeDigest) = (url, Digest(a));
+                else if (name.Equals(InfoAsset, StringComparison.OrdinalIgnoreCase)) (infoUrl, infoDigest) = (url, Digest(a));
             }
             if (infoUrl == null)
                 return null; // zonder update.json geen controle mogelijk: niets aanbieden
-            using (var j = JsonDocument.Parse(await http.GetStringAsync(infoUrl).ConfigureAwait(false)))
+            var infoBytes = await http.GetByteArrayAsync(infoUrl).ConfigureAwait(false);
+            if (!Agrees(infoDigest, Convert.ToHexString(SHA256.HashData(infoBytes))))
+            {
+                info.Refused = true;
+                return info;
+            }
+            using (var text = new StreamReader(new MemoryStream(infoBytes)))
+            using (var j = JsonDocument.Parse(await text.ReadToEndAsync().ConfigureAwait(false)))
             {
                 var r = j.RootElement;
                 info.ModVersion = r.TryGetProperty("mod", out var m) ? m.GetString() ?? "" : "";
@@ -102,6 +120,11 @@ static class SelfUpdate
                 info.ExeSha = r.TryGetProperty("exe_sha256", out var es) ? es.GetString() : null;
                 if (r.TryGetProperty("launcher", out var l) && Version.TryParse(l.GetString(), out var lv))
                     info.LauncherVersion = lv;
+            }
+            if (!Agrees(zipDigest, info.ZipSha) || !Agrees(exeDigest, info.ExeSha))
+            {
+                info.Refused = true;
+                return info;
             }
             info.NewerMod = info.ZipUrl != null && !string.IsNullOrEmpty(info.ZipSha) && IsNewerMod(info.ModVersion, localModVersion);
             info.NewerLauncher = info.ExeUrl != null && !string.IsNullOrEmpty(info.ExeSha) && info.LauncherVersion != null
@@ -114,39 +137,51 @@ static class SelfUpdate
         }
     }
 
-    /// <summary>Download naar <paramref name="dest"/> en controleer de SHA-256; bij een fout wordt het bestand verwijderd.</summary>
-    static async Task DownloadAsync(string url, string sha, string dest, Action<int> progress)
+    /// <summary>Zo lang mag een download stilstaan; daarna een fout (anders blijft de launcher eindeloos bezig).</summary>
+    static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(60);
+
+    public static string FileSha256(string path)
     {
-        using var http = NewHttp(TimeSpan.FromMinutes(10));
-        using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        var total = resp.Content.Headers.ContentLength ?? 0;
+        using var f = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(f));
+    }
+
+    /// <summary>Download naar <paramref name="dest"/> en controleer de SHA-256; bij een fout wordt het bestand verwijderd.</summary>
+    public static async Task DownloadAsync(string url, string sha, string dest, Action<int> progress)
+    {
         try
         {
+            // De tijdslimiet van HttpClient geldt hier alleen tot het antwoord begint; daarna bewaakt « stall » elke stap.
+            using var http = NewHttp(StallLimit);
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            var total = resp.Content.Headers.ContentLength ?? 0;
+            using var stall = new CancellationTokenSource(StallLimit);
             await using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
             await using (var dst = File.Create(dest))
             {
                 var buf = new byte[81920];
                 long done = 0;
                 int n;
-                while ((n = await src.ReadAsync(buf).ConfigureAwait(false)) > 0)
+                while ((n = await src.ReadAsync(buf, stall.Token).ConfigureAwait(false)) > 0)
                 {
+                    stall.CancelAfter(StallLimit);
                     await dst.WriteAsync(buf.AsMemory(0, n)).ConfigureAwait(false);
                     done += n;
                     if (total > 0)
                         progress?.Invoke((int)(done * 100 / total));
                 }
             }
-            string actual;
-            await using (var f = File.OpenRead(dest))
-                actual = Convert.ToHexString(await SHA256.HashDataAsync(f).ConfigureAwait(false));
-            if (!actual.Equals(sha.Trim(), StringComparison.OrdinalIgnoreCase))
+            if (!FileSha256(dest).Equals(sha.Trim(), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(L.T("Controle mislukt: het gedownloade bestand klopt niet (SHA-256).",
                     "Check failed: the downloaded file does not match (SHA-256)."));
         }
-        catch
+        catch (Exception e)
         {
             try { File.Delete(dest); } catch (Exception) { }
+            if (e is OperationCanceledException)
+                throw new IOException(L.T("De download staat stil. Controleer je internet en probeer het opnieuw.",
+                    "The download has stalled. Check your internet connection and try again."));
             throw;
         }
     }
@@ -162,9 +197,10 @@ static class SelfUpdate
             File.Delete(tmp);
             throw new InvalidDataException(L.T("Het gedownloade modarchief is geen geldig archief.", "The downloaded mod archive is not valid."));
         }
+        // Kopie en dan in één keer vervangen: ook bij afbreken staat er altijd een heel archief naast de launcher.
         if (File.Exists(localZip))
-            File.Move(localZip, localZip + ".oud", true);
-        File.Move(tmp, localZip);
+            File.Copy(localZip, localZip + ".oud", true);
+        File.Move(tmp, localZip, true);
         return v;
     }
 

@@ -26,6 +26,13 @@ namespace coop::anim_state {
         Fall,
         Surf,
         Guard,        /* schild omhoog (ZL) ; een ouder module ziet >= zijn Count en toont dan Ground */
+        /* 21-12-2026 (speltest : "als iemand een wheelie doet moet de ander dat ook zien") : rijden en sluipen. Een
+           ouder module ziet deze als Ground. Horse, Bike en Sneak : de pop kiest zijn reeks op de snelheid. */
+        Horse,
+        Bike,         /* Master Cycle Zero */
+        Wheelie,
+        Sneak,
+        Slide,        /* glijden op de buik/het schild van een helling (Player_Slide) */
         Count,
     };
 
@@ -58,6 +65,7 @@ namespace coop::anim_state {
     void ReleaseGuard();
     /* Actiecode : de partner ving een klap op met zijn schild (pantin : GuardHit). */
     constexpr std::uint8_t ActGuardHit = 17;
+    constexpr std::uint8_t ActStep = 31; /* zijsprong : richting kiest de ontvanger */
 
     /* Derniere action locale et compteur (fil du jeu -> fil reseau). */
     inline std::atomic<std::uint8_t> g_LocalAction { 0 };

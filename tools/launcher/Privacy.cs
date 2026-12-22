@@ -14,4 +14,24 @@ static class Privacy
     /// <summary>Elk IPv4-adres in de tekst verkort tot de eerste twee getallen.</summary>
     public static string Mask(string text) =>
         string.IsNullOrEmpty(text) ? text : Ipv4.Replace(text, "$1.$2.•••.•••");
+
+    static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    /// <summary>Voor bestanden die iemand doorstuurt: ook de gebruikersmap (met de Windows-naam) eruit.</summary>
+    public static string MaskLog(string text)
+    {
+        text = Mask(text);
+        return string.IsNullOrEmpty(text) || Home.Length < 4 ? text
+            : text.Replace(Home, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase)
+                .Replace(Home.Replace('\\', '/'), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Logbestand regel voor regel kopieren, gemaskeerd.</summary>
+    public static void CopyLog(Stream from, Stream to)
+    {
+        using var r = new StreamReader(from);
+        using var w = new StreamWriter(to, new System.Text.UTF8Encoding(false));
+        while (r.ReadLine() is { } line)
+            w.WriteLine(MaskLog(line));
+    }
 }

@@ -1,5 +1,6 @@
 #include "objects.hpp"
 
+#include "enemy_life.hpp"
 #include "flags.hpp"
 #include "game.hpp"
 
@@ -162,6 +163,12 @@ namespace coop::objects {
                         crc = crcs[j];
                 if (crc == 0)
                     continue;
+                /* Buit voor allebei : onze kopie sterft eerst zelf. De vlag blijft in de wacht tot dat klaar is. */
+                if (coop::enemy_life::KeepForLoot(info, s_Frames + KeepFrames - s_Expiry[i])) {
+                    if (s_Expiry[i] < s_Frames + 2 * RetryEveryFrames)
+                        s_Expiry[i] = s_Frames + 2 * RetryEveryFrames;
+                    break;
+                }
                 Victim& v = s_Victims[s_NumVictims++];
                 v.m_Actor = info.m_Actor;
                 v.m_Flag = crc;

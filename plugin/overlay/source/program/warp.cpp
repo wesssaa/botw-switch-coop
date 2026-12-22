@@ -1,8 +1,10 @@
 #include "warp.hpp"
 #include "tpa.hpp"
 
+#include "anim_state.hpp"
 #include "clock.hpp"
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "game.hpp"
 #include "notify.hpp"
 #include "session.hpp"
@@ -51,6 +53,10 @@ namespace coop::warp {
         bool s_Fired = false;
         bool s_Requested = false;
         std::uint64_t s_RequestedTrack = 0; /* 0 pour une nouvelle demande du joueur */
+        /* Gesprek of filmpje bezig : het verzoek wacht, hooguit zo lang als cutscene.cpp op aansluiten wacht (JoinWaitMs). */
+        constexpr std::uint64_t EventWaitMs = 60000;
+        std::uint64_t s_WaitSince = 0;      /* 0 : er wacht niets */
+        int s_WaitPeer = 0;                 /* partner bij het begin van het wachten */
         int s_HoldLeft = 0;
         std::uint64_t s_HoldTrack = 0; /* 0 pour un placement local */
         float s_Target[3] = {};
@@ -181,6 +187,23 @@ namespace coop::warp {
                 return nullptr;
             return b;
         }
+
+        /* Proef van het Zwaard ("AocField/A-1"...) : wij of de partner erin, dan geen teleport (met melding). */
+        bool RefuseSwordTrial() {
+            constexpr const char Prefix[] = "AocField/";
+            constexpr std::size_t PrefixLen = sizeof(Prefix) - 1;
+            char stage[64];
+            if (coop::game::ReadStageKey(stage) && std::strncmp(stage, Prefix, PrefixLen) == 0) {
+                coop::notify::Post(Tr("Teleport kan niet in de Proef van het Zwaard", "No teleport in the Trial of the Sword"));
+                return true;
+            }
+            if (coop::session::g_Remote.RemoteStage(stage) && std::strncmp(stage, Prefix, PrefixLen) == 0) {
+                coop::notify::Post(Tr("Partner is in de Proef van het Zwaard", "Partner is in the Trial of the Sword"));
+                return true;
+            }
+            return false;
+        }
+
         std::uint64_t s_TravelSince = 0;
         std::uint64_t s_TravelReadySince = 0;
         int s_TravelIndex = -1;
@@ -233,6 +256,7 @@ namespace coop::warp {
                 s_TravelSawLoading = true;
                 s_TravelReadySince = 0;
                 s_Requested = false;
+                s_WaitSince = 0;
                 s_HoldLeft = 0;
                 return true;
             }
@@ -334,8 +358,9 @@ namespace coop::warp {
         if (!s_Fired && now - s_PressedSince >= HoldMs) {
             s_Fired = true;
             /* tpa.hpp : met toestemming wordt het eerst een vraag aan de partner (behalve bij een uitnodiging naar een
-               Divine Beast), en een open vraag van de partner wordt hiermee beantwoord. */
-            if (!coop::tpa::OnHoldLeft(coop::config::g_BeastInvite && PartnerBeastElsewhere() != nullptr))
+               Divine Beast), en een open vraag van de partner wordt hiermee beantwoord. In de Proef van het Zwaard
+               vragen we niets en zeggen we geen ja : de vraag van de partner verloopt dan of krijgt een nee. */
+            if (!RefuseSwordTrial() && !coop::tpa::OnHoldLeft(coop::config::g_BeastInvite && PartnerBeastElsewhere() != nullptr))
                 RequestJoinPartner();
         }
         return buttons & ~ButtonStickL;
@@ -387,6 +412,7 @@ namespace coop::warp {
             return;
         if (!ready) {
             s_Requested = false;
+            s_WaitSince = 0;
             s_HoldLeft = 0;
             return;
         }
@@ -424,9 +450,40 @@ namespace coop::warp {
             return;
         }
         AnnounceBeast();
-        if (!s_Requested)
+        if (!s_Requested) {
+            s_WaitSince = 0;
             return;
+        }
+        if (RefuseSwordTrial()) {
+            s_Requested = false;
+            return;
+        }
+        if (coop::cutscene::IsEventActive()) {
+            const std::uint64_t now = coop::clock::NowMs();
+            if (s_WaitSince == 0) {
+                s_WaitSince = now;
+                s_WaitPeer = coop::session::g_Remote.Id();
+                Logging.Log("[botw-coop] teleportatie : gesprek of filmpje bezig, verzoek uitgesteld");
+            } else if (now - s_WaitSince > EventWaitMs) {
+                Logging.Log("[botw-coop] teleportatie : na %lu ms nog steeds een gesprek of filmpje, vervallen", now - s_WaitSince);
+                coop::notify::Post(Tr("Teleport vervallen: gesprek duurt te lang", "Teleport cancelled: event took too long"));
+                s_Requested = false;
+            }
+            return;
+        }
         s_Requested = false;
+        const bool waited = s_WaitSince != 0;
+        s_WaitSince = 0;
+        if (waited && s_WaitPeer != coop::session::g_Remote.Id()) {
+            /* Het verzoek gold voor de partner van toen. */
+            coop::notify::Post(Tr("Teleport vervallen: partner is weg", "Teleport cancelled: partner left"));
+            return;
+        }
+        if (const std::uint8_t ride = coop::anim_state::Local(); ride == coop::anim_state::Horse
+            || ride == coop::anim_state::Bike || ride == coop::anim_state::Wheelie) {
+            coop::notify::Post(Tr("Teleport: stap eerst af", "Teleport: dismount first"));
+            return;
+        }
 
         coop::session::Sample prev, last;
         std::uint64_t updates = 0;

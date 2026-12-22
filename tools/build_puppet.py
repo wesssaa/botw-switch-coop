@@ -82,7 +82,42 @@ SEQUENCES = {
     # F voor, B achter, L links, R rechts (remote_actor.cpp DamageNames/GetUpNames).
     **{f"Damage{lvl}_{d}": f"Nml_Damage_{lvl}_{d}" for lvl in "SML" for d in "FBLR"},
     **{f"GetUp_{d}": f"Nml_Damage_L_{d}_Standup" for d in "FBLR"},
+    # Rijden, sluipen, glijden, salto/zijsprong/rol (21-12-2026, speltest : "als iemand een wheelie doet moet de ander dat
+    # ook zien"). Paardclips in Player_Animation.sbfres ; motorclips in Motorcycle_Animation.sbfres (TitleBG.pack 1.9.0,
+    # tweede AddRes van Player.baslist, ook zonder DLC aanwezig). remote_actor.cpp kiest de reeks op de snelheid.
+    "HorseWait": "Horse_Wait",
+    "HorseG1": "Horse_Move_Gear_1",
+    "HorseG2": "Horse_Move_Gear_2",
+    "HorseG3": "Horse_Move_Gear_3",
+    "HorseTop": "Horse_Move_Gear_Top",
+    # Sprong te paard : Link heeft in het spel ook bij topsnelheid de Gear_3-clips (Player.baslist).
+    "HorseJump3": "Horse_Jump_Gear_3",
+    "HorseJump3S": "Horse_Jump_Gear_3_S",
+    "HorseJumpT": "Horse_Jump_Gear_3",
+    "HorseJumpTS": "Horse_Jump_Gear_3_S",
+    "BikeWait": "Motorcycle_Wait_N",
+    "BikeMove": "Motorcycle_Move_F",
+    "BikeTop": "Motorcycle_Move_F_TopSpeed",
+    "BikeWheelie": "Motorcycle_Wheelie",
+    "SneakWait": "Squat_Wait_FootL",
+    "Sneak": "Squat_Move_Walk",
+    "Slide": "Slide_F_0",
+    "BackJump": "Nml_Lockon_Jump_B_St",
+    "StepL": "Nml_Lockon_Step_L_St",
+    "StepR": "Nml_Lockon_Step_R_St",
+    "StepB": "Nml_Lockon_Step_B_St",
+    "Roll": "Squat_Step_F",
 }
+
+# (snelheid, een keer afspelen) per reeks ; ruiter en paard hebben dezelfde waarden, anders lopen ze uit elkaar
+# (Player_HorseRun.bas, Horse_Link_Move_Gear*.bas en Horse_Link_Jump_Gear*.bas van 1.9.0).
+CLIP_RATES = {
+    "HorseG1": (0.7, False), "HorseG3": (1.4, False), "HorseTop": (1.6, False),
+    "HorseJump3": (1.4, True), "HorseJump3S": (1.4, True), "HorseJumpT": (1.6, True), "HorseJumpTS": (1.6, True),
+}
+
+# Animatiebestanden van de pop (AddReses van de ASList), zoals Player.baslist van het spel.
+ANIM_RESOURCES = ("Player_Animation", "Motorcycle_Animation")
 
 PUPPET_VARIANTS = {"CoopPlayer2": 700000, "CoopPlayerS": 560000}  # nom -> tas (NOTES 5.55)
 TRAVERSE_DIST = 99999.0  # ActorInfo traverseDist du pantin et de ses pieces (NOTES 5.90)
@@ -108,6 +143,8 @@ def morph_for(name):
         return 4.0
     if name in ("GuardJust", "GuardHit"):
         return 1.0
+    if name in ("BackJump", "StepL", "StepR", "StepB", "Roll"):
+        return 2.0
     if name == "Guard":
         return 4.0
     if name == "Fall":
@@ -115,8 +152,22 @@ def morph_for(name):
     return 6.0  # Wait, lopen, rennen, zwemmen, klimmen, zweven, surfen
 
 
-def one_clip_as(clip, morph=0.0):
-    """Fichier AS a un seul element : TypeIndex 67 (clip squelettique, comme les .bas de Link)."""
+def frame_ctrl(el, **values):
+    """Extend/FrameCtrl van een element : Rate en StartFrame zijn getallen met komma, AnmLoop een geheel getal."""
+    obj = oead.aamp.ParameterObject()
+    for key, v in values.items():
+        obj.params[key] = oead.aamp.Parameter(oead.S32(v) if key == "AnmLoop" else float(v))
+    ctrl = oead.aamp.ParameterList()
+    ctrl.objects["FrameCtrl0"] = obj
+    extend = oead.aamp.ParameterList()
+    extend.lists["FrameCtrl"] = ctrl
+    el.lists["Extend"] = extend
+
+
+def one_clip_as(clip, morph=0.0, rate=None, once=False, shader=None):
+    """Fichier AS a un seul element : TypeIndex 67 (clip squelettique, comme les .bas de Link).
+    shader = (materiaalclip, beeld) : speelt tegelijk die kleur, stilgezet op dat beeld (TypeIndex 80 met 67 en 62,
+    zoals Dm_Npc_*_HeroSoul_Kago_Gift.bas ; Rate 0 zoals Horse_Link_Mane_Collar.bas)."""
     pio = oead.aamp.ParameterIO()
     pio.type = "xml"
     params = oead.aamp.ParameterObject()
@@ -125,8 +176,29 @@ def one_clip_as(clip, morph=0.0):
     params.params["Morph"] = oead.aamp.Parameter(float(morph))
     el = oead.aamp.ParameterList()
     el.objects["Parameters"] = params
+    ctrl = {}
+    if rate is not None:
+        ctrl["Rate"] = rate
+    if once:
+        ctrl["AnmLoop"] = 1
+    if ctrl:
+        frame_ctrl(el, **ctrl)
     elements = oead.aamp.ParameterList()
-    elements.lists["Element0"] = el
+    if shader is None:
+        elements.lists["Element0"] = el
+    else:
+        both = oead.aamp.ParameterList()
+        both_params, children = oead.aamp.ParameterObject(), oead.aamp.ParameterObject()
+        both_params.params["TypeIndex"] = oead.aamp.Parameter(oead.S32(80))
+        children.params["Child0"] = oead.aamp.Parameter(oead.S32(1))
+        children.params["Child1"] = oead.aamp.Parameter(oead.S32(2))
+        both.objects["Parameters"], both.objects["Children"] = both_params, children
+        color, color_params = oead.aamp.ParameterList(), oead.aamp.ParameterObject()
+        color_params.params["TypeIndex"] = oead.aamp.Parameter(oead.S32(62))
+        color_params.params["FileName"] = oead.aamp.Parameter(oead.FixedSafeString64(shader[0]))
+        color.objects["Parameters"] = color_params
+        frame_ctrl(color, StartFrame=shader[1], Rate=0.0)
+        elements.lists["Element0"], elements.lists["Element1"], elements.lists["Element2"] = both, el, color
     pio.lists["Elements"] = elements
     return pio.to_binary()
 
@@ -135,9 +207,10 @@ def as_list():
     pio = oead.aamp.ParameterIO()
     pio.type = "xml"
     add = oead.aamp.ParameterList()
-    res = oead.aamp.ParameterObject()
-    res.params["Anim"] = oead.aamp.Parameter(oead.FixedSafeString64("Player_Animation"))
-    add.objects["AddRes_0"] = res
+    for i, anim in enumerate(ANIM_RESOURCES):
+        res = oead.aamp.ParameterObject()
+        res.params["Anim"] = oead.aamp.Parameter(oead.FixedSafeString64(anim))
+        add.objects[f"AddRes_{i}"] = res
     defines = oead.aamp.ParameterList()
     for i, name in enumerate(sorted(SEQUENCES)):  # tri par nom obligatoire
         d = oead.aamp.ParameterObject()
@@ -207,6 +280,78 @@ KINDS = {
     "Armor_": ("CoopGear_", "gear-map.bin", b"CGM1"),
     "Weapon_": ("CoopWeapon_", "weapon-map.bin", b"CWM1"),
 }
+
+
+# Voertuig van het spel -> model-acteur onder de pop (plugin vehicle.hpp). De Master Cycle Zero staat
+# in de 1.9.0-update (Model/Motorcycle.sbfres), ook zonder DLC 2 in Ryujinx.
+# De paraglider speelt zijn eigen clip (Float : doek open en wapperend).
+# actor van het spel : (naam bij ons, pack met zijn modellijst, animatiebestand of None, clip)
+VEHICLES = {
+    "GameROMMotorcycle": ("CoopBike", "GameROMMotorcycle", None, None),
+    "PlayerStole2": ("CoopGlider", "Dm_PlayerStole2", "Item_Parastole2", "Float"),
+    "PlayerStole2_Vagrant": ("CoopGliderV", "PlayerStole2_Vagrant", "Item_Parastole2_Vagrant", "Float"),
+}
+
+
+# Paard onder de pop (plugin horse.cpp, dat dezelfde namen opbouwt) : lijf, manen, zadel en teugels zijn losse acteurs.
+# Alle onderdelen spelen dezelfde clip van Horse_Link_Animation ; hun botten heten en staan als die van het lijf.
+HORSE_CLIPS = {  # reeks -> clip ; snelheid volgens CLIP_RATES van de ruiterreeks
+    "Wait": ("Wait", "HorseWait"),
+    "G1": ("Move_Gear_1", "HorseG1"),
+    "G2": ("Move_Gear_2", "HorseG2"),
+    "G3": ("Move_Gear_3", "HorseG3"),
+    "Top": ("Move_Gear_Top", "HorseTop"),
+    "Jump3": ("Jump_Gear_3", "HorseJump3"),
+    "Jump3S": ("Jump_Gear_3_S", "HorseJump3S"),
+    "JumpT": ("Jump_Gear_Top", "HorseJumpT"),
+    "JumpTS": ("Jump_Gear_Top_S", "HorseJumpTS"),
+}
+HORSE_COATS = 30  # beelden van Horse_Link_Collar_Docile en _Touchy
+# Kleur van de manen : 30 beelden per aard, maar maar zes echt verschillende kleuren (Horse_Link_Mane_Animation 1.9.0),
+# plus Epona en het paard van Zelda. Volgorde = kleurnummer in horse.cpp (ManeColor).
+MANE_COLORS = (("Docile", 0), ("Docile", 5), ("Docile", 9), ("Docile", 15), ("Docile", 29), ("Touchy", 15),
+               ("Epona", 0), ("Zelda", 0))
+
+
+def horse_actors():
+    """[(acteur bij ons, acteur van het spel, (materiaalclip, beeld) van het lijf, idem van de manen)]"""
+    rows = [(f"CoopHorse_{nature}{k:02d}", "GameRomHorse01", (f"Horse_Link_Collar_{nature}", k), None)
+            for nature in ("Docile", "Touchy") for k in range(HORSE_COATS)]
+    rows += [(f"CoopHorse_{who}", f"GameRomHorse{who}", (f"Horse_Link_Collar_{who}", 0), None) for who in ("Epona", "Zelda")]
+    rows += [("CoopHorse_L", "GameRomHorse00L", None, None), ("CoopHorse_S", "GameRomHorse00S", None, None),
+             ("CoopHorse_Bone", "GameRomHorseBone", None, None), ("CoopHorse_Nushi", "GameRomHorseNushi", None, None)]
+    for m in range(10):
+        src = f"Horse_Link_Mane_{m:02d}" if m else "Horse_Link_Mane"
+        rows += [(f"CoopMane_{m:02d}_C{c}", src, None, (f"Horse_Link_Mane_Collar_{kind}", k))
+                 for c, (kind, k) in enumerate(MANE_COLORS)]
+    rows.append(("CoopMane_00L", "Horse_Link_Mane_00L", None, None))
+    for part, ids in (("Saddle", ("00", "01", "02", "03", "04", "05", "06", "10", "00L", "00S")),
+                      ("Reins", ("00", "01", "02", "03", "04", "05", "06", "10", "00L"))):
+        rows += [(f"Coop{part}_{i}", f"GameRomHorse{part}_{i}", None, None) for i in ids]
+    return rows
+
+
+def horse_as_list(actor, mane):
+    pio = oead.aamp.ParameterIO()
+    pio.type = "xml"
+    add = oead.aamp.ParameterList()
+    res = oead.aamp.ParameterObject()
+    res.params["Anim"] = oead.aamp.Parameter(oead.FixedSafeString64("Horse_Link_Animation"))
+    res.params["RetargetModel"] = oead.aamp.Parameter(oead.FixedSafeString64("Skeleton"))
+    add.objects["AddRes_0"] = res
+    if mane:
+        res = oead.aamp.ParameterObject()
+        res.params["Anim"] = oead.aamp.Parameter(oead.FixedSafeString64("Horse_Link_Mane_Animation"))
+        add.objects["AddRes_1"] = res
+    defines = oead.aamp.ParameterList()
+    for i, seq in enumerate(sorted(HORSE_CLIPS)):  # gesorteerd : het spel zoekt binair
+        d = oead.aamp.ParameterObject()
+        d.params["Name"] = oead.aamp.Parameter(oead.FixedSafeString64(seq))
+        d.params["Filename"] = oead.aamp.Parameter(oead.FixedSafeString64(f"{actor}_{seq}"))
+        defines.objects[f"ASDefine_{i}"] = d
+    pio.lists["AddReses"] = add
+    pio.lists["ASDefines"] = defines
+    return pio.to_binary()
 
 
 def model_lists(romfs, prefix):
@@ -362,7 +507,7 @@ def main(romfs, out, *, experimental_player_audio=False):
     # Fichiers communs au pantin et aux pieces d'armure : sequences, IA du moine.
     common = {f"Actor/ASList/{NAME}.baslist": as_list()}
     for seq, clip in SEQUENCES.items():
-        common[f"Actor/AS/{NAME}_{seq}.bas"] = one_clip_as(clip, morph_for(seq))
+        common[f"Actor/AS/{NAME}_{seq}.bas"] = one_clip_as(clip, morph_for(seq), *CLIP_RATES.get(seq, (None, False)))
     # IA, planning d'IA et parametres generaux du moine, sous leurs noms d'origine (references par l'ActorLink).
     for name in monk_files:
         if name.startswith(("Actor/AIProgram/", "Actor/AISchedule/", "Actor/GeneralParamList/")):
@@ -430,6 +575,55 @@ def main(romfs, out, *, experimental_player_audio=False):
                     gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(monk_link, name)
                 gfiles[f"Actor/ModelList/{name}.bmodellist"] = mlist
                 gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
+    # Voertuigen onder de pop (motor) : alleen het model van het voertuig van het spel, zelfde recept
+    # als een wapen. De plugin (vehicle.cpp) zet het elke beeld op de plek die de partner doorgeeft.
+    vehicle_as = []         # voertuigen met een eigen sequentielijst, voor de groottes
+    for piece, (name, src_pack, anim, clip) in VEHICLES.items():
+        path = os.path.join(romfs, "Actor", "Pack", f"{src_pack}.sbactorpack")
+        if not os.path.exists(path) or piece not in by_name:
+            print(f"ATTENTION : {piece} absent de {romfs}, pas de {name}")
+            continue
+        sarc = read_sarc(path)
+        lists = [f for f in sarc.get_files() if f.name.startswith("Actor/ModelList/")]
+        if len(lists) != 1:
+            raise SystemExit(f"{piece} : {len(lists)} listes de modeles (1 attendue)")
+        model = lists[0].name[len("Actor/ModelList/"):-len(".bmodellist")]
+        gfiles = dict(common)
+        gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(monk_link, name)
+        if anim is not None:
+            gfiles = {k: v for k, v in common.items() if not k.startswith(("Actor/AS/", "Actor/ASList/"))}
+            gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(monk_link, name, as_user=name)
+            gfiles[f"Actor/ASList/{name}.baslist"] = pose_as_list(anim, name)
+            gfiles[f"Actor/AS/{name}_Wait.bas"] = one_clip_as(clip)
+            vehicle_as.append(name)
+        gfiles[f"Actor/ModelList/{name}.bmodellist"] = bytes(lists[0].data)
+        gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
+    # Paard van de partner : zelfde recept, met een eigen korte sequentielijst.
+    horse_as, horse_missing = [], set()
+    for name, piece, coat, mane_color in horse_actors():
+        path = os.path.join(romfs, "Actor", "Pack", f"{piece}.sbactorpack")
+        if not os.path.exists(path) or piece not in by_name:
+            horse_missing.add(piece)
+            continue
+        lists = [f for f in read_sarc(path).get_files() if f.name.startswith("Actor/ModelList/")]
+        if len(lists) != 1:
+            raise SystemExit(f"{piece} : {len(lists)} modellijsten (1 verwacht)")
+        model = lists[0].name[len("Actor/ModelList/"):-len(".bmodellist")]
+        gfiles = {k: v for k, v in common.items() if not k.startswith(("Actor/AS/", "Actor/ASList/"))}
+        gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(monk_link, name, as_user=name)
+        gfiles[f"Actor/ASList/{name}.baslist"] = horse_as_list(name, mane_color is not None)
+        for seq, (clip, rider) in HORSE_CLIPS.items():
+            gfiles[f"Actor/AS/{name}_{seq}.bas"] = one_clip_as(clip, morph_for(rider), *CLIP_RATES.get(rider, (None, False)),
+                                                              shader=mane_color)
+        mlist = bytes(lists[0].data)
+        if coat is not None:  # Epona en Zelda hebben geen textuurclip (_ftp), alleen shaderwaarden
+            anim, frame = coat
+            mlist = dyed_model_list(mlist, anim if anim.endswith(("Docile", "Touchy")) else "", anim, frame)
+        gfiles[f"Actor/ModelList/{name}.bmodellist"] = mlist
+        gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
+        horse_as.append(name)
+    if horse_missing:
+        print(f"LET OP : ontbreekt in {romfs}, dus niet te zien bij de partner : {sorted(horse_missing)}")
     if no_model:
         print(f"ATTENTION : modeles absents de {romfs}\\Model, pas de teintures pour : {sorted(no_model)}")
 
@@ -509,6 +703,16 @@ def main(romfs, out, *, experimental_player_audio=False):
             raise SystemExit(f"{gear} : liste de sequences plus longue que celle du jeu ({ours} > {len(src.data)})")
         sizes[f"Actor/ASList/{gear}.baslist"] = table.get_size(src_list)
         sizes[f"Actor/AS/{gear}_Wait.bas"] = table.get_size(bas_name)
+    for name in vehicle_as:
+        # Een sequentie, korter dan de lijst van Link in het pauzemenu : zijn grootte is ruim genoeg.
+        sizes[f"Actor/ASList/{name}.baslist"] = table.get_size("Actor/ASList/PauseMenuPlayer.baslist")
+        sizes[f"Actor/AS/{name}_Wait.bas"] = one_as
+    for name in horse_as:
+        # Ruim genoeg : 9 reeksen tegen 53 in Horse_Link.baslist ; one_as is groter dan de .bas met 80 + 67 + 62 van het spel.
+        sizes[f"Actor/ASList/{name}.baslist"] = table.get_size("Actor/ASList/Horse_Link.baslist")
+        sizes[f"Actor/ModelList/{name}.bmodellist"] += 256  # namen van de vachtclip
+        for seq in HORSE_CLIPS:
+            sizes[f"Actor/AS/{name}_{seq}.bas"] = one_as
     for name, size in sizes.items():
         if size <= 0:
             raise SystemExit(f"taille inconnue pour {name}")
@@ -542,6 +746,7 @@ def main(romfs, out, *, experimental_player_audio=False):
         print(f"{prefix}* : {len(pieces_by_kind[prefix])} acteurs du jeu, {n_actors} acteurs {actor_prefix}*, "
               f"ecartes {skipped_by_kind[prefix]}")
     print(f"teintures : {len(dyed_rows)} pieces teintes ({len(dyed_rows) // len(DYES)} pieces teintables)")
+    print(f"paard : {len(horse_as)} acteurs (CoopHorse_*, CoopMane_*, CoopSaddle_*, CoopReins_*)")
     print(f"armes-os avec pose « Equiped » : {sorted(posed)}")
     print(f"{len(sizes)} tailles en tout")
     for name, size in list(sizes.items())[:len(SEQUENCES) + 7]:

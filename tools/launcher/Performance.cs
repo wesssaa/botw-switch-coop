@@ -57,8 +57,8 @@ static class Performance
         }
         if (obj == null)
         {
-            MessageBox.Show(owner, L.T("Config.json van Ryujinx niet gevonden of niet leesbaar. Kies eerst Ryujinx bij Instellingen en start het één keer.",
-                "Ryujinx's Config.json not found or unreadable. Choose Ryujinx under Settings first and start it once."), L.T("Prestaties", "Performance"));
+            MessageBox.Show(owner, L.T("Config.json van Ryujinx niet gevonden of niet leesbaar. Kies Ryujinx.exe bij « Emulator » en start Ryujinx één keer.",
+                "Ryujinx's Config.json not found or unreadable. Choose Ryujinx.exe under « Emulator » and start Ryujinx once."), L.T("Prestaties", "Performance"));
             return;
         }
         var groups = Groups(obj);

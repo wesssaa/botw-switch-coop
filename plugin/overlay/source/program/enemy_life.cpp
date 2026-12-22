@@ -4,6 +4,7 @@
 #include "clock.hpp"
 #include "config.hpp"
 #include "game.hpp"
+#include "loot_rules.hpp"
 #include "position_correction.hpp"
 #include "puzzle_names.hpp"
 #include "session.hpp"
@@ -30,6 +31,8 @@ namespace coop::enemy_life {
             std::uint32_t m_Hash = 0;
             int m_LastLife = -1;  /* derniere vie lue chez nous, -1 si l'ennemi n'a pas encore ete vu */
             int m_Pending = -1;   /* vie annoncee par un autre joueur, pas encore appliquee */
+            int m_KillFrom = 0;             /* wie leven 0 meldde (loot_rules::Judge) */
+            std::uint64_t m_KillAtUs = 0;   /* wanneer, 0 = nooit */
 
             /* Position : derniere matrice recue d'un autre joueur, et ce qu'on a envoye. */
             float         m_RemoteMtx[12] = {};
@@ -48,6 +51,22 @@ namespace coop::enemy_life {
             int           m_LeaseOwner = 0;
             std::uint32_t m_LeaseEpoch = 0;
             std::uint64_t m_LeaseAtUs = 0;
+
+            /* Los voorwerp in de open wereld (puzzle_names::IsLooseWorldObject), zie UpdateLoose. */
+            bool           m_Loose = false;       /* hier gezien als los voorwerp */
+            bool           m_Claimed = false;     /* wij dragen of verplaatsen het : onze kopie is leidend */
+            bool           m_KeepInHands = false; /* leiding verloren terwijl wij het dragen : niet uit de handen trekken */
+            bool           m_RemoteClaim = false; /* de ander draagt of verplaatst het (EMTX met afstand 0) */
+            bool           m_Unsettled = false;   /* onze kopie moet nog naar de ontvangen plaats */
+            bool           m_Reached = false;     /* onze kopie heeft de ontvangen plaats geraakt */
+            std::uint64_t  m_RemoteMovedAtUs = 0; /* laatste verandering van de ontvangen plaats */
+            std::uint64_t  m_TakenAtUs = 0;       /* overgenomen van een ander die het nog niet had losgelaten */
+            std::uint64_t  m_SettledAtUs = 0;     /* ontvangen plaats voor het eerst bereikt */
+            std::uint64_t  m_ReleasedAtUs = 0;    /* laatste keer dat het bijsturen stopte */
+            std::uint64_t  m_MovedAtUs = 0;       /* laatste eigen beweging */
+            float          m_MoveRef[3] = {};     /* plaats waartegen een eigen beweging gemeten wordt */
+            std::uintptr_t m_Actor = 0;
+            std::uint64_t  m_SeenFrame = 0;
 
             /* Animations, par creneau : derniere sequence annoncee par l'autre joueur, et celle rejouee ici. */
             char          m_RemoteSeq[SeqSlots][48] = {};
@@ -378,6 +397,132 @@ namespace coop::enemy_life {
             return &e;
         }
 
+        /*
+         * Buit voor beide spelers (loot_rules.hpp) : vijanden uit de lijst die hier aan het sterven zijn, door onze
+         * speler of omdat de partner ze versloeg. Zolang ze hier staan haalt objects.cpp ze niet weg.
+         * Tijden en afstand : keuzes, geen metingen.
+         */
+        struct Dying {
+            std::uint32_t  m_Hash = 0;
+            std::uintptr_t m_Actor = 0;
+            int            m_From = 0;         /* 0 = onze eigen klap */
+            char           m_Name[48] = {};
+            float          m_Pos[3] = {};
+            std::uint64_t  m_SeenFrame = 0;
+            std::uint64_t  m_StartUs = 0;
+            std::uint64_t  m_PlayedUs = 0;     /* sterftijd zonder pauze (menu open : de kopie staat dan stil) */
+            std::uint64_t  m_GoneUs = 0;       /* kopie uit de lijst verdwenen */
+            int            m_ItemsBefore = -1; /* losse Item_* vlakbij bij het begin ; -1 = nog niet geteld */
+            int            m_ItemsMost = 0;
+            bool           m_HeldLogged = false;
+        };
+        Dying s_Dying[8];
+        constexpr std::uint64_t DyingLimitUs = 20000000;      /* zo lang mag het sterven duren */
+        constexpr std::uint64_t DyingHardLimitUs = 180000000; /* ook als de klok van het spel stilstaat */
+        constexpr std::uint64_t LootWatchUs = 3000000;        /* daarna nog zo lang de buit tellen */
+        constexpr std::uint64_t LootGraceFrames = 60;         /* vlag voor het bericht "leven 0" uit : ~2 s wachten */
+        constexpr float         LootRadius = 12.0f;
+        std::uint64_t s_DyingPassUs = 0;
+        float s_DyingClock = 0;
+
+        /* Vijanden uit de lijst die hier sinds de laatste bloedmaan gestorven zijn : geen tweede keer door de partner. */
+        std::uint32_t s_Looted[128];
+        int s_LootedCount = 0;
+
+        bool Looted(std::uint32_t hash) {
+            const int n = s_LootedCount < 128 ? s_LootedCount : 128;
+            for (int i = 0; i < n; i++)
+                if (s_Looted[i] == hash)
+                    return true;
+            return false;
+        }
+
+        Dying* DyingFor(std::uint32_t hash) {
+            for (auto& d : s_Dying)
+                if (hash != 0 && d.m_Hash == hash)
+                    return &d;
+            return nullptr;
+        }
+
+        /* Faux als de tabel vol is. */
+        bool StartDying(const coop::game::ActorInfo& info, int from) {
+            Dying* d = DyingFor(info.m_HashId);
+            for (auto& slot : s_Dying)
+                if (d == nullptr && slot.m_Hash == 0)
+                    d = &slot;
+            if (d == nullptr) {
+                Logging.Log("[botw-coop] buit : te veel stervende vijanden, %s %08x niet gevolgd", info.m_Name, info.m_HashId);
+                return false;
+            }
+            *d = Dying {};
+            d->m_Hash = info.m_HashId;
+            d->m_Actor = info.m_Actor;
+            d->m_From = from;
+            std::strncpy(d->m_Name, info.m_Name, sizeof(d->m_Name) - 1);
+            std::memcpy(d->m_Pos, info.m_Pos, sizeof(d->m_Pos));
+            d->m_SeenFrame = s_Frames;
+            d->m_StartUs = coop::clock::NowUs();
+            if (!Looted(info.m_HashId))
+                s_Looted[s_LootedCount++ % 128] = info.m_HashId;
+            return true;
+        }
+
+        bool CountItems(const coop::game::ActorInfo& info, void* user) {
+            if (info.m_Name == nullptr || std::strncmp(info.m_Name, "Item_", 5) != 0)
+                return false;
+            auto* counts = static_cast<int*>(user);
+            for (std::size_t i = 0; i < sizeof(s_Dying) / sizeof(s_Dying[0]); i++) {
+                const float dx = info.m_Pos[0] - s_Dying[i].m_Pos[0], dy = info.m_Pos[1] - s_Dying[i].m_Pos[1],
+                            dz = info.m_Pos[2] - s_Dying[i].m_Pos[2];
+                counts[i] += s_Dying[i].m_Hash != 0 && dx * dx + dy * dy + dz * dz < LootRadius * LootRadius;
+            }
+            return false;
+        }
+
+        /* Na elk rondje langs de vijanden : is de kopie klaar met sterven, en wat ligt er ? */
+        void UpdateDying() {
+            const std::uint64_t now = coop::clock::NowUs();
+            const std::uint64_t elapsed = s_DyingPassUs != 0 ? now - s_DyingPassUs : 0;
+            s_DyingPassUs = now;
+            coop::game::WorldState world {};
+            const bool haveClock = coop::game::ReadWorld(world);
+            const bool playing = !haveClock || world.m_Time != s_DyingClock;
+            if (haveClock)
+                s_DyingClock = world.m_Time;
+            bool any = false;
+            for (const auto& d : s_Dying)
+                any = any || d.m_Hash != 0;
+            if (!any)
+                return;
+            int counts[sizeof(s_Dying) / sizeof(s_Dying[0])] = {};
+            coop::game::ForEachListedActor(CountItems, counts);
+            for (std::size_t i = 0; i < sizeof(s_Dying) / sizeof(s_Dying[0]); i++) {
+                Dying& d = s_Dying[i];
+                if (d.m_Hash == 0)
+                    continue;
+                if (d.m_ItemsBefore < 0)
+                    d.m_ItemsBefore = d.m_ItemsMost = counts[i];
+                if (counts[i] > d.m_ItemsMost)
+                    d.m_ItemsMost = counts[i];
+                if (playing)
+                    d.m_PlayedUs += elapsed;
+                if (d.m_GoneUs == 0 && d.m_SeenFrame != s_Frames) {
+                    d.m_GoneUs = now;
+                    Logging.Log("[botw-coop] buit : %s %08x is hier zelf gestorven na %.1f s", d.m_Name, d.m_Hash,
+                        static_cast<double>(now - d.m_StartUs) / 1e6);
+                }
+                if (d.m_GoneUs != 0 && now - d.m_GoneUs >= LootWatchUs) {
+                    Logging.Log("[botw-coop] buit : %s %08x klaar (%s), %d nieuw(e) voorwerp(en) op de grond gezien", d.m_Name, d.m_Hash,
+                        d.m_From != 0 ? "verslagen door de partner" : "door ons verslagen", d.m_ItemsMost - d.m_ItemsBefore);
+                    d = Dying {};
+                } else if (d.m_GoneUs == 0 && (d.m_PlayedUs >= DyingLimitUs || now - d.m_StartUs >= DyingHardLimitUs)) {
+                    Logging.Log("[botw-coop] buit : %s %08x staat er na %.0f s nog, NIET zelf gestorven (oude gedrag : weghalen)", d.m_Name,
+                        d.m_Hash, static_cast<double>(now - d.m_StartUs) / 1e6);
+                    d = Dying {};
+                }
+            }
+        }
+
         bool OnActor(const coop::game::ActorInfo& info, void* context) {
             if (info.m_HashId == 0 || info.m_Name == nullptr || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
                 return false;
@@ -387,11 +532,17 @@ namespace coop::enemy_life {
                 coop::encounters::OnQuestEnemy(info);
                 return false;
             }
+            /* Voor GetEnemyLife : een kopie die verdwijnt is niet meer actief, maar staat nog in de lijst. */
+            if (Dying* d = DyingFor(info.m_HashId); d != nullptr && d->m_Actor == info.m_Actor && d->m_GoneUs == 0) {
+                d->m_SeenFrame = s_Frames;
+                std::memcpy(d->m_Pos, info.m_Pos, sizeof(d->m_Pos));
+            }
             int life = 0, maxLife = 0;
             std::uintptr_t lifePtr = 0;
             if (!coop::game::GetEnemyLife(info.m_Actor, life, maxLife, lifePtr))
                 return false;
             Entry* e = Find(info.m_HashId, true);
+            const bool bothLoot = coop::loot_rules::BothGetLoot(info.m_Name);
             if (life <= 0)
                 if (Tracked* t = TrackedByHash(info.m_HashId))
                     t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* mort chez nous : son IA joue la fin */
@@ -405,7 +556,21 @@ namespace coop::enemy_life {
                    combat pendant que J1 passait a la suite (essai bc3). */
                 const bool deathByLife = std::strncmp(info.m_Name, "Enemy_SiteBoss_", 15) == 0
                     || std::strcmp(info.m_Name, "Enemy_Ganon") == 0 || std::strcmp(info.m_Name, "Enemy_GanonBeast") == 0;
-                const int wanted = e->m_Pending < 1 ? (deathByLife ? 0 : 1) : e->m_Pending;
+                /* Buit voor allebei : na een verse dood bij de partner sterft onze kopie ook echt. */
+                bool dieHere = false;
+                if (bothLoot && e->m_Pending < 1 && life > 0) {
+                    const auto verdict = coop::loot_rules::Judge(e->m_KillFrom,
+                        e->m_KillAtUs != 0 ? coop::clock::NowUs() - e->m_KillAtUs : 0, e->m_LastLife > 0, Looted(info.m_HashId));
+                    dieHere = verdict == coop::loot_rules::Verdict::Die && StartDying(info, e->m_KillFrom);
+                    static int s_LootLogs = 0;
+                    if (s_LootLogs++ < 200)
+                        Logging.Log("[botw-coop] buit : %s %08x verslagen door J%d -> %s", info.m_Name, info.m_HashId, e->m_KillFrom,
+                            dieHere ? "onze kopie sterft ook, eigen buit" : coop::loot_rules::Reason(verdict));
+                    if (dieHere)
+                        if (Tracked* t = TrackedByHash(info.m_HashId))
+                            t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* sterfanimatie niet weigeren */
+                }
+                const int wanted = e->m_Pending < 1 ? (deathByLife || dieHere ? 0 : 1) : e->m_Pending;
                 e->m_Pending = -1;
                 if (life > wanted) {
                     std::memcpy(reinterpret_cast<void*>(lifePtr), &wanted, sizeof(wanted));
@@ -418,11 +583,13 @@ namespace coop::enemy_life {
                 }
             }
 
+            if (bothLoot && e->m_LastLife > 0 && life <= 0 && StartDying(info, 0))
+                Logging.Log("[botw-coop] buit : %s %08x door ons verslagen, hier gewone buit", info.m_Name, info.m_HashId);
             if (e->m_LastLife >= 0 && life < e->m_LastLife) {
                 if (Tracked* t = TrackedByHash(info.m_HashId))
                     t->m_HurtFrame.store(s_Frames, std::memory_order_release);
                 const bool pushed = g_Outgoing.Push({ info.m_HashId, static_cast<std::uint32_t>(life < 0 ? 0 : life),
-                                                      s_StageRevision });
+                                                      s_StageRevision, 0, 0 });
                 s_Sent += pushed;
                 if (s_Sent <= 40 || s_Sent % 50 == 0)
                     Logging.Log("[botw-coop] vijandleven : %s %08x %d -> %d bij ons (max %d)%s, nr.%lu",
@@ -453,6 +620,195 @@ namespace coop::enemy_life {
             return std::strncmp(name, "GuardianMini", 12) == 0 && std::strstr(name, "Beam") != nullptr;
         }
 
+        /*
+         * Losse voorwerpen in de open wereld. Een voorwerp krijgt pas een plaats in de tabel als het hier verplaatst is
+         * of als de ander het meldt ; tot dan onthoudt s_LooseSeen alleen waar het lag. Wie het draagt of net verplaatst
+         * heeft, is leidend (EMTX met afstand 0), ook voorbij 40 m, tot het stilligt. De ander zet zijn kopie op die plaats
+         * en laat haar daarna met rust : beweegt ze dan toch, dan komt dat door zijn eigen speler en neemt hij de leiding.
+         * Afstanden en tijden : keuzes, geen metingen.
+         */
+        constexpr float         LooseStart = 0.3f;        /* m : zo ver van zijn plek = verplaatst */
+        constexpr float         LooseStill = 0.01f;       /* m : minder dan dit = stil (een zwevend voorwerp deint) */
+        constexpr float         LooseJump = 5.0f;         /* m per beeld : opnieuw neergezet door het spel */
+        constexpr std::uint64_t LooseRestUs = 2000000;    /* zo lang stil = leiding loslaten */
+        constexpr std::uint64_t LooseSettleUs = 1000000;  /* zo lang na aankomst nog bijsturen */
+        constexpr std::uint64_t LooseReleaseUs = 3000000; /* daarna zo lang geen leiding nemen, behalve in de handen */
+        constexpr std::uint64_t LooseIdleUs = 500000;     /* zo lang stil bij de leider = een ander mag het optillen */
+        constexpr std::uint64_t LooseTakeUs = 1000000;    /* na overnemen : zo lang heeft de ander om los te laten */
+        constexpr float         LooseLift = 0.1f;         /* m boven de ontvangen plaats = hier opgetild */
+        constexpr std::uint64_t LooseGoneFrames = 30;     /* zo lang niet gezien = een nieuwe kopie van het spel */
+        struct LooseSeen {
+            std::uint32_t m_Hash = 0;
+            std::uintptr_t m_Actor = 0;
+            float m_Base[3] = {};
+            float m_Last[3] = {};
+            std::uint64_t m_Frame = 0;
+        };
+        LooseSeen s_LooseSeen[96];
+        std::uint32_t s_LooseLogs = 0;
+
+        float Distance(const float a[3], const float b[3]) {
+            const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        void LogLoose(const coop::game::ActorInfo& info, const char* what) {
+            if (s_LooseLogs++ < 120)
+                Logging.Log("[botw-coop] los voorwerp : %s %08x %s op (%.1f, %.1f, %.1f)", info.m_Name, info.m_HashId, what,
+                    static_cast<double>(info.m_Pos[0]), static_cast<double>(info.m_Pos[1]), static_cast<double>(info.m_Pos[2]));
+        }
+
+        /* Nog niet gevolgd voorwerp : waar als het van zijn plek is sinds wij het zagen. */
+        bool LooseMoved(const coop::game::ActorInfo& info) {
+            LooseSeen* seen = &s_LooseSeen[0];
+            for (auto& s : s_LooseSeen) {
+                if (s.m_Hash == info.m_HashId) {
+                    seen = &s;
+                    break;
+                }
+                if (s.m_Frame < seen->m_Frame)
+                    seen = &s;
+            }
+            if (seen->m_Hash != info.m_HashId && seen->m_Hash != 0 && s_Frames - seen->m_Frame <= 1)
+                return false; /* tabel vol met voorwerpen vlakbij */
+            if (seen->m_Hash != info.m_HashId || seen->m_Actor != info.m_Actor || s_Frames - seen->m_Frame > LooseGoneFrames
+                || Distance(seen->m_Last, info.m_Pos) > LooseJump) {
+                seen->m_Hash = info.m_HashId;
+                seen->m_Actor = info.m_Actor;
+                std::memcpy(seen->m_Base, info.m_Pos, sizeof(seen->m_Base));
+            }
+            std::memcpy(seen->m_Last, info.m_Pos, sizeof(seen->m_Last));
+            seen->m_Frame = s_Frames;
+            return Distance(seen->m_Base, info.m_Pos) > LooseStart;
+        }
+
+        void ClaimLoose(const coop::game::ActorInfo& info, Entry& e) {
+            e.m_Claimed = true;
+            e.m_Unsettled = false;
+            e.m_KeepInHands = false;
+            e.m_TakenAtUs = 0;
+            e.m_MovedAtUs = s_PositionNowUs;
+            std::memcpy(e.m_MoveRef, info.m_Pos, sizeof(e.m_MoveRef));
+            e.m_SentAtUs = 0; /* meteen melden */
+            LogLoose(info, "door ons verplaatst, wij zijn leidend");
+        }
+
+        /* Bij Links handen of boven zijn hoofd (geometrie, zoals weapons.cpp voor wapens doet). */
+        bool InHands(const float pos[3]) {
+            const float dx = pos[0] - s_PlayerPos[0], dy = pos[1] - s_PlayerPos[1], dz = pos[2] - s_PlayerPos[2];
+            return dx * dx + dz * dz < 1.3f * 1.3f && dy > 0.3f && dy < 3.2f;
+        }
+
+        /* Waar als dit losse voorwerp deze image behandeld moet worden (maakt zo nodig de plaats in de tabel). */
+        bool IsTrackedLoose(const coop::game::ActorInfo& info) {
+            Entry* e = Find(info.m_HashId, false);
+            if (e != nullptr && (e->m_Actor != info.m_Actor || s_Frames - e->m_SeenFrame > LooseGoneFrames)) {
+                /* Nieuwe kopie van het spel, op de beginplaats : dat is geen beweging van ons. */
+                if (PositionFresh(e->m_RemoteAtUs)) {
+                    e->m_Claimed = e->m_KeepInHands = false;
+                    e->m_Unsettled = true;
+                    e->m_Reached = false;
+                    e->m_SettledAtUs = 0;
+                } else {
+                    *e = {};
+                    e = nullptr;
+                }
+            }
+            if (e == nullptr) {
+                if (Distance(info.m_Pos, s_PlayerPos) > PuzzleRadius || !LooseMoved(info))
+                    return false;
+                e = Find(info.m_HashId, true);
+                ClaimLoose(info, *e);
+            }
+            e->m_Loose = true;
+            e->m_Actor = info.m_Actor;
+            e->m_SeenFrame = s_Frames;
+            return true;
+        }
+
+        /* Wie is leidend voor dit losse voorwerp ? `follow` : wat de gewone regel (afstand, bail) zegt. */
+        bool UpdateLoose(const coop::game::ActorInfo& info, Entry& e, bool fresh, bool follow, int localId) {
+            const bool remoteClaim = fresh && e.m_RemoteClaim;
+            const bool inHands = InHands(info.m_Pos);
+            if (!inHands)
+                e.m_KeepInHands = false;
+            if (e.m_Claimed) {
+                if (Distance(info.m_Pos, e.m_MoveRef) > LooseStill) {
+                    std::memcpy(e.m_MoveRef, info.m_Pos, sizeof(e.m_MoveRef));
+                    e.m_MovedAtUs = s_PositionNowUs;
+                }
+                const bool taking = e.m_TakenAtUs != 0 && s_PositionNowUs - e.m_TakenAtUs < LooseTakeUs;
+                const bool idle = !inHands && s_PositionNowUs - e.m_MovedAtUs > LooseIdleUs;
+                if (remoteClaim && !taking && (e.m_RemoteFrom < localId || idle)) {
+                    /* Allebei tegelijk : het kleinste nummer gaat voor, tenzij het bij hem al stilligt. */
+                    e.m_Claimed = false;
+                    e.m_KeepInHands = inHands;
+                    LogLoose(info, "ook door de ander verplaatst, die gaat voor");
+                } else if (!inHands && s_PositionNowUs - e.m_MovedAtUs > LooseRestUs) {
+                    e.m_Claimed = false;
+                    e.m_Unsettled = remoteClaim;
+                    e.m_SettledAtUs = 0;
+                    e.m_SentAtUs = 0; /* eindplaats meteen melden, zonder claim */
+                    LogLoose(info, "ligt stil, leiding losgelaten");
+                    return remoteClaim;
+                } else {
+                    return false;
+                }
+            }
+            /* De ander heeft het neergezet en het komt hier toch omhoog : onze speler tilt het op. Zwaartekracht doet dat
+               nooit, dus niet wachten tot de ander loslaat (anders trokken wij het uit zijn handen). */
+            if (fresh && (remoteClaim || e.m_Unsettled) && e.m_Reached && !e.m_KeepInHands
+                && s_PositionNowUs - e.m_RemoteMovedAtUs > LooseIdleUs && info.m_Pos[1] > e.m_RemoteMtx[7] + LooseLift) {
+                ClaimLoose(info, e);
+                e.m_TakenAtUs = s_PositionNowUs;
+                return false;
+            }
+            if (remoteClaim) {
+                e.m_Unsettled = true;
+                e.m_SettledAtUs = 0;
+                return true;
+            }
+            if (e.m_Unsettled) {
+                if (fresh)
+                    return true;
+                /* Geen nieuws meer : onze kopie blijft waar ze is. */
+                e.m_Unsettled = false;
+                e.m_ReleasedAtUs = s_PositionNowUs;
+                std::memcpy(e.m_MoveRef, info.m_Pos, sizeof(e.m_MoveRef));
+            }
+            /* Net losgelaten na bijsturen : zakt het hier weg (andere ondergrond), dan is dat geen verplaatsing door onze
+               speler. Anders nemen beide werelden om beurten de leiding en blijft het heen en weer gaan. */
+            if (!inHands && e.m_ReleasedAtUs != 0 && s_PositionNowUs - e.m_ReleasedAtUs < LooseReleaseUs) {
+                std::memcpy(e.m_MoveRef, info.m_Pos, sizeof(e.m_MoveRef));
+                return follow;
+            }
+            if (Distance(info.m_Pos, e.m_MoveRef) > LooseStart) {
+                ClaimLoose(info, e);
+                return false;
+            }
+            return follow;
+        }
+
+        /* Volgende kopie : moet ze nu bijgestuurd worden ? `near` : ze ligt op de ontvangen plaats. */
+        bool CorrectLoose(const coop::game::ActorInfo& info, Entry& e, bool near) {
+            if (near)
+                e.m_Reached = true;
+            if (!e.m_Unsettled || e.m_KeepInHands)
+                return false;
+            if (e.m_RemoteClaim)
+                return !near;
+            if (near && e.m_SettledAtUs == 0)
+                e.m_SettledAtUs = s_PositionNowUs;
+            if (e.m_SettledAtUs != 0 && s_PositionNowUs - e.m_SettledAtUs > LooseSettleUs) {
+                e.m_Unsettled = false;
+                e.m_ReleasedAtUs = s_PositionNowUs;
+                std::memcpy(e.m_MoveRef, info.m_Pos, sizeof(e.m_MoveRef));
+                LogLoose(info, "op de plaats van de andere speler gelegd");
+                return false;
+            }
+            return !near;
+        }
+
         /* Passe « position », a chaque image : suit la copie de l'autre joueur ou envoie la notre. */
         /*
          * NOTES 6.23 : objet d'enigme (sanctuaires, Creatures divines, et objets mobiles du monde) : objet de carte
@@ -468,6 +824,8 @@ namespace coop::enemy_life {
             if (std::strncmp(info.m_Name, "DgnObj_", 7) != 0 && std::strncmp(info.m_Name, "FldObj_", 7) != 0
                 && !coop::puzzle_names::IsExtraMovable(info.m_Name))
                 return false;
+            if (coop::puzzle_names::IsLooseWorldObject(info.m_Name))
+                return IsTrackedLoose(info);
             if (Find(info.m_HashId, false) != nullptr)
                 return true;
             const float dx = info.m_Pos[0] - s_PlayerPos[0], dy = info.m_Pos[1] - s_PlayerPos[1], dz = info.m_Pos[2] - s_PlayerPos[2];
@@ -503,21 +861,32 @@ namespace coop::enemy_life {
                 return false;
             if (enemy ? !coop::config::g_EnemyPos : !IsPuzzleObject(info))
                 return false;
+            if (const Dying* d = enemy ? DyingFor(info.m_HashId) : nullptr; d != nullptr && d->m_GoneUs == 0
+                && (d->m_From != 0 || IsFollowingPartner(info.m_HashId))) {
+                /* Onze kopie sterft zelf : niet meer verplaatsen, en geen animaties van de partner erdoorheen. */
+                if (Tracked* t = TrackedByHash(info.m_HashId))
+                    t->m_Following.store(false, std::memory_order_release);
+                return false;
+            }
             const float dx = info.m_Pos[0] - s_PlayerPos[0], dy = info.m_Pos[1] - s_PlayerPos[1], dz = info.m_Pos[2] - s_PlayerPos[2];
             const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (coop::game::GetActorState(info.m_Actor) != 1)
                 return false;
+            const bool loose = !enemy && coop::puzzle_names::IsLooseWorldObject(info.m_Name);
+            const Entry* looseEntry = loose ? Find(info.m_HashId, false) : nullptr;
+            const bool claimed = looseEntry != nullptr && looseEntry->m_Claimed; /* leidend tot het stilligt, ook ver weg */
+            const float followRadius = loose ? PosRadius : PuzzleRadius;
             /* Objets d'enigme : seulement pres de nous (la table est partagee avec les ennemis), sauf si la copie de l'autre,
                fraiche, est pres de nous : la notre a pu s'eloigner et doit pouvoir etre recalee (relecture Codex). */
-            if (!enemy && dist > PuzzleRadius) {
+            if (!enemy && dist > PuzzleRadius && !claimed) {
                 const Entry* r = Find(info.m_HashId, false);
                 if (r == nullptr || !PositionFresh(r->m_RemoteAtUs))
                     return false;
                 const float rx = r->m_RemoteMtx[3] - s_PlayerPos[0], ry = r->m_RemoteMtx[7] - s_PlayerPos[1], rz = r->m_RemoteMtx[11] - s_PlayerPos[2];
-                if (rx * rx + ry * ry + rz * rz > PuzzleRadius * PuzzleRadius)
+                if (rx * rx + ry * ry + rz * rz > followRadius * followRadius)
                     return false;
             }
-            if (dist > PosRadius) {
+            if (dist > PosRadius && !claimed) {
                 /* Notre copie est loin, mais celle de l'autre joueur peut etre pres de nous : un ennemi
                    qui se deplace beaucoup (Gardien mobile, essai gd2) partait d'un cote chez l'un, d'un
                    autre chez l'autre, et n'etait plus jamais recale. On le suit alors aussi. */
@@ -568,7 +937,9 @@ namespace coop::enemy_life {
                laissait. En n'envoyant plus que notre distance, le bail passe a l'autre. */
             if (!enemy && dist > PuzzleRadius)
                 follow = true;
-            const bool waitingForOwner = leased && e->m_LeaseOwner != localId && !fresh;
+            if (loose)
+                follow = UpdateLoose(info, *e, fresh, follow, localId);
+            const bool waitingForOwner = leased && e->m_LeaseOwner != localId && !fresh && !e->m_Claimed;
             if (coop::config::g_EnemyAnim != 0 && enemy) {
                 Tracked* t = Track(info.m_HashId, coop::game::GetActorASList(info.m_Actor), follow, s_Frames);
                 const bool takingOver = !follow && e->m_Following;
@@ -643,7 +1014,10 @@ namespace coop::enemy_life {
                         if (std::fabs(mtxNow[k] - e->m_RemoteMtx[k]) > PuzzleTurnTolerance)
                             turned = true;
                 }
-                if (!std::isfinite(gap) || (gap < PosDeadZone && !turned))
+                if (!std::isfinite(gap))
+                    return false;
+                const bool near = gap < PosDeadZone && !turned;
+                if (loose ? !CorrectLoose(info, *e, near) : near)
                     return false;
                 float mtx[12];
                 std::memcpy(mtx, e->m_RemoteMtx, sizeof(mtx));
@@ -691,7 +1065,7 @@ namespace coop::enemy_life {
                 PosMsg msg;
                 msg.m_StageRevision = s_StageRevision;
                 msg.m_Hash = info.m_HashId;
-                msg.m_Dist = dist;
+                msg.m_Dist = e->m_Claimed ? 0.0f : (loose && dist < 0.01f ? 0.01f : dist);
                 std::memcpy(msg.m_Mtx, mtxNow, sizeof(msg.m_Mtx));
                 if (g_PosOutgoing.Push(msg)) {
                     for (int k = 0; k < 9; k++)
@@ -716,6 +1090,8 @@ namespace coop::enemy_life {
             s_StageRevision = stage.m_Revision;
             for (auto& entry : s_Entries)
                 entry = {};
+            for (auto& d : s_Dying)
+                d = {};
         }
         s_PositionNowUs = coop::clock::NowUs();
         s_EnemyCorrection = PositionCorrection::ForElapsed(
@@ -751,11 +1127,30 @@ namespace coop::enemy_life {
             e->m_RemoteFrom = pm.m_FromId;
             e->m_RemoteDistAtUs = s_PositionNowUs;
             e->m_RemoteFollowing = pm.m_DistOnly;
+            e->m_RemoteClaim = !pm.m_DistOnly && pm.m_Dist == 0.0f;
             if (pm.m_DistOnly)
                 continue; /* EDST : l'autre suit notre copie ; sa matrice n'a pas de sens */
+            /* Los voorwerp op een andere plaats gemeld : onze kopie moet erheen (UpdateLoose). */
+            const float newPos[3] = { pm.m_Mtx[3], pm.m_Mtx[7], pm.m_Mtx[11] };
+            const float oldPos[3] = { e->m_RemoteMtx[3], e->m_RemoteMtx[7], e->m_RemoteMtx[11] };
+            /* Na een onderbreking telt het eerste bericht altijd als nieuw : intussen kan onze kopie verplaatst zijn. */
+            bool changed = !PositionFresh(e->m_RemoteAtUs) || Distance(newPos, oldPos) > PosMinMove;
+            for (int k : { 0, 1, 2, 4, 5, 6, 8, 9, 10 })
+                changed = changed || std::fabs(pm.m_Mtx[k] - e->m_RemoteMtx[k]) > PuzzleTurnTolerance;
+            if (changed) {
+                e->m_Unsettled = true;
+                e->m_Reached = false;
+                e->m_SettledAtUs = 0;
+                e->m_RemoteMovedAtUs = s_PositionNowUs;
+            }
             std::memcpy(e->m_RemoteMtx, pm.m_Mtx, sizeof(e->m_RemoteMtx));
             e->m_RemoteAtUs = s_PositionNowUs;
         }
+        /* Losse voorwerpen die het spel heeft weggeladen : plaats in de gedeelde tabel vrijgeven. */
+        if (s_Frames % 300 == 0)
+            for (auto& entry : s_Entries)
+                if (entry.m_Loose && s_Frames - entry.m_SeenFrame > 300 && !PositionFresh(entry.m_RemoteAtUs))
+                    entry = {};
         SeqMsg sm;
         for (int n = 0; n < 64 && g_SeqIncoming.Pop(sm); n++) {
             if (!ready || sm.m_StageRevision != s_StageRevision || coop::flags::IsQuestLocalEnemy(sm.m_Hash, stage.m_Key))
@@ -801,8 +1196,13 @@ namespace coop::enemy_life {
             const int life = static_cast<int>(in.m_Value);
             if (e->m_Pending < 0 || life < e->m_Pending)
                 e->m_Pending = life;
+            if (life == 0) {
+                e->m_KillFrom = in.m_From;
+                e->m_KillAtUs = in.m_AtUs;
+            }
         }
         coop::game::ForEachListedActor(OnActor, &stage);
+        UpdateDying();
     }
 
     namespace {
@@ -881,6 +1281,26 @@ namespace coop::enemy_life {
                 static_cast<double>(info.m_Pos[2]), e && e->m_Following ? " (we volgen de andere speler)" : "");
             return false;
         }
+    }
+
+    bool KeepForLoot(const coop::game::ActorInfo& info, std::uint64_t ageFrames) {
+        if (!coop::loot_rules::BothGetLoot(info.m_Name))
+            return false;
+        Dying* d = DyingFor(info.m_HashId);
+        if (d == nullptr || d->m_Actor != info.m_Actor || d->m_GoneUs != 0)
+            return ageFrames < LootGraceFrames;
+        if (!d->m_HeldLogged) {
+            d->m_HeldLogged = true;
+            Logging.Log("[botw-coop] buit : %s %08x nog niet weggehaald, sterft eerst zelf", info.m_Name, info.m_HashId);
+        }
+        return true;
+    }
+
+    void OnBloodMoon() {
+        if (s_LootedCount == 0)
+            return;
+        Logging.Log("[botw-coop] buit : bloedmaan, %d verslagen vijand(en) vergeten", s_LootedCount);
+        s_LootedCount = 0;
     }
 
     bool IsFollowingPartner(std::uint32_t hashId) {

@@ -2,6 +2,7 @@
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
+#include "enemy_life.hpp"
 #include "objects.hpp"
 #include "saves.hpp"
 #ifdef COOP_TEST_SETLOCAL
@@ -1505,6 +1506,8 @@ namespace coop::flags {
                 const bool moon = IsBloodMoonFlag(flag);
                 bool unset = false;
                 if (s_LastBool[i] == 1 && value == 0) {
+                    if (moon)
+                        coop::enemy_life::OnBloodMoon();
                     if (moon && Shareable(flag, i, hash)) {
                         unset = g_Outgoing.Push({ hash, Change_MoonReset });
                         s_Dropped += !unset;

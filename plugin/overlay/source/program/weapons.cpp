@@ -1,5 +1,6 @@
 #include "weapons.hpp"
 
+#include "anim_state.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "game.hpp"
@@ -62,6 +63,9 @@ namespace coop::weapons {
         std::uint64_t s_LocalFrames = 0;
         Pose s_Sent[Slots];
         char s_SentNames[Slots][48];
+        std::uintptr_t s_SlotActor[Slots] = {};
+        std::uint32_t s_FastSeen = 0;
+        std::uint64_t s_FastUntil = 0;
         int s_FewerScans = 0;
         int s_LocalLogs = 0;
 
@@ -918,7 +922,55 @@ namespace coop::weapons {
 
     }
 
+    namespace {
+
+        /* Aanval gestart ? Dan zolang de clip duurt elk beeld meten. */
+        void UpdateFast() {
+            const auto acts = coop::anim_state::g_LocalActions.load(std::memory_order_acquire);
+            if (acts != s_FastSeen) {
+                s_FastSeen = acts;
+                const int code = coop::anim_state::g_LocalAction.load(std::memory_order_relaxed);
+                int holdMs = 0;
+                /* 1..9 en 18..29 : slagen en boog (anim_state.cpp, Actions). */
+                if (((code >= 1 && code <= 9) || (code >= 18 && code <= 29))
+                    && coop::anim_state::ActionSequence(static_cast<std::uint8_t>(code), holdMs) != nullptr)
+                    s_FastUntil = s_LocalFrames + static_cast<std::uint64_t>(holdMs) * 30 / 1000 + 3;
+            }
+            g_LocalFast.store(s_LocalFrames < s_FastUntil && coop::session::g_Remote.IsActive(), std::memory_order_relaxed);
+        }
+
+        /* Tussen twee volledige metingen : alleen de stand van de al bekende wapens, verder niets bijwerken. */
+        bool FastSlot(const coop::game::ActorInfo& info, void* user) {
+            const float* link = static_cast<const float*>(user);
+            for (int k = 0; k < Slots; k++) {
+                if (s_SlotActor[k] != info.m_Actor || s_Sent[k].m_Crc == 0 || std::strcmp(info.m_Name, s_SentNames[k]) != 0)
+                    continue;
+                float m[12];
+                coop::game::GetActorMtx(info.m_Actor, m);
+                Pose p;
+                p.m_Crc = s_Sent[k].m_Crc;
+                Relative(link, m, p.m_Rel);
+                const float x = p.m_Rel[3], y = p.m_Rel[7], z = p.m_Rel[11];
+                if (y >= -0.2f && y <= MaxHeight && x * x + z * z <= MaxFlat * MaxFlat)
+                    g_Local[k].Write(p);
+            }
+            return false;
+        }
+
+        void FastSample() {
+            coop::game::PlayerState st;
+            if (!g_LocalFast.load(std::memory_order_relaxed) || !coop::game::IsWorldReady() || !coop::game::ReadPlayer(st)
+                || st.m_PlayerActor == 0)
+                return;
+            float link[12];
+            coop::game::GetActorMtx(st.m_PlayerActor, link);
+            coop::game::ForEachListedActor(FastSlot, link);
+        }
+
+    }
+
     void OnFrameLocal() {
+        UpdateFast();
         /* Chargement (partie rechargee, sanctuaire, Game Over) : les objets suivis disparaissent sans etre detruits
            chez l'autre ; on les oublie sans rien annoncer. Essai gd9 : apres un rechargement, le Link garde la meme
            adresse et la copie disparue etait annoncee « detruite », ce qui retirait l'original chez l'autre. */
@@ -947,8 +999,10 @@ namespace coop::weapons {
             }
         }
 #endif
-        if (++s_LocalFrames % ScanEvery != 0)
+        if (++s_LocalFrames % ScanEvery != 0) {
+            FastSample();
             return;
+        }
         coop::game::PlayerState st;
         if (!coop::game::IsWorldReady() || !coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
             return;
@@ -980,6 +1034,13 @@ namespace coop::weapons {
         std::memcpy(near.m_Pos, st.m_Pos, sizeof(near.m_Pos));
         coop::game::ForEachListedActor(CollectNear, &near);
 
+        /* Op een voertuig, zwevend of op het schild ligt Links oorsprong op heuphoogte of staat hij op het schild
+           (gemeten in de clips Horse_Wait en Shield_Board_Go2, 21-12-2026) : de gewone ondergrens liet het schild vallen. */
+        const std::uint8_t pose = coop::anim_state::Local();
+        const bool lowGear = pose == coop::anim_state::Surf || pose == coop::anim_state::Glide || pose == coop::anim_state::Horse
+            || pose == coop::anim_state::Bike || pose == coop::anim_state::Wheelie;
+        const float minHeight = lowGear ? -0.2f : MinHeight;
+
         Pose found[Slots];
         char names[Slots][48] = {};
         std::uintptr_t actors[Slots] = {};
@@ -992,7 +1053,7 @@ namespace coop::weapons {
             Pose p;
             Relative(link, m, p.m_Rel);
             const float x = p.m_Rel[3], y = p.m_Rel[7], z = p.m_Rel[11];
-            if (y < MinHeight || y > MaxHeight || x * x + z * z > MaxFlat * MaxFlat) {
+            if (y < minHeight || y > MaxHeight || x * x + z * z > MaxFlat * MaxFlat) {
                 /* Lachee depuis le menu, l'arme peut tomber entre deux releves sans jamais etre vue
                    portee (essai bw3 : arc pose a 2,3 m du partenaire, aucun don). Une arme au sol a
                    moins de 3 m dont l'inventaire vient de perdre un exemplaire est donc surveillee aussi. */
@@ -1119,6 +1180,7 @@ namespace coop::weapons {
         /* Emplacements stables : un objet garde le sien, les nouveaux prennent les libres. */
         Pose next[Slots];
         char nextNames[Slots][48] = {};
+        std::uintptr_t nextActor[Slots] = {};
         bool used[Slots] = {};
         bool placed[Slots] = {};
         for (int i = 0; i < n; i++)
@@ -1126,6 +1188,7 @@ namespace coop::weapons {
                 if (!used[k] && s_Sent[k].m_Crc == found[i].m_Crc) {
                     next[k] = found[i];
                     std::memcpy(nextNames[k], names[i], sizeof(nextNames[k]));
+                    nextActor[k] = actors[i];
                     used[k] = placed[i] = true;
                     break;
                 }
@@ -1136,6 +1199,7 @@ namespace coop::weapons {
                 if (!used[k] && s_Sent[k].m_Crc == 0) {
                     next[k] = found[i];
                     std::memcpy(nextNames[k], names[i], sizeof(nextNames[k]));
+                    nextActor[k] = actors[i];
                     used[k] = placed[i] = true;
                     break;
                 }
@@ -1143,6 +1207,7 @@ namespace coop::weapons {
                 if (!used[k]) {
                     next[k] = found[i];
                     std::memcpy(nextNames[k], names[i], sizeof(nextNames[k]));
+                    nextActor[k] = actors[i];
                     used[k] = placed[i] = true;
                 }
         }
@@ -1151,6 +1216,7 @@ namespace coop::weapons {
         for (int k = 0; k < Slots; k++) {
             changed |= next[k].m_Crc != s_Sent[k].m_Crc;
             s_Sent[k] = next[k];
+            s_SlotActor[k] = nextActor[k];
             std::memcpy(s_SentNames[k], nextNames[k], sizeof(s_SentNames[k]));
             g_Local[k].Write(next[k]);
 #if defined(COOP_TEST_SPAWN)

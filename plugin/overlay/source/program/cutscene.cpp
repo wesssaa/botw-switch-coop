@@ -188,6 +188,7 @@ namespace coop::cutscene {
                     Logging.Log("[botw-coop] cutscene : %s niet aangekondigd (%s)", d.m_Event,
                         !shared ? "spelgebeurtenis, geen tussenfilm uit de lijst" : "laden of net in het spel");
                 if (demo && !replay && coop::config::g_Cutscene && (tool || (settled && shared))) {
+                    d.m_Ms = coop::clock::NowMs();
                     while (s_PushLock.test_and_set(std::memory_order_acquire)) { }
                     const bool pushed = g_Outgoing.Push(d);
                     s_PushLock.clear(std::memory_order_release);

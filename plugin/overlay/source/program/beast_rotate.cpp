@@ -104,6 +104,8 @@ namespace coop::beast_rotate {
             { "RemainsWind", 3, { 0x12ed3309 /* RotHorizontal */, 0xeaf74b05 /* RotLeft */, 0x8759f85d /* RotRight */ }, false, 0, {}, 0, -1 },
             { "RemainsFire", 2, { 0x4283f75d /* Rotate0 */, 0x3081cad6 /* Rotate90 */, 0 }, true, 2,
                 { { 0.0f, 15.0f, 77.0f }, { 0.0f, 24.5f, -68.5f } }, 0, -1 },
+            /* Vah Ruta (slurf) : geen statusvlaggen, wel de snelheid van het spel ; de stand zelf : WaterAppCalcHook. */
+            { "RemainsWater", 0, { 0, 0, 0 }, true, 0, {}, 0, -1 },
             { "RemainsElec", 1, { 0x9cfbb6b2 /* Drum1Rotate0 */, 0, 0 }, true, 0, {}, 0x4ba1a76b, 0 },
             { "RemainsElec", 1, { 0x1274b151 /* Drum2Rotate0 */, 0, 0 }, true, 0, {}, 0x53ef2929, 1 },
             { "RemainsElec", 1, { 0xdedeb1cf /* Drum3Rotate0 */, 0, 0 }, true, 0, {}, 0xcb98e7f9, 2 },
@@ -135,6 +137,46 @@ namespace coop::beast_rotate {
             return std::remainder(to - from, 6.28318531f);
         }
 
+        /*
+         * Vah Naboris, vloeren op een handslinger (kaart RemainsElectric_Static) : DungeonRotateTagContinue draait in stappen
+         * van 45 graden zolang de slinger (DgnObj_SwitchCapstan_B_01) een signaal geeft. Dat signaal komt uit de draaisnelheid
+         * van de slinger ; bij wie alleen de stand van de partner overneemt, blijft het waarschijnlijk uit. De hoek reist
+         * daarom ook als DROT. De laatste twee etiketten draaien dezelfde vloer (FieldBodyGroup 11), elk een kant op.
+         * De heen en weer draaiende delen (DungeonRotateTagShuttle) volgen uit de stroomschakelaars en gaan niet mee : hun doel is
+         * huidige hoek +/- TiltAngle, een hoek van buiten zou ze te ver laten draaien.
+         */
+        constexpr std::uint32_t ContinueTags[] = { 0x3ca4aaca, 0xae54b9ae, 0x49be5a89, 0x661bdf64 };
+        constexpr std::uint64_t EchoFrames = 60; /* onze vloer beweegt zo kort na de partner : zijn draai, niet de onze */
+
+        bool IsContinue(std::uint32_t hash) {
+            for (std::uint32_t h : ContinueTags)
+                if (h == hash)
+                    return true;
+            return false;
+        }
+
+        /* Andere etiket van dezelfde vloer, 0 als er geen is. */
+        std::uint32_t TwinOf(std::uint32_t hash) {
+            return hash == ContinueTags[2] ? ContinueTags[3] : hash == ContinueTags[3] ? ContinueTags[2] : 0;
+        }
+
+        /* Statusvlaggen die bij een eindhoek horen (zelfde bits als Beast::m_Flags), -1 bij een tussenhoek. */
+        int MaskOf(int beast, float angle) {
+            const Beast& b = Beasts[beast];
+            constexpr float Deg = 3.14159265f / 180.0f, Tol = 0.002f;
+            const float a = AngleDiff(angle, 0.0f);
+            if (b.m_Count == 0)
+                return -1;
+            if (std::fabs(a) < Tol)
+                return 1;
+            if (b.m_Part >= 0)
+                return std::fabs(std::remainder(a, 90.0f * Deg)) < Tol ? 0 : -1;
+            const float tilt = (b.m_Count == 3 ? 25.0f : 90.0f) * Deg; /* TiltAngle van Medoh en Rudania */
+            if (std::fabs(a - tilt) < Tol)
+                return 2;
+            return b.m_Count == 3 && std::fabs(a + tilt) < Tol ? 4 : -1;
+        }
+
         int BeastOf(const char* name, std::uint32_t hash) {
             for (int i = 0; i < NumBeasts; i++)
                 if (std::strstr(name, Beasts[i].m_Suffix) != nullptr && (Beasts[i].m_PartHash == 0 || Beasts[i].m_PartHash == hash))
@@ -149,6 +191,10 @@ namespace coop::beast_rotate {
             int m_Mask = -1;           /* nos drapeaux d'etat (fil du jeu, OnFrame) */
             int m_PendingMask = -1;    /* drapeaux recus a poser (angle atteint) */
             int m_PendingQuarter = -1; /* Naboris : compteur de tablette a poser (angle atteint sur un quart de tour) */
+            std::uintptr_t m_Owner = 0;  /* acteur van dit bezoek : een andere acteur = het Beest opnieuw betreden */
+            char m_Stage[64] = {};       /* kaart van dit bezoek */
+            bool m_Left = false;         /* sindsdien een andere kaart gezien */
+            float m_MineAngle = 0;       /* laatste hoek die het lokale spel zelf gaf (geldig als m_Mine) */
             std::uintptr_t m_Action = 0; /* nouvelle action (entree dans la Creature, attente <-> rotation) : on repart de son angle */
             bool m_Seen = false;
             float m_LastSeen = 0;      /* angle a la fin du dernier appel (apres notre ecriture eventuelle) */
@@ -160,6 +206,7 @@ namespace coop::beast_rotate {
             float m_LastSent = 1000.0f;
             std::uint32_t m_Applied = 0;
             std::uint64_t m_Use = 0;
+            std::uint64_t m_CallMs = 0;  /* tijd van de vorige aanroep (inhaalslag bij weinig beelden per seconde) */
         };
         /* Derniere cible recue par Creature (separee : des hachages inconnus ne prennent pas la place des locales). */
         struct Target {
@@ -169,8 +216,9 @@ namespace coop::beast_rotate {
             int m_Mask = -1;
             bool m_Valid = false;
             std::uint64_t m_Stamp = 0;
+            std::uint64_t m_ChangedAt = 0; /* beeld waarop deze hoek nieuw was (geen herhaling) */
         };
-        constexpr int MaxLocals = 8, MaxTargets = 16; /* Vah Naboris : plusieurs parties DungeonRotateTagRemainsElec */
+        constexpr int MaxLocals = 16, MaxTargets = 24; /* Vah Naboris : plusieurs parties DungeonRotateTagRemainsElec */
         Local s_Locals[MaxLocals];
         Target s_Targets[MaxTargets];
         std::uint64_t s_Clock = 0;
@@ -187,7 +235,7 @@ namespace coop::beast_rotate {
             int m_Beast = -1;
             bool m_Hydraulic = false;
         };
-        constexpr int MaxOwners = 16;
+        constexpr int MaxOwners = 32;
         Owner s_Owners[MaxOwners];
         int s_OwnerNext = 0;
         bool s_LastOwnerOk = false;
@@ -195,6 +243,22 @@ namespace coop::beast_rotate {
         std::uint32_t s_Logs = 0;
 
         std::uintptr_t Base() { return exl::util::GetMainModuleInfo().m_Total.m_Start; }
+
+        /* Slurf van Vah Ruta : hoek die wij volgend bereikt hebben, NAN als er niets gelijk te zetten is. */
+        constexpr std::uint32_t WaterHash = 0x79030d33;
+        std::atomic<float> s_WaterReached { NAN };
+
+        /* Vah Medoh en Vah Rudania : hoek waarop wij volgend staan (ook onderweg), NAN na een eigen beweging. */
+        constexpr std::uint32_t WindHash = 0xbb50a14c, FireHash = 0x516353cc;
+        std::atomic<float> s_AppReached[2] = { NAN, NAN };
+
+        void SetAppReached(std::uint32_t hash, float angle) {
+            if (hash == WindHash || hash == FireHash)
+                s_AppReached[hash == FireHash].store(angle);
+        }
+
+        /* Echte hoek van de vloer met twee etiketten : de rustende actie van het andere etiket houdt een oude hoek. */
+        float s_FloorAngle = NAN;
 
         struct Wheel {
             std::uint32_t m_Hash = 0;
@@ -345,12 +409,21 @@ namespace coop::beast_rotate {
             Msg in;
             while (g_Incoming.Pop(in)) {
                 Local* e = FindLocal(in.m_Hash, false);
-                const bool busy = e != nullptr && (e->m_OwnMove > 0 || e->m_SinceOwn < PriorityGrace || s_Frames < e->m_IgnoreUntil);
+                /* Onze eigen hoek, door de server bewaard (STATE na een herverbinding) : de onze is minstens zo nieuw. */
+                if (e != nullptr && e->m_Mine && in.m_From == coop::session::g_LocalId)
+                    continue;
+                const std::uint32_t twinHash = TwinOf(in.m_Hash);
+                Local* twin = twinHash != 0 ? FindLocal(twinHash, false) : nullptr;
+                const auto isBusy = [](const Local* l) {
+                    return l != nullptr && (l->m_OwnMove > 0 || l->m_SinceOwn < PriorityGrace || s_Frames < l->m_IgnoreUntil);
+                };
+                Local* mover = isBusy(e) ? e : isBusy(twin) ? twin : nullptr;
+                const bool busy = mover != nullptr;
                 if (busy && in.m_From > coop::session::g_LocalId) {
-                    e->m_IgnoreUntil = s_Frames + PriorityGrace;
+                    mover->m_IgnoreUntil = s_Frames + PriorityGrace;
                     static int s_IgnoreLogs = 0;
                     if (s_IgnoreLogs++ < 20)
-                        Log("angle recu ignore (nous avons la priorite)", in.m_Hash, e->m_LastSeen, in.m_Angle);
+                        Log("angle recu ignore (nous avons la priorite)", in.m_Hash, mover->m_LastSeen, in.m_Angle);
                     continue;
                 }
                 /*
@@ -369,7 +442,7 @@ namespace coop::beast_rotate {
                             last->m_Mask = in.m_Mask;
                         static int s_ResendLogs = 0;
                         if (s_ResendLogs++ < 20)
-                            Log("renvoi d'un ancien angle ignore (notre mouvement est plus recent)", in.m_Hash, e->m_LastSeen, in.m_Angle);
+                            Log("renvoi d'un ancien angle ignore (notre mouvement est plus recent)", in.m_Hash, mover->m_LastSeen, in.m_Angle);
                         continue;
                     }
                 }
@@ -377,13 +450,56 @@ namespace coop::beast_rotate {
                    de la Creature, nous continuions a renvoyer notre ancien angle). */
                 if (e != nullptr && e->m_OwnMove == 0)
                     e->m_Mine = false;
+                if (twinHash != 0) {
+                    /* Zelfde vloer : alleen de nieuwste hoek van de twee etiketten telt. */
+                    if (twin != nullptr && twin->m_OwnMove == 0)
+                        twin->m_Mine = false;
+                    if (Target* other = FindTarget(twinHash, false))
+                        other->m_Valid = false;
+                }
                 Target* t = FindTarget(in.m_Hash, true);
+                if (t->m_From != in.m_From || std::fabs(AngleDiff(t->m_Angle, in.m_Angle)) > Epsilon)
+                    t->m_ChangedAt = s_Frames;
                 t->m_Angle = in.m_Angle;
                 t->m_From = in.m_From;
                 t->m_Mask = in.m_Mask;
                 t->m_Valid = true;
                 t->m_Stamp = ++s_Clock;
             }
+        }
+
+        /*
+         * Het Beest opnieuw betreden : het spel zet het in zijn beginstand. Die stand is geen beweging van ons en gaat
+         * dus niet naar de partner ; was de laatste hoek van ons, dan draaien wij daar zelf naar terug.
+         */
+        void StartVisit(Local& e, std::uintptr_t owner) {
+            const bool again = e.m_Owner != 0;
+            e.m_Owner = owner;
+            e.m_Left = false;
+            coop::game::ReadStageKey(e.m_Stage); /* leeg tijdens het laden : OnFrame vult hem aan */
+            if (!again)
+                return;
+            if (e.m_Mine && coop::session::g_Remote.IsActive()) {
+                Target* t = FindTarget(e.m_Hash, true);
+                t->m_Angle = e.m_MineAngle;
+                t->m_From = coop::session::g_LocalId;
+                t->m_Mask = -1;
+                t->m_Valid = true;
+                t->m_Stamp = ++s_Clock;
+                Log("Beest opnieuw betreden, terug naar onze laatste hoek", e.m_Hash, e.m_MineAngle, e.m_MineAngle);
+            }
+            e.m_Mine = false;
+            e.m_Seen = false;
+            e.m_OwnMove = 0;
+            e.m_SinceOwn = PriorityGrace;
+            e.m_Cooldown = 0;
+            e.m_LastSent = 1000.0f;
+            e.m_PendingMask = -1;
+            e.m_PendingQuarter = -1;
+            e.m_Applied = 0;
+            if (e.m_Hash == WaterHash)
+                s_WaterReached.store(NAN);
+            SetAppReached(e.m_Hash, NAN);
         }
 
         void OnCalc(std::uintptr_t action) {
@@ -420,6 +536,8 @@ namespace coop::beast_rotate {
                     o.m_Ok = false;
 #endif
                 o.m_Beast = o.m_Ok ? BeastOf(name, ownerHash) : -1;
+                if (IsContinue(ownerHash) && std::strcmp(name, "DungeonRotateTagContinue") == 0)
+                    o.m_Ok = true;
                 s_Owners[s_OwnerNext] = o;
                 known = &s_Owners[s_OwnerNext];
                 s_OwnerNext = (s_OwnerNext + 1) % MaxOwners;
@@ -434,7 +552,7 @@ namespace coop::beast_rotate {
                 return;
             const std::uint32_t hash = ownerHash;
             float* anglePtr = reinterpret_cast<float*>(action + Action_Angle);
-            const float angle = *anglePtr;
+            float angle = *anglePtr;
             if (hash == 0 || !std::isfinite(angle))
                 return;
             if (known->m_Hydraulic) {
@@ -446,6 +564,8 @@ namespace coop::beast_rotate {
             Local* e = FindLocal(hash, true);
             e->m_Use = ++s_Clock;
             e->m_Beast = s_LastBeast;
+            if (e->m_Owner != owner || e->m_Left)
+                StartVisit(*e, owner);
             if (e->m_Action != action) {
                 e->m_Action = action;
                 e->m_Seen = false;
@@ -453,10 +573,30 @@ namespace coop::beast_rotate {
             if (!e->m_Seen) {
                 e->m_Seen = true;
                 e->m_LastSeen = angle;
+                if (TwinOf(hash) != 0)
+                    s_FloorAngle = angle; /* net door het spel uit de echte stand gelezen */
             }
+            const std::uint64_t nowMs = coop::clock::NowMs();
+            const std::uint64_t sinceCall = e->m_CallMs != 0 ? nowMs - e->m_CallMs : 0;
+            e->m_CallMs = nowMs;
+            const bool isContinue = IsContinue(hash);
+            const std::uint32_t twinHash = TwinOf(hash);
+            if (twinHash != 0 && std::isfinite(s_FloorAngle) && std::fabs(angle - e->m_LastSeen) <= 0.00001f
+                && std::fabs(AngleDiff(s_FloorAngle, angle)) > 0.00001f)
+                *anglePtr = angle = e->m_LastSeen = s_FloorAngle;
 
             /* Le jeu local a fait bouger la Creature depuis l'appel precedent (pas nous) : on donne l'angle. */
             if (std::fabs(angle - e->m_LastSeen) > 0.00001f) {
+                if (twinHash != 0)
+                    s_FloorAngle = angle;
+                if (isContinue && e->m_OwnMove == 0) {
+                    /* De slinger van de partner werkt ook hier door : het spel mag zijn stap afmaken, daarna volgen wij. */
+                    const Target* t = FindTarget(hash, false);
+                    if (t != nullptr && t->m_Valid && t->m_From != coop::session::g_LocalId && s_Frames - t->m_ChangedAt < EchoFrames) {
+                        e->m_LastSeen = angle;
+                        return;
+                    }
+                }
                 if (e->m_OwnMove == 0) {
                     Log("mouvement local", hash, e->m_LastSeen, angle);
 #ifdef COOP_TEST_LOG_ROTTAG
@@ -469,6 +609,15 @@ namespace coop::beast_rotate {
                 e->m_OwnMove = OwnMoveHold;
                 e->m_SinceOwn = 0;
                 e->m_Mine = true;
+                if (twinHash != 0) {
+                    if (Local* twin = FindLocal(twinHash, false))
+                        twin->m_Mine = false;
+                    if (Target* t = FindTarget(twinHash, false))
+                        t->m_Valid = false;
+                }
+                if (hash == WaterHash)
+                    s_WaterReached.store(NAN);
+                SetAppReached(hash, NAN);
                 e->m_PendingQuarter = -1; /* notre commande fixe elle-meme le compteur de tablette (relecture Codex) */
             }
             e->m_LastSeen = angle;
@@ -478,6 +627,7 @@ namespace coop::beast_rotate {
             const bool live = coop::session::g_Remote.IsActive();
             if (e->m_OwnMove > 0) {
                 e->m_OwnMove--;
+                e->m_MineAngle = angle;
                 if (live && e->m_Cooldown == 0 && (std::fabs(angle - e->m_LastSent) > Epsilon || e->m_OwnMove == 0)) {
                     Push(*e, angle, e->m_OwnMove == 0 ? "eindhoek verzonden" : "hoek verzonden");
 #ifdef COOP_TEST_LOG_ROTTAG
@@ -496,6 +646,12 @@ namespace coop::beast_rotate {
             if (t == nullptr || !t->m_Valid)
                 return;
             if (std::fabs(AngleDiff(t->m_Angle, angle)) <= Epsilon) {
+                if (hash == WaterHash)
+                    s_WaterReached.store(t->m_Angle);
+                SetAppReached(hash, t->m_Angle);
+                /* Terug naar onze eigen hoek na een nieuw bezoek : het spel zette de vlaggen op de beginstand. */
+                if (t->m_Mask < 0 && t->m_From == coop::session::g_LocalId && e->m_Beast >= 0)
+                    t->m_Mask = MaskOf(e->m_Beast, t->m_Angle);
                 /* Angle deja atteint : drapeaux d'etat de l'emetteur a poser s'ils different des notres. */
                 if (t->m_Mask >= 0 && e->m_Mask >= 0 && t->m_Mask != e->m_Mask)
                     e->m_PendingMask = t->m_Mask;
@@ -505,12 +661,14 @@ namespace coop::beast_rotate {
                 return;
             const float diff = AngleDiff(t->m_Angle, angle);
             float maxStep = MaxStep;
-            const bool gameSpeed = e->m_Beast >= 0 && Beasts[e->m_Beast].m_GameSpeed;
+            const bool gameSpeed = isContinue || (e->m_Beast >= 0 && Beasts[e->m_Beast].m_GameSpeed);
             if (gameSpeed && coop::game::CanReadMemory(action + Action_Speed, 4)) {
                 const float sp = std::fabs(*reinterpret_cast<const float*>(action + Action_Speed));
                 if (std::isfinite(sp) && sp > maxStep)
                     maxStep = sp < MaxStepCap ? sp : MaxStepCap;
             }
+            /* Het spel telt per 1/30 seconde ; onder 30 beelden per seconde zouden wij anders achterlopen. */
+            maxStep *= std::clamp(static_cast<float>(sinceCall) / 33.3f, 1.0f, 1.5f);
             const float step = diff > maxStep ? maxStep : (diff < -maxStep ? -maxStep : diff);
             if (e->m_Beast >= 0 && Beasts[e->m_Beast].m_SafeCount > 0) {
                 s_RescueBeast.store(e->m_Beast);
@@ -533,6 +691,9 @@ namespace coop::beast_rotate {
             using Apply = void (*)(std::uintptr_t, const float*, bool);
             reinterpret_cast<Apply>(Base() + ApplyRotation)(action, r, step < 0.0f);
             e->m_LastSeen = next;
+            if (twinHash != 0)
+                s_FloorAngle = next;
+            SetAppReached(hash, next);
             e->m_Mine = false;
             e->m_Applied++;
             if (std::fabs(AngleDiff(t->m_Angle, next)) <= Epsilon) {
@@ -675,6 +836,178 @@ namespace coop::beast_rotate {
             }
         };
 
+        /*
+         * Vah Ruta, IA DungeonRotateTag4WaterApp (main 1.9.0, gelezen in de disassembly) : calc_ op main+0x839a74 (enige
+         * verwijzing : functietabel main+0x1c52120). Hij doet alleen iets als de tablet opdracht 0x17 klaarzet
+         * (*(main+0x1e328d8)+0xc4, eenmalig gelezen door main+0xe7f010) en de gekozen stand UI+0xb74 anders is dan de
+         * laatst verwerkte stand IA+0xa0. Stand 0..9 -> parameter Lv0..Lv9 (radialen), wijzers op IA+0x38 + 8*stand
+         * (sprongtabel main+0x16d7a3e). De actie kan de hoek omkeren (main+0x631e90 : -TargetRad), vandaar beide tekens.
+         * Wie volgt, hield zijn oude stand : een opdracht naar die stand deed niets. Hier gelijkgezet voor calc_.
+         */
+        constexpr std::uintptr_t WaterAppCalc = 0x839a74;
+        constexpr std::uintptr_t WaterIa_Level0 = 0x38, WaterIa_Done = 0xa0;
+        constexpr float WaterTolerance = 0.002f;  /* ~0,1 graad */
+        constexpr int WaterOwnHold = 90;          /* aanroepen na een eigen opdracht zonder gelijkzetten */
+        constexpr int WaterDifferWait = 30;       /* stand gekozen maar opdracht nog niet klaargezet */
+
+        int WaterLevelOf(std::uintptr_t ia, float angle) {
+            int best = -1;
+            float bestDiff = WaterTolerance;
+            for (int i = 0; i < 10; i++) {
+                const auto level = *reinterpret_cast<const std::uintptr_t*>(ia + WaterIa_Level0 + 8 * i);
+                if (level == 0 || !coop::game::CanReadMemory(level, 4))
+                    return -1;
+                const float rad = *reinterpret_cast<const float*>(level);
+                const float diff = std::min(std::fabs(rad - angle), std::fabs(rad + angle));
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        void AlignWater(std::uintptr_t ia) {
+            static int s_Differ = 0;
+            const float reached = s_WaterReached.load();
+            if (!std::isfinite(reached))
+                return;
+            constexpr std::uintptr_t UiPtr = 0x1e17020, UiTrunk = 0xb74, CommandPtr = 0x1e328d8, CommandId = 0xc4;
+            constexpr int TrunkCommand = 0x17;
+            if (!coop::game::CanReadMemory(Base() + UiPtr, 8) || !coop::game::CanReadMemory(Base() + CommandPtr, 8))
+                return;
+            const auto ui = *reinterpret_cast<const std::uintptr_t*>(Base() + UiPtr);
+            const auto command = *reinterpret_cast<const std::uintptr_t*>(Base() + CommandPtr);
+            if (ui == 0 || command == 0 || !coop::game::CanReadMemory(ui + UiTrunk, 4)
+                || !coop::game::CanReadMemory(command + CommandId, 4))
+                return;
+            if (*reinterpret_cast<const volatile std::int32_t*>(command + CommandId) == TrunkCommand)
+                return; /* eigen opdracht wacht : die gaat voor */
+            const int level = WaterLevelOf(ia, reached);
+            if (level < 0)
+                return; /* tussenhoek van een beweging die nog loopt */
+            auto* chosen = reinterpret_cast<std::int32_t*>(ui + UiTrunk);
+            auto* done = reinterpret_cast<std::int32_t*>(ia + WaterIa_Done);
+            std::int32_t old = __atomic_load_n(chosen, __ATOMIC_ACQUIRE);
+            const std::int32_t oldDone = *done;
+            if (old == level && oldDone == level) {
+                s_Differ = 0;
+                return;
+            }
+            if (old != oldDone && old >= 0 && old <= 9 && s_Differ++ < WaterDifferWait)
+                return;
+            s_Differ = 0;
+            const std::int32_t before = old;
+            if (!__atomic_compare_exchange_n(chosen, &old, level, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return;
+            *done = level;
+            static int s_WaterLogs = 0;
+            if (s_WaterLogs++ < 60)
+                Logging.Log("[botw-coop] rotatie : AI van Ruta, slurf : stand %d -> %d (tablet %d, hoek %.2f graden)", oldDone, level,
+                    before, static_cast<double>(reached * 57.29578f));
+        }
+
+        HOOK_DEFINE_TRAMPOLINE(WaterAppCalcHook) {
+            static void Callback(std::uintptr_t ia) {
+                static int s_Hold = 0;
+                if (!coop::config::g_BeastRotate || ia == 0 || !coop::game::CanReadMemory(ia + WaterIa_Level0, WaterIa_Done + 4 - WaterIa_Level0)) {
+                    Orig(ia);
+                    return;
+                }
+                if (s_Hold > 0)
+                    s_Hold--;
+                else
+                    AlignWater(ia);
+                const std::int32_t before = *reinterpret_cast<const std::int32_t*>(ia + WaterIa_Done);
+                Orig(ia);
+                const std::int32_t after = *reinterpret_cast<const std::int32_t*>(ia + WaterIa_Done);
+                if (after != before) {
+                    /* Eigen opdracht aangenomen : niet terugzetten voordat onze beweging gezien is. */
+                    s_Hold = WaterOwnHold;
+                    static int s_OwnLogs = 0;
+                    if (s_OwnLogs++ < 60)
+                        Logging.Log("[botw-coop] rotatie : Ruta, slurf : eigen opdracht %d -> %d aangenomen", before, after);
+                }
+            }
+        };
+
+        /*
+         * Vah Medoh en Vah Rudania, IA DungeonRotateTag4WindApp / ...FireApp (main 1.9.0, gelezen in de disassembly) :
+         * hun calc_ (main+0x839e7c en main+0x839528) springt naar main+0x83a214. Na een opdracht van de tablet zet die de
+         * gekozen code in IA+0x44 en de doelhoek (graden) in IA+0x40 ; is de code gelijk aan de laatst uitgevoerde
+         * (IA+0x48, vergelijking main+0x83973c), dan gebeurt er niets. Codes : 0 = recht ; Medoh 1 = +TiltAngle,
+         * 2 = -TiltAngle ; Rudania 2 = +TiltAngle (wijzer op IA+0x38, graden). Wie volgt, hield de oude code : zijn eerste
+         * opdracht terug naar zijn eigen laatste stand werd genegeerd. Hier gelijkgezet ; onderweg -1 (elke opdracht telt).
+         */
+        constexpr std::uintptr_t AppCalc = 0x83a214, WindAppVtable = 0x1c52140, FireAppVtable = 0x1c51e88;
+        constexpr std::uintptr_t AppIa_Tilt = 0x38, AppIa_Degrees = 0x40, AppIa_Asked = 0x44, AppIa_Done = 0x48;
+        constexpr int AppOwnHold = 90;            /* aanroepen na een eigen opdracht zonder gelijkzetten */
+
+        void AlignApp(std::uintptr_t ia, int which) {
+            const float reached = s_AppReached[which].load();
+            if (!std::isfinite(reached))
+                return;
+            const auto tiltPtr = *reinterpret_cast<const std::uintptr_t*>(ia + AppIa_Tilt);
+            if (tiltPtr == 0 || !coop::game::CanReadMemory(tiltPtr, 4))
+                return;
+            const float tilt = *reinterpret_cast<const float*>(tiltPtr);
+            const float rad = tilt * 3.14159265f / 180.0f;
+            int code = -1;
+            float degrees = 0.0f;
+            if (std::fabs(AngleDiff(reached, 0.0f)) < WaterTolerance / 2) {
+                code = 0;
+            } else if (std::fabs(AngleDiff(reached, rad)) < WaterTolerance / 2) {
+                code = which == 0 ? 1 : 2;
+                degrees = tilt;
+            } else if (which == 0 && std::fabs(AngleDiff(reached, -rad)) < WaterTolerance / 2) {
+                code = 2;
+                degrees = -tilt;
+            }
+            auto* done = reinterpret_cast<std::int32_t*>(ia + AppIa_Done);
+            const std::int32_t old = *done;
+            if (old == code)
+                return;
+            *done = code;
+            if (code < 0)
+                return;
+            *reinterpret_cast<float*>(ia + AppIa_Degrees) = degrees;
+            *reinterpret_cast<std::int32_t*>(ia + AppIa_Asked) = code;
+            static int s_AppLogs = 0;
+            if (s_AppLogs++ < 60)
+                Logging.Log("[botw-coop] rotatie : AI van %s : laatste stand gelijkgezet op %d (hoek %.2f graden)",
+                    which == 0 ? "Medoh" : "Rudania", code, static_cast<double>(reached * 57.29578f));
+        }
+
+        HOOK_DEFINE_TRAMPOLINE(AppCalcHook) {
+            static void Callback(std::uintptr_t ia) {
+                static int s_Hold[2] = {};
+                int which = -1;
+                if (coop::config::g_BeastRotate && ia != 0 && coop::game::CanReadMemory(ia, AppIa_Done + 4)) {
+                    const auto vtable = *reinterpret_cast<const std::uintptr_t*>(ia) - Base();
+                    which = vtable == WindAppVtable ? 0 : vtable == FireAppVtable ? 1 : -1;
+                }
+                if (which < 0) {
+                    Orig(ia);
+                    return;
+                }
+                if (s_Hold[which] > 0)
+                    s_Hold[which]--;
+                else
+                    AlignApp(ia, which);
+                const std::int32_t before = *reinterpret_cast<const std::int32_t*>(ia + AppIa_Done);
+                Orig(ia);
+                const std::int32_t after = *reinterpret_cast<const std::int32_t*>(ia + AppIa_Done);
+                if (after != before) {
+                    /* Eigen opdracht aangenomen : niet terugzetten voordat onze beweging gezien is. */
+                    s_Hold[which] = AppOwnHold;
+                    static int s_OwnLogs = 0;
+                    if (s_OwnLogs++ < 60)
+                        Logging.Log("[botw-coop] rotatie : %s : eigen opdracht %d -> %d aangenomen",
+                            which == 0 ? "Medoh" : "Rudania", before, after);
+                }
+            }
+        };
+
         HOOK_DEFINE_TRAMPOLINE(BaseCalcHook) {
             static void Callback(std::uintptr_t action) {
                 Orig(action);
@@ -690,6 +1023,8 @@ namespace coop::beast_rotate {
     void Install() {
         BaseCalcHook::InstallAtOffset(BaseCalc);
         ElecAppCalcHook::InstallAtOffset(ElecAppCalc);
+        WaterAppCalcHook::InstallAtOffset(WaterAppCalc);
+        AppCalcHook::InstallAtOffset(AppCalc);
         Logging.Log("[botw-coop] rotatie van de Goddelijke Beesten : hook geplaatst op main+0x%lx", BaseCalc);
     }
 
@@ -702,6 +1037,17 @@ namespace coop::beast_rotate {
         /* La file recue est videe meme hors de la Creature (sinon elle se remplit et perd l'angle final). */
         DrainIncoming();
         ReadWheelPhases();
+        /* Beest verlaten (andere kaart bekend) : het volgende bezoek begint opnieuw, zie StartVisit. */
+        char stageKey[64];
+        if (coop::game::ReadStageKey(stageKey))
+            for (Local& e : s_Locals) {
+                if (e.m_Hash == 0 || e.m_Owner == 0 || e.m_Left)
+                    continue;
+                if (e.m_Stage[0] == '\0')
+                    std::memcpy(e.m_Stage, stageKey, sizeof(e.m_Stage));
+                else if (std::strcmp(e.m_Stage, stageKey) != 0)
+                    e.m_Left = true;
+            }
 #ifdef COOP_TEST_LOG_ROTTAG
         /* OUTIL DE TEST : moments ou le jeu pose / retire RemainsFire_RotateTo0 et RotateTo90 (chaque image). */
         {
@@ -764,13 +1110,13 @@ namespace coop::beast_rotate {
                     }
                     mask |= (q & 1) << i;
                 }
-                e.m_Mask = mask;
+                e.m_Mask = b.m_Count > 0 ? mask : -1;
             }
         /* Celui qui a donne l'angle le renvoie de temps en temps, meme sorti de la Creature (partenaire qui entre plus tard). */
         if (coop::config::g_BeastRotate && s_Frames % ResendEvery == 0 && coop::session::g_Remote.IsActive())
             for (Local& e : s_Locals)
                 if (e.m_Hash != 0 && e.m_Mine && e.m_OwnMove == 0)
-                    Push(e, e.m_LastSeen, nullptr);
+                    Push(e, e.m_MineAngle, nullptr); /* niet m_LastSeen : na terugkomst is dat de beginstand */
         s_Lock.clear(std::memory_order_release);
     }
 

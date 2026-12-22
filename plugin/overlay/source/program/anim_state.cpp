@@ -101,8 +101,46 @@ namespace coop::anim_state {
                 return Fall;
             if (StartsWith(n, "Surfing"))
                 return Surf;
+            if (std::strcmp(n, "SquatWait") == 0 || std::strcmp(n, "SquatMove") == 0 || std::strcmp(n, "SquatAtnMove") == 0)
+                return Sneak;
+            if (std::strcmp(n, "Slide") == 0 || std::strcmp(n, "SlideBrake") == 0)
+                return Slide;
             return Ground;
         }
+
+        /*
+         * Rijden (paard, motor) : een rit duurt lang zonder nieuwe reeks, dus de toestand blijft staan tot een reeks
+         * die duidelijk "niet meer rijden" betekent. Namen uit de ASList Player (Player.baslist, 1.9.0) : de motor deelt
+         * veel reeksen met het paard (JumpHorseRide, AimHorse*, Cut*HorseRide, RideonAboveHorse...) ; die houden de
+         * toestand zoals hij is.
+         */
+        enum class Ride : std::uint8_t { None, Horse, Bike, Wheelie, Keep, Exit };
+
+        Ride RideClass(const char* n) {
+            if (std::strcmp(n, "MotorcycleWheelie") == 0)
+                return Ride::Wheelie;
+            if (StartsWith(n, "Motorcycle"))
+                return Ride::Bike;
+            if (StartsWith(n, "HorseRun") || std::strcmp(n, "HorseWait") == 0 || StartsWith(n, "Horse_")
+                || std::strcmp(n, "RideonWaitHorse") == 0 || std::strcmp(n, "RideonRunHorse") == 0
+                || std::strcmp(n, "RideonHorseJump") == 0)
+                return Ride::Horse;
+            /* Eraf geslagen (zonder DismountHorse) of gewoon te voet bezig ; namen uit de ASList « Player » van 1.9.0. */
+            static constexpr const char* OnFoot[] = {
+                "DamageL", "DamageLStand", "DamageM", "LandDamage", "LandDamageStand", "DeadRagdoll", "WaitAttention",
+                "MoveAttention", "CutS1", "CutS2", "CutS3", "CutS4", "CutSF", "CutDash", "CutJumpSt", "BackJump", "Step", "FrontRoll",
+            };
+            for (const char* name : OnFoot)
+                if (std::strcmp(n, name) == 0)
+                    return Ride::Exit;
+            if (std::strcmp(n, "DismountHorse") == 0 || std::strcmp(n, "Wait") == 0 || std::strcmp(n, "Move") == 0
+                || std::strcmp(n, "Dash") == 0 || std::strcmp(n, "Land") == 0 || std::strcmp(n, "Jump") == 0
+                || std::strcmp(n, "Fall") == 0 || std::strcmp(n, "Dead") == 0 || std::strcmp(n, "HorseDead") == 0)
+                return Ride::Exit;
+            return Ride::Keep;
+        }
+
+        std::atomic<std::uint8_t> s_Ride { Ground }; /* hook en OnFrame */
 
         /*
          * Actions : sequence du vrai joueur (ASList « Player ») -> sequence du pantin, et duree de tenue
@@ -133,6 +171,12 @@ namespace coop::anim_state {
             { "CutReverse", "CutS1", 600 },     { "CutAfterJump", "CutJump", 900 },
             /* 28, 29 : slagen te paard. */
             { "CutHorseRide", "CutS1", 700 },   { "CutJumpHorseRide", "CutJump", 900 },
+            /* 30..32 (21-12-2026) : achterwaartse salto, zijsprong (Z-targeting) en rol. De richting van de stap kiest
+               de ontvanger uit de beweging (remote_actor.cpp, StepNames). */
+            { "BackJump", "BackJump", 800 },    { "Step", "StepL", 500 },     { "FrontRoll", "Roll", 600 },
+            /* 33..36 : sprongen te paard (build_puppet.py) ; het paard van de partner springt mee (horse.cpp). */
+            { "Horse_Jump_Gear_3", "HorseJump3", 1200 },   { "Horse_Jump_Gear_3_S", "HorseJump3S", 1070 },
+            { "Horse_Jump_Gear_Top", "HorseJumpT", 1040 }, { "Horse_Jump_Gear_Top_S", "HorseJumpTS", 1000 },
         };
         constexpr int ActionCount = sizeof(Actions) / sizeof(Actions[0]);
         std::atomic<std::uint32_t> s_ActionLogs { 0 };
@@ -163,7 +207,16 @@ namespace coop::anim_state {
                                 Logging.Log("[botw-coop] lokale animatie : actie \"%s\" (code %d)", buf, a + 1);
                             break;
                         }
-                    const std::uint8_t c = Classify(buf);
+                    std::uint8_t c = Classify(buf);
+                    switch (RideClass(buf)) {
+                        case Ride::Horse: s_Ride = Horse; break;
+                        case Ride::Bike: s_Ride = Bike; break;
+                        case Ride::Wheelie: s_Ride = Wheelie; break;
+                        case Ride::Exit: s_Ride = Ground; break;
+                        default: if (c != Ground) s_Ride = Ground; break; /* klimmen, zwemmen, zweven... : van het voertuig af */
+                    }
+                    if (s_Ride != Ground)
+                        c = s_Ride;
                     const std::uint8_t old = s_Local.exchange(c, std::memory_order_relaxed);
                     if (c != old && s_Seen.fetch_add(1, std::memory_order_relaxed) < 40)
                         Logging.Log("[botw-coop] lokale animatie : reeks \"%s\" -> status %u", buf, c);
@@ -359,6 +412,14 @@ namespace coop::anim_state {
         coop::game::PlayerState st;
         const auto actor = coop::game::ReadPlayer(st) ? st.m_PlayerActor : 0;
         const auto list = actor != 0 ? *reinterpret_cast<const std::uintptr_t*>(actor + Actor_ASList) : 0;
+        /* Nieuwe Link (laden, teleport, doodgaan tijdens het rijden) : zijn eerste reeks kan al begonnen zijn, dus de oude
+           rijstand niet meenemen (review 21-12-2026). Actor 0 telt niet : even geen speler is nog geen nieuwe. */
+        static std::uintptr_t s_LastList = 0;
+        if (list != 0 && list != s_LastList) {
+            s_LastList = list;
+            s_Ride = Ground;
+            s_Local.store(Ground, std::memory_order_relaxed);
+        }
         s_PlayerList.store(list, std::memory_order_relaxed);
         coop::champion_fx::SetLocalActor(actor);
     }
@@ -415,7 +476,7 @@ namespace coop::anim_state {
 
     std::uint8_t Local() {
         const auto c = s_Local.load(std::memory_order_relaxed);
-        return c == Ground && g_LocalGuard.load(std::memory_order_relaxed) && g_LocalShield.load(std::memory_order_relaxed) ? Guard : c;
+        return (c == Ground || c == Sneak) && g_LocalGuard.load(std::memory_order_relaxed) && g_LocalShield.load(std::memory_order_relaxed) ? Guard : c;
     }
 
     const char* ActionSequence(std::uint8_t code, int& holdMs) {
@@ -437,6 +498,8 @@ namespace coop::anim_state {
             /* Surf : sequence ajoutee au pantin une fois la taille de sa liste corrigee (NOTES 5.59). */
             case Surf: return "Surf";
             case Guard: return "Guard";
+            case Wheelie: return "BikeWheelie";
+            case Slide: return "Slide";
             default: return nullptr;
         }
     }

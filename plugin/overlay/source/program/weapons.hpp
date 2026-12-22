@@ -60,6 +60,8 @@ namespace coop::weapons {
     inline PoseSlot g_Local[Slots];
     /* Ecrit par le fil reseau (messages WPN du partenaire), lu par le fil du jeu. */
     inline PoseSlot g_Remote[Slots];
+    /* Aanval bezig : wapens worden elk beeld gemeten, het netwerk mag ze tussendoor sturen. */
+    inline std::atomic<bool> g_LocalFast { false };
 
     /*
      * Dons (NOTES 5.38, plus envoyes depuis 5.95, encore recus d'un plugin plus ancien) : GIFT <nom>

@@ -29,7 +29,9 @@ namespace coop::torches {
         constexpr std::uint64_t ResendEvery = 150;
 
         bool IsBlueTorch(const char* name) {
-            return std::strcmp(name, "SwitchCandlestickAncient") == 0;
+            /* Vuurkorven met blauw vuur in Vah Rudania (ook ..._on) : zelfde IA-programma (SwitchTorchSave). */
+            return std::strcmp(name, "SwitchCandlestickAncient") == 0
+                || std::strncmp(name, "DgnObj_AncientReactor_B_01", 26) == 0;
         }
 
         bool IsTorch(const char* name) {

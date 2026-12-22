@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flags.hpp"
+#include "game.hpp"
 
 /*
  * Points de vie des ennemis de carte, partages entre les joueurs.
@@ -10,6 +11,7 @@
  * abaisse la vie de sa copie dans la meme carte si elle est plus haute. La vie ne remonte jamais par le
  * reseau, et on n'ecrit jamais moins de 1 : la mort reste repliquee par le drapeau
  * de l'ennemi (objects.cpp). Mesures : NOTES.md 5.24.
+ * Uitzondering : vijanden waarvan beide spelers buit krijgen (loot_rules.hpp) sterven hier echt, met leven 0.
  */
 namespace coop::enemy_life {
 
@@ -25,6 +27,8 @@ namespace coop::enemy_life {
         std::uint32_t m_Hash = 0;
         std::uint32_t m_Value = 0;
         std::uint64_t m_StageRevision = 0;
+        int           m_From = 0;  /* afzender, 0 = opgeslagen stand van de server */
+        std::uint64_t m_AtUs = 0;  /* ontvangen op */
     };
 
     inline coop::flags::Queue<LifeMsg> g_Outgoing; /* fil du jeu -> fil reseau */
@@ -39,7 +43,7 @@ namespace coop::enemy_life {
         std::uint32_t m_Hash = 0;
         std::uint64_t m_StageRevision = 0;
         int           m_FromId = 0;
-        float         m_Dist = 0;
+        float         m_Dist = 0;   /* precies 0 bij een los voorwerp : de afzender draagt of verplaatst het nu */
         float         m_Mtx[12] = {};
         /* Vrai : message EDST, distance seule, envoye par celui qui suit la copie de l'autre (NOTES 5.91). */
         bool          m_DistOnly = false;
@@ -136,6 +140,14 @@ namespace coop::enemy_life {
     /* Vrai si cet objet de carte (ennemi, objet d'enigme) suit ici la copie de l'autre joueur : son mouvement vient
        du reseau, pas de notre monde (pvp.cpp ne compte pas ses chocs). Fil du jeu. */
     bool IsFollowingPartner(std::uint32_t hashId);
+
+    /*
+     * De partner heeft deze vijand verslagen (zijn vlag kwam ageFrames beelden geleden binnen) : waar als onze kopie
+     * nog even moet blijven staan om zelf te sterven en haar buit te laten vallen. Fil du jeu (objects.cpp).
+     */
+    bool KeepForLoot(const coop::game::ActorInfo& info, std::uint64_t ageFrames);
+    /* Een vlag van de bloedmaan is teruggezet : verslagen vijanden mogen weer buit geven. Fil du jeu (flags.cpp). */
+    void OnBloodMoon();
 
     /* Outil de test : journalise la position des ennemis de carte actifs. */
     void DebugLogPositions();

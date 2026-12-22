@@ -7,6 +7,8 @@
 #include "cutscene.hpp"
 #include "game.hpp"
 #include "gear.hpp"
+#include "vehicle.hpp"
+#include "horse.hpp"
 #include "weapons.hpp"
 #include "session.hpp"
 #include "status.hpp"
@@ -76,20 +78,19 @@ namespace coop::remote_actor {
         /*
          * Interpolation : les etats arrivent a 10 Hz. On affiche le joueur distant
          * avec un retard fixe, entre les deux derniers etats recus, pour lisser le
-         * mouvement. 150 ms = un intervalle et demi : il y a presque toujours deux
-         * echantillons qui encadrent l'instant affiche.
+         * mouvement.
          */
-        constexpr std::uint64_t InterpDelayMs = 150;
         /* Pantin cache le temps de poser ses vetements (gear::Dressed). */
         constexpr std::uint64_t DressWaitFrames = 120; /* vlak na een laadscherm duurden de kleren 80 beelden */
         constexpr float DressHideDepth = 30.0f;
         bool s_Dressing = false;
-        /* Depuis nl.7.5 la pose arrive jusqu'a ~20-30 Hz, mais par paquets (le fil reseau lit ~10x
-           par seconde). Le retard s'adapte : il monte quand le partenaire bouge et que l'instant
-           affiche depasse le dernier etat recu (pose figee), et redescend lentement sinon.
-           Entre 50 et 150 ms ; un partenaire plus ancien (10 Hz) remonte tout seul vers 150 ms. */
-        constexpr float InterpMinMs = 50.0f, InterpMaxMs = static_cast<float>(InterpDelayMs);
+        /* De vertraging volgt het gemeten ontvangstritme (interp.hpp) : gemiddelde tussentijd + 2x de
+           schommeling, tussen 40 en 150 ms. Een oudere partner (10-20 Hz) komt vanzelf hoger uit. */
         float s_DelayMs = 100.0f;
+        coop::interp::Blend s_Blend;
+        bool s_WasAhead = false;
+        std::uint64_t s_AheadUpdates = 0, s_AheadTrack = 0, s_AheadFrame = 0;
+        std::uint64_t s_Ahead = 0; /* vooruitgerekende beelden */
         float s_AvgIntervalMs = 0.0f; /* pour le journal : retard courant */
         /* Au-dela, on considere le dernier etat comme fige (pas d'extrapolation). */
         constexpr std::uint64_t StaleAfterMs = 2000;
@@ -163,7 +164,37 @@ namespace coop::remote_actor {
         std::uint64_t s_SequenceChanges = 0;
 
         const char* s_LastSpeedSeq = nullptr;
+        std::uint8_t s_LastSpeedState = 0; /* stand waar die reeks bij hoort */
         bool s_PredictedGuard = false; /* laatste eigen treffer als GuardHit voorspeld */
+
+        /* Snelheid van de partner over ~150 ms historie (vlak en verticaal, m/s). Sinds nl.7.5 komen de poses in pakketjes :
+           twee buren kunnen 1 ms uit elkaar liggen (absurde snelheid), daarom een ouder punt. Vals als het niet te meten is. */
+        bool RemoteVelocity(float& flat, float& vy, float* dxOut = nullptr, float* dzOut = nullptr) {
+            coop::session::Sample hist[coop::session::RemotePlayer::Ring];
+            std::uint64_t histUpdates = 0;
+            const int n = coop::session::g_Remote.History(hist, histUpdates);
+            if (n < 2)
+                return false;
+            const auto& newest = hist[n - 1];
+            int from = n - 2;
+            while (from > 0 && newest.m_TimeMs - hist[from].m_TimeMs < 150)
+                from--;
+            const auto& older = hist[from];
+            if (newest.m_TimeMs <= older.m_TimeMs || newest.m_TimeMs - older.m_TimeMs < 40
+                || newest.m_TimeMs - older.m_TimeMs > 1000)
+                return false;
+            const float dt = static_cast<float>(newest.m_TimeMs - older.m_TimeMs) / 1000.0f;
+            const float dx = newest.m_Mtx[3] - older.m_Mtx[3];
+            const float dy = newest.m_Mtx[7] - older.m_Mtx[7];
+            const float dz = newest.m_Mtx[11] - older.m_Mtx[11];
+            flat = std::sqrt(dx * dx + dz * dz) / dt;
+            vy = dy / dt;
+            if (dxOut != nullptr)
+                *dxOut = dx;
+            if (dzOut != nullptr)
+                *dzOut = dz;
+            return true;
+        }
 
         const char* WantedSequence() {
 #ifdef COOP_TEST_SPAWN
@@ -178,34 +209,29 @@ namespace coop::remote_actor {
             if (!coop::session::g_Remote.Snapshot(prev, last, updates) || updates < 2)
                 return "Wait";
             const std::uint64_t now = coop::clock::NowMs();
+            const std::uint8_t told = coop::anim_state::g_Remote.load();
             /* Etat annonce par le joueur distant (escalade, nage, vol plane...) : il prime. */
-            if (const char* told = coop::anim_state::PuppetSequence(coop::anim_state::g_Remote.load()))
-                return told;
+            if (const char* seq = coop::anim_state::PuppetSequence(told))
+                return seq;
+            const bool horse = told == coop::anim_state::Horse, bike = told == coop::anim_state::Bike,
+                       sneak = told == coop::anim_state::Sneak;
+            const char* const idle = horse ? "HorseWait" : bike ? "BikeWait" : sneak ? "SneakWait" : "Wait";
             if (now - last.m_TimeMs > 1000)
-                return "Wait";
-            /* Vitesse sur ~150 ms d'historique : depuis nl.7.5 les poses arrivent par paquets, deux
-               echantillons voisins peuvent etre a 1 ms d'ecart (vitesse absurde, Dash/Wait en alternance). */
-            coop::session::Sample hist[coop::session::RemotePlayer::Ring];
-            std::uint64_t histUpdates = 0;
-            const int n = coop::session::g_Remote.History(hist, histUpdates);
-            if (n < 2)
-                return "Wait";
-            const auto& newest = hist[n - 1];
-            int from = n - 2;
-            while (from > 0 && newest.m_TimeMs - hist[from].m_TimeMs < 150)
-                from--;
-            const auto& older = hist[from];
-            if (newest.m_TimeMs <= older.m_TimeMs || newest.m_TimeMs - older.m_TimeMs < 40
-                || newest.m_TimeMs - older.m_TimeMs > 1000)
-                return s_LastSpeedSeq != nullptr ? s_LastSpeedSeq : "Wait";
-            const float dt = static_cast<float>(newest.m_TimeMs - older.m_TimeMs) / 1000.0f;
-            const float dx = newest.m_Mtx[3] - older.m_Mtx[3];
-            const float dy = newest.m_Mtx[7] - older.m_Mtx[7];
-            const float dz = newest.m_Mtx[11] - older.m_Mtx[11];
-            const float flat = std::sqrt(dx * dx + dz * dz) / dt;
-            const float vy = dy / dt;
-            const char* seq = vy < -6.0f ? "Fall" : flat < 0.5f ? "Wait" : flat < 2.8f ? "Walk" : flat < 6.5f ? "Run" : "Dash";
+                return idle;
+            float flat = 0.0f, vy = 0.0f;
+            if (!RemoteVelocity(flat, vy))
+                return s_LastSpeedSeq != nullptr && s_LastSpeedState == told ? s_LastSpeedSeq : idle;
+            const char* seq;
+            if (horse) /* drempels tussen de snelheden van de gangen (schatting) ; horse.cpp volgt deze keuze */
+                seq = flat < 0.5f ? "HorseWait" : flat < 3.6f ? "HorseG1" : flat < 8.0f ? "HorseG2" : flat < 12.3f ? "HorseG3" : "HorseTop";
+            else if (bike)
+                seq = flat < 0.5f ? "BikeWait" : flat < 18.0f ? "BikeMove" : "BikeTop";
+            else if (sneak)
+                seq = flat < 0.3f ? "SneakWait" : "Sneak";
+            else
+                seq = vy < -6.0f ? "Fall" : flat < 0.5f ? "Wait" : flat < 2.8f ? "Walk" : flat < 6.5f ? "Run" : "Dash";
             s_LastSpeedSeq = seq;
+            s_LastSpeedState = told;
             return seq;
 #endif
         }
@@ -214,6 +240,7 @@ namespace coop::remote_actor {
         std::uint32_t s_ActionSeen = 0;
         std::uint64_t s_ActionUntilMs = 0; /* in spel-ms (GameMs) : clips lopen per beeld, bij 15 beelden/s half zo snel */
         std::uint32_t s_ActionsPlayed = 0;
+        bool s_HorseRestart = false;       /* paard net verschenen : ruiter en paard samen opnieuw laten beginnen */
 
         /* Speltijd in ms : beelden x 1000 / 30. Wachttijden van clips hierin, anders brak de mod een clip bij lage
            beeldsnelheid halverwege af ("stopt opeens abrupt", speltest 21-12-2026). */
@@ -442,6 +469,24 @@ namespace coop::remote_actor {
                     s_LastDirection = DirectionFromLocal();
                     return PlayOneShot(actor, DamageNames[level][s_LastDirection], DamageBase[level], HoldMs[level], "partner");
                 }
+                if (a != nullptr && IsPuppet() && code == coop::anim_state::ActStep) {
+                    /* Zijsprong : links, rechts of achteruit volgens de beweging t.o.v. zijn kijkrichting (as 0 = links,
+                       zie HitDirection). Geen meting : achteruit als standaard. */
+                    coop::session::Sample sp, sl;
+                    std::uint64_t su = 0;
+                    float flat = 0.0f, vy = 0.0f, dx = 0.0f, dz = 0.0f;
+                    a = "StepB";
+                    if (coop::session::g_Remote.Snapshot(sp, sl, su) && RemoteVelocity(flat, vy, &dx, &dz) && flat > 0.5f) {
+                        const float f = dx * sl.m_Mtx[2] + dz * sl.m_Mtx[10];
+                        const float l = dx * sl.m_Mtx[0] + dz * sl.m_Mtx[8];
+                        a = std::fabs(l) > std::fabs(f) ? (l > 0.0f ? "StepL" : "StepR") : "StepB";
+                    }
+                }
+                const std::uint8_t ride = coop::anim_state::g_Remote.load();
+                if (a != nullptr && IsPuppet() && !damage && (ride == coop::anim_state::Horse || ride == coop::anim_state::Bike
+                        || ride == coop::anim_state::Wheelie) && code != 28 && code != 29
+                        && !(ride == coop::anim_state::Horse && code >= 33 && code <= 36))
+                    a = nullptr; /* te paard of op de motor : geen staande aanval of sprong tonen */
                 if (a != nullptr && IsPuppet()) {
                     s_ActionUntilMs = GameMs() + static_cast<std::uint64_t>(holdMs);
                     s_Sequence = a;
@@ -457,12 +502,16 @@ namespace coop::remote_actor {
             if (GameMs() < s_ActionUntilMs)
                 return false; /* l'action se termine avant de reprendre l'allure */
             const char* want = WantedSequence();
-            /* Un changement doit tenir 3 images (pas de clignotement entre deux allures). */
+            /* Keuze op snelheid : 3 beelden vasthouden (geen geflikker). Een door de partner gemelde toestand
+               meteen tonen ; zweven en vallen 1 beeld later, die wisselen elkaar soms kort af. */
+            const std::uint8_t told = coop::anim_state::g_Remote.load();
+            const bool announced = want == coop::anim_state::PuppetSequence(told);
+            const int needed = !announced ? 3 : told == coop::anim_state::Glide || told == coop::anim_state::Fall ? 2 : 1;
             if (want != s_Candidate) {
                 s_Candidate = want;
                 s_CandidateFrames = 0;
             }
-            if (++s_CandidateFrames < 3 && s_Sequence != nullptr)
+            if (++s_CandidateFrames < needed && s_Sequence != nullptr)
                 return false;
             /* Un acteur tout juste cree peut ignorer l'appel : on le refait 3 fois, 1 fois par seconde
                (meme precaution que botw-coop). */
@@ -496,34 +545,68 @@ namespace coop::remote_actor {
             using coop::session::RemotePlayer;
             coop::session::Sample hist[RemotePlayer::Ring];
             std::uint64_t updates = 0;
-            const int n = coop::session::g_Remote.History(hist, updates);
+            coop::interp::Pace pace;
+            const int n = coop::session::g_Remote.History(hist, updates, &pace);
             if (n > 0) {
                 const auto& newest = hist[n - 1];
                 track = newest.m_Track;
                 const std::uint64_t now = coop::clock::NowMs();
                 const auto delay = static_cast<std::uint64_t>(s_DelayMs);
                 s_AvgIntervalMs = s_DelayMs;
+                coop::session::g_InterpDelayMs.store(s_DelayMs, std::memory_order_relaxed);
+                if (n >= 2)
+                    s_DelayMs = coop::interp::StepDelay(s_DelayMs, coop::interp::TargetDelay(pace));
+                if (track != s_AheadTrack || s_Frames != s_AheadFrame + 1) {
+                    s_Blend.Reset();
+                    s_WasAhead = false;
+                }
+                s_AheadTrack = track;
+                s_AheadFrame = s_Frames;
+                /* Vooruitrekenen vanaf het m-de punt van de historie. */
+                const auto ahead = [&](int m, std::uint64_t t, float (&pos)[3]) {
+                    if (m < 3)
+                        return false;
+                    coop::interp::Point p[3];
+                    for (int k = 0; k < 3; k++) {
+                        const auto& s = hist[m - 3 + k];
+                        p[k] = { { s.m_Mtx[3], s.m_Mtx[7], s.m_Mtx[11] }, s.m_TimeMs };
+                    }
+                    return coop::interp::Ahead(p[0], p[1], p[2], t, pace.m_IntervalMs, pos);
+                };
+                /* Nieuwe pose na vooruitrekenen : begin op de plek die we anders hadden getoond. */
+                const auto finish = [&](bool isAhead, std::uint64_t t) {
+                    float pos[3] = { out[3], out[7], out[11] };
+                    if (s_WasAhead && updates != s_AheadUpdates) {
+                        const std::uint64_t fresh = updates - s_AheadUpdates;
+                        float shown[3];
+                        if (fresh < static_cast<std::uint64_t>(n) && ahead(n - static_cast<int>(fresh), t, shown))
+                            s_Blend.Start(shown, pos);
+                    }
+                    s_Blend.Apply(pos);
+                    out[3] = pos[0];
+                    out[7] = pos[1];
+                    out[11] = pos[2];
+                    s_WasAhead = isAhead;
+                    s_AheadUpdates = updates;
+                };
                 const std::uint64_t render = now > delay ? now - delay : 0;
 
-                bool moving = false;
-                if (n >= 2) {
-                    const auto& older = hist[n - 2];
-                    const float dx = newest.m_Mtx[3] - older.m_Mtx[3], dy = newest.m_Mtx[7] - older.m_Mtx[7],
-                                dz = newest.m_Mtx[11] - older.m_Mtx[11];
-                    moving = dx * dx + dy * dy + dz * dz > 0.0001f;
-                }
-
                 if (n < 2 || now - newest.m_TimeMs >= StaleAfterMs || render >= newest.m_TimeMs) {
-                    /* L'instant affiche a rattrape le dernier etat : pose figee. Si le partenaire
-                       bouge, le retard etait trop court. */
-                    if (moving && n >= 2 && now - newest.m_TimeMs < StaleAfterMs)
-                        s_DelayMs = s_DelayMs + 3.0f > InterpMaxMs ? InterpMaxMs : s_DelayMs + 3.0f;
+                    /* De gegevens zijn op : kort en voorzichtig vooruitrekenen, anders stilhouden. */
                     std::memcpy(out, newest.m_Mtx, sizeof(float) * 12);
-                    s_Held++;
+                    float pos[3];
+                    const bool isAhead = now - newest.m_TimeMs < StaleAfterMs && ahead(n, render, pos);
+                    if (isAhead) {
+                        out[3] = pos[0];
+                        out[7] = pos[1];
+                        out[11] = pos[2];
+                        s_Ahead++;
+                    } else {
+                        s_Held++;
+                    }
+                    finish(isAhead, render);
                     return true;
                 }
-                if (moving)
-                    s_DelayMs = s_DelayMs - 0.25f < InterpMinMs ? InterpMinMs : s_DelayMs - 0.25f;
 
                 /* Les deux poses qui encadrent l'instant affiche. */
                 int i = n - 2;
@@ -545,6 +628,7 @@ namespace coop::remote_actor {
                 NormalizeRow(out + 4);
                 NormalizeRow(out + 8);
                 s_Interpolated++;
+                finish(false, render);
                 return true;
             }
 
@@ -599,6 +683,8 @@ namespace coop::remote_actor {
                 coop::champion_fx::ForgetPuppet();
                 coop::gear::RemoveAll(false); /* detruites avec le monde : on oublie sans y toucher */
                 coop::weapons::RemoveAll(false);
+                coop::vehicle::RemoveAll(false);
+                coop::horse::RemoveAll(false);
             }
             s_InGameFrames = 0;
             return;
@@ -619,6 +705,8 @@ namespace coop::remote_actor {
                 coop::champion_fx::ForgetPuppet();
                 coop::gear::RemoveAll(true);
                 coop::weapons::RemoveAll(true);
+                coop::vehicle::RemoveAll(true);
+                coop::horse::RemoveAll(true);
             }
             s_InGameFrames = 0;
             return;
@@ -866,6 +954,7 @@ namespace coop::remote_actor {
                     /* Pas apparu : on redemandera (le jeu a pu annuler la creation). CoopPlayer
                        installe : nouvel essai, repli sur le PNJ apres PuppetRetries echecs de suite
                        (ou tout de suite si on ne sait pas s'il est installe). */
+                    coop::game::CancelActorRequest(s_Handle); /* anders kan er later nog een losse pop verschijnen */
                     s_State = State::Idle;
                     if (simulateFail) {
                         /* L'acteur ignore existe peut-etre : on le retire pour ne pas laisser de doublon. */
@@ -919,6 +1008,8 @@ namespace coop::remote_actor {
                     RetryPuppet();
                     coop::gear::RemoveAll(true);
                     coop::weapons::RemoveAll(true);
+                    coop::vehicle::RemoveAll(true);
+                    coop::horse::RemoveAll(true);
                     break;
                 }
 
@@ -933,6 +1024,8 @@ namespace coop::remote_actor {
                             ok ? "weggehaald" : "niet weggehaald (spel weigert)");
                     coop::gear::RemoveAll(true);
                     coop::weapons::RemoveAll(true);
+                    coop::vehicle::RemoveAll(true);
+                    coop::horse::RemoveAll(true);
                     s_Actor = 0;
                     coop::champion_fx::ForgetPuppet();
                     s_State = State::Idle;
@@ -970,9 +1063,17 @@ namespace coop::remote_actor {
                             s_Sequence = nullptr;
                             s_Candidate = nullptr;
                             s_UpgradeFrame = 0;
+                            /* Zoals bij elke nieuwe pop : oude acties en treffers niet nog eens afspelen. */
+                            s_ActionSeen = coop::anim_state::g_RemoteActions.load(std::memory_order_acquire);
+                            s_HitSeen = s_HitReq.load(std::memory_order_acquire);
+                            s_ActionUntilMs = 0;
+                            s_Down = false;
+                            s_GetUpAtMs = 0;
+                            ResetTilt();
                             break;
                         } else if (s_Frames - s_UpgradeFrame > 600) {
                             Logging.Log("[botw-coop] externe acteur : Link nog steeds niet gevonden na %lu frames, NPC behouden", s_Frames - s_UpgradeFrame);
+                            coop::game::CancelActorRequest(s_Handle); /* anders kan er later nog een losse Link verschijnen */
                             s_UpgradeFrame = 0;
                         }
                     }
@@ -996,7 +1097,12 @@ namespace coop::remote_actor {
                 if (s_Writes == 120 || s_Writes == 3000)
                     coop::game::LogAttention(s_Actor);
 #endif
-                const bool sequencePlayed = IsPuppet() && UpdateSequence(s_Actor);
+                bool sequencePlayed = IsPuppet() && UpdateSequence(s_Actor);
+                if (s_HorseRestart && IsPuppet() && GameMs() >= s_ActionUntilMs) {
+                    s_HorseRestart = false;
+                    if (!sequencePlayed && s_Sequence != nullptr && std::strncmp(s_Sequence, "Horse", 5) == 0)
+                        sequencePlayed = coop::game::PlayActorSequence(s_Actor, s_Sequence);
+                }
 
                 /* Le personnage du joueur distant n'est pas un PNJ a qui parler : on retire
                    ses interactions (invite « Parler », verrouillage). Refait a chaque image,
@@ -1058,23 +1164,28 @@ namespace coop::remote_actor {
                     /* Armure du partenaire, posee sur le pantin (gear.hpp). Une piece qui apparait
                        fait relancer la sequence du pantin : corps et armure repartent ensemble. */
                     if (IsPuppet() && coop::gear::OnFramePuppet(s_Actor, target, s_Sequence, sequencePlayed)
-                        && s_Sequence != nullptr)
+                        && s_Sequence != nullptr) {
                         coop::game::PlayActorSequence(s_Actor, s_Sequence);
+                        sequencePlayed = true;
+                    }
                     /* Armes, bouclier, arc : poses dans le repere du pantin (weapons.hpp). */
-                    if (IsPuppet())
+                    if (IsPuppet()) {
                         coop::weapons::OnFramePuppet(target);
+                        coop::vehicle::OnFramePuppet(target);
+                        s_HorseRestart |= coop::horse::OnFramePuppet(target, s_Sequence, sequencePlayed);
+                    }
                 }
 
                 if (IsPuppet())
                     coop::champion_fx::PlayPending(s_Actor);
 
                 if (s_Frames % 150 == 0) {
-                    Logging.Log("[botw-coop] externe acteur : levend status=%d gelezen=(%.2f, %.2f, %.2f) pos=(%.2f, %.2f, %.2f) voor=(%.2f, %.2f) | schrijfacties=%lu geinterpoleerd=%lu bevroren=%lu max stap=%.3f m | verplaatst door het spel=%lu | vertraging=%.0f ms",
+                    Logging.Log("[botw-coop] externe acteur : levend status=%d gelezen=(%.2f, %.2f, %.2f) pos=(%.2f, %.2f, %.2f) voor=(%.2f, %.2f) | schrijfacties=%lu geinterpoleerd=%lu bevroren=%lu vooruit=%lu max stap=%.3f m | verplaatst door het spel=%lu | vertraging=%.0f ms",
                         coop::game::GetActorState(s_Actor),
                         static_cast<double>(before[0]), static_cast<double>(before[1]), static_cast<double>(before[2]),
                         static_cast<double>(targetPos[0]), static_cast<double>(targetPos[1]), static_cast<double>(targetPos[2]),
                         static_cast<double>(target[2]), static_cast<double>(target[10]),
-                        s_Writes, s_Interpolated, s_Held, static_cast<double>(std::sqrt(s_MaxStepSq)), s_GameMoved, static_cast<double>(s_AvgIntervalMs));
+                        s_Writes, s_Interpolated, s_Held, s_Ahead, static_cast<double>(std::sqrt(s_MaxStepSq)), s_GameMoved, static_cast<double>(s_AvgIntervalMs));
                     s_MaxStepSq = 0.0f;
                 }
                 break;

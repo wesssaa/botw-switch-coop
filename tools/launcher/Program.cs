@@ -15,6 +15,16 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // Test: --startup-timing <bestand> : opstarttijd meten met het venster buiten beeld, daarna meteen sluiten.
+        if (args.Length >= 2 && args[0] == "--startup-timing")
+        {
+            Probe.TimingFile = Path.GetFullPath(args[1]);
+            Probe.Mark("main");
+            args = args[2..];
+        }
+        // Test: --render-test <map> : venster, keuzelijst en besturing als PNG tekenen, zonder iets te tonen.
+        if (args.Length >= 2 && args[0] == "--render-test")
+            return Probe.Render(Path.GetFullPath(args[1]), args[2..]);
         // Taal van de launcher (NL/EN-schakelaar), ook voor het partnerpaneel en de hulpprocessen.
         L.Use(Settings.Load().Language);
         // Hulpproces na het sluiten van de launcher: wacht tot het spel dicht is en zet het Ryujinx-profiel terug.
@@ -127,13 +137,20 @@ static class Program
             return DuoTest(duoTest, dataDir);
         if (headless)
             return InstallHeadless(dataDir, zip, ryujinx, baseNsp, update, guest, password, updateOnly, rollback);
+        // Eigen adressen (thuisnetwerk, VPN) alvast opzoeken terwijl het venster gebouwd wordt.
+        MainForm.PrefetchAddresses();
         ApplicationConfiguration.Initialize();
+        Probe.Mark("app-config");
         if (langTestUsed)
             // Test: een fout laat het proces vallen (exitcode) in plaats van een foutvenster te tonen.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         while (true)
         {
+            Probe.Mark("form-ctor-start");
             var form = new MainForm(dataDir, zip);
+            Probe.Mark("form-ctor-done");
+            if (Probe.TimingFile != null)
+                Probe.Attach(form);
             if (langTest-- > 0)
                 // Test: snel van taal wisselen (dubbelklik), N keer achter elkaar; het venster komt telkens terug.
                 form.Shown += (_, _) => form.DoubleClickOtherLanguageForTest();
@@ -146,6 +163,7 @@ static class Program
                 // Essai : capture de la fenetre apres chargement (icone, captures), puis fermeture.
                 form.Shown += async (_, _) => await form.SaveScreenshotAsync(screenshot, 6000, page);
             Application.Run(form);
+            Probe.Mark("run-returned");
             // Andere taal gekozen met de NL/EN-schakelaar: het venster opnieuw opbouwen in die taal.
             if (!form.RestartForLanguage)
                 return 0;

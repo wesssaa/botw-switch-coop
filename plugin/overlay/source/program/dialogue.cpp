@@ -177,6 +177,7 @@ namespace coop::dialogue {
         coop::cutscene::Demo talk;
         std::snprintf(talk.m_Event, sizeof(talk.m_Event), "%s", flow);
         std::snprintf(talk.m_Entry, sizeof(talk.m_Entry), "%s", entry);
+        talk.m_Ms = now;
         const bool pushed = g_Outgoing.Push(talk);
         if (s_Logs++ < 80)
             Logging.Log("[botw-coop] dialoog : %s / %s %s", flow, entry,

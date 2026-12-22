@@ -127,6 +127,58 @@ namespace coop::bombs {
             }
         }
 
+        /* Kopie : de enige interactie van een RemoteBomb is Grab (AttClientList SimpleCarriable). Zonder pakt Link hem niet
+           op. Elk beeld, want het spel maakt de interacties soms pas na het wakker worden. */
+        void BlockGrab(int s) {
+            const int n = coop::game::DisableActorAttention(s_Copies[s].m_Actor);
+            if (n > 0 && Log())
+                Logging.Log("[botw-coop] bom van de partner : %s nr.%u kan hier niet worden opgepakt (%d interactie(s) weg)",
+                    Names[s_Copies[s].m_Kind], s_Copies[s].m_Serial, n);
+            static int s_Refused = 0;
+            if (n < 0 && s_Frames - s_Copies[s].m_Since > 60 && s_Refused++ == 0)
+                Logging.Log("[botw-coop] bom van de partner : oppakken niet geblokkeerd (code %d)", n);
+        }
+
+        /* Bereik van de klap : bol van 6 m (AtkExplode, RemoteBomb.bphysics), met ruimte voor beweging. */
+        constexpr float ChainRadius = 10.0f;
+        std::uint32_t s_ShieldHits[coop::game::ShieldedBombs] = {};
+
+        /* Plaatsen 0..1 : kopieen, altijd beschermd. Plaatsen 2..3 : onze bommen, alleen zolang er vlakbij een kopie
+           ontploft ; een straal of antiek wapen in onze wereld werkt verder zoals altijd. */
+        void UpdateShields() {
+            static_assert(coop::game::ShieldedBombs == 2 * Slots);
+            std::uintptr_t shielded[coop::game::ShieldedBombs] = {};
+            for (int s = 0; s < Slots; s++) {
+                shielded[s] = s_Copies[s].m_Actor;
+                if (s_Own[s] == 0 || !coop::game::IsActorListed(s_Own[s]))
+                    continue;
+                float own[3];
+                coop::game::GetActorPos(s_Own[s], own);
+                for (const Exploding& x : s_Exploding) {
+                    if (x.m_Actor == 0 || !coop::game::IsActorListed(x.m_Actor))
+                        continue;
+                    float at[3];
+                    coop::game::GetActorPos(x.m_Actor, at);
+                    const float dx = at[0] - own[0], dy = at[1] - own[1], dz = at[2] - own[2];
+                    if (dx * dx + dy * dy + dz * dz <= ChainRadius * ChainRadius)
+                        shielded[Slots + s] = s_Own[s];
+                }
+            }
+            coop::game::SetShieldedBombs(shielded);
+            for (int i = 0; i < coop::game::ShieldedBombs; i++) {
+                const std::uint32_t hits = coop::game::ShieldedBombHits(i);
+                /* Een klap duurt meerdere beelden : alleen het eerste beeld melden. */
+                static std::uint64_t s_LastHit[coop::game::ShieldedBombs] = {};
+                if (hits == s_ShieldHits[i])
+                    continue;
+                if ((s_LastHit[i] == 0 || s_Frames - s_LastHit[i] > 30) && Log())
+                    Logging.Log("[botw-coop] bom : treffer op %s genegeerd, %s", i < Slots ? "de kopie van de partner" : "onze eigen bom",
+                        i < Slots ? "alleen de eigenaar laat hem ontploffen" : "de ontploffing kwam van de bom van de partner");
+                s_LastHit[i] = s_Frames;
+                s_ShieldHits[i] = hits;
+            }
+        }
+
         void PruneDying() {
             for (Dying& d : s_Dying)
                 if (d.m_Actor != 0 && (s_Frames - d.m_Since > 300 || !coop::game::IsActorListed(d.m_Actor)))
@@ -387,10 +439,12 @@ namespace coop::bombs {
                 if (actor != 0) {
                     c.m_Actor = actor;
                     c.m_State = CopyState::Alive;
+                    BlockGrab(s);
                     if (Log())
                         Logging.Log("[botw-coop] bom van de partner : %s nr.%u GEMAAKT na %lu frames", Names[c.m_Kind], c.m_Serial,
                             s_Frames - c.m_Since);
                 } else if (s_Handles[s].m_Failed || status == 3 || status == 5 || s_Frames - c.m_Since > RequestTimeout) {
+                    coop::game::CancelActorRequest(s_Handles[s]); /* anders kan er later nog een losse bom verschijnen */
                     c.m_Failures++;
                     c.m_State = c.m_Failures >= 3 ? CopyState::Lost : CopyState::Wanted;
                     if (Log())
@@ -447,6 +501,7 @@ namespace coop::bombs {
                         c.m_State = CopyState::Lost;
                         break;
                     }
+                    BlockGrab(s);
                     if (coop::game::SetActorBodyTransform(c.m_Actor, want.m_Mtx) != 0)
                         coop::game::SetActorMtx(c.m_Actor, want.m_Mtx);
                     break;
@@ -477,6 +532,7 @@ namespace coop::bombs {
                 st.m_Serial = s_OwnSerial[s];
                 g_Local[s].Store(st);
             }
+            coop::game::SetShieldedBombs({}); /* adressen van de vorige wereld */
             return;
         }
         coop::game::PlayerState st;
@@ -536,6 +592,7 @@ namespace coop::bombs {
         const auto peerStage = coop::session::g_Remote.ScopeInStage(stage);
         for (int s = 0; s < Slots; s++)
             ApplyRemote(s, st.m_Pos, peerStage);
+        UpdateShields();
     }
 
 }

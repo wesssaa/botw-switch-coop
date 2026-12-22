@@ -5,6 +5,8 @@
 #include "warp.hpp"
 #include "status.hpp"
 #include "gear.hpp"
+#include "vehicle.hpp"
+#include "horse.hpp"
 #include "weapons.hpp"
 #include "transfers.hpp"
 #include "bombs.hpp"
@@ -261,6 +263,8 @@ namespace coop::input_inject {
                 coop::gear::OnFrameLocal();
                 COOP_PART(Gear);
                 coop::weapons::OnFrameLocal();
+                coop::vehicle::OnFrameLocal();
+                coop::horse::OnFrameLocal();
                 COOP_PART(Weapons);
                 coop::transfers::OnFrame();
                 coop::bombs::OnFrame();
@@ -280,6 +284,7 @@ namespace coop::input_inject {
                 coop::switch_ai::OnFrame();
                 COOP_PART(SwitchAI);
                 coop::remote_actor::OnFrame();
+                coop::vehicle::OnFrameParked();
                 coop::partner_ui::OnFrame();
                 COOP_PART(Remote);
                 coop::world_sync::OnFrame();

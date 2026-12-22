@@ -125,8 +125,8 @@ static class RyujinxProfiles
     public static void CheckCoopProfile(Settings s, string dataDir)
     {
         if (string.IsNullOrWhiteSpace(s.RyujinxProfile))
-            throw new InvalidOperationException(L.T("Kies eerst bij Instellingen het Ryujinx-profiel voor co-op (bijvoorbeeld \"botw met vriend\"). Zonder profiel start het spel niet, zodat je nooit per ongeluk op je eigen save speelt.",
-                "First choose the Ryujinx profile for co-op (for example \"botw with friend\"). Without a profile the game does not start, so you never play on your own save by accident."));
+            throw new InvalidOperationException(L.T("Kies eerst een profiel bij « Ryujinx-profiel voor co-op » op het beginscherm (bijvoorbeeld \"botw met vriend\"). Zonder profiel start het spel niet, zodat je nooit per ongeluk op je eigen save speelt.",
+                "First choose a profile under « Ryujinx profile for co-op » on the main screen (for example \"botw with friend\"). Without a profile the game does not start, so you never play on your own save by accident."));
         string id;
         try
         {
@@ -137,8 +137,8 @@ static class RyujinxProfiles
             throw new InvalidOperationException(L.T("De Ryujinx-profielen zijn niet te lezen (", "The Ryujinx profiles cannot be read (") + e.Message + L.T("). Het spel start niet.", "). The game does not start."));
         }
         if (id == null)
-            throw new InvalidOperationException(L.T($"Het co-op-profiel \"{s.RyujinxProfile}\" bestaat niet in Ryujinx. Kies bij Instellingen een bestaand profiel. Het spel start niet.",
-                $"The co-op profile \"{s.RyujinxProfile}\" does not exist in Ryujinx. Choose an existing profile. The game does not start."));
+            throw new InvalidOperationException(L.T($"Het co-op-profiel \"{s.RyujinxProfile}\" bestaat niet in Ryujinx. Kies op het beginscherm een bestaand profiel of maak een nieuw. Het spel start niet.",
+                $"The co-op profile \"{s.RyujinxProfile}\" does not exist in Ryujinx. Choose an existing profile on the main screen or create a new one. The game does not start."));
     }
 
     /// <summary>

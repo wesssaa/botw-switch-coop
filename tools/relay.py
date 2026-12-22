@@ -125,10 +125,19 @@ HANDSHAKE_TIMEOUT = 10.0
 MAX_FLAGS = 200000
 # Gedeelde rupees (plugin rupees.hpp) : een portemonnee voor alle spelers, bewaard in de state-JSON ("rupees").
 #   RUPJ <stand> [volgnr] : binnenkomst ; geen portemonnee -> totaal = stand, anders max(totaal, stand).
+#     Alleen de eerste RUPJ van een verbinding ; een latere (doodgegaan, save geladen) laat het totaal staan.
 #   RUP <delta> [volgnr]  : verandering ; totaal = begrensd(totaal + delta, 0, MAX_RUPEES), |delta| <= MAX_RUPEES.
 #   RUPT <totaal> <ack>   : naar iedereen die binnen is (en de afzender) ; ack = laatste volgnr van die ontvanger.
 MAX_RUPEES = 999999
 MAX_MOON_FLAGS = 200000
+# Bloedmaan : de timer valt terug naar (bijna) 0 ; een kleinere daling is een geladen save.
+MOON_DROP = 100.0
+MOON_FRESH = 360.0
+MAX_MOON_TIMER = 100000.0  # zelfde grens als de plugin (SetBloodMoonTimerField)
+MAX_WEATHER = 1000  # weer en klimaat : kleine nummers
+# FLAGR 0 en de gedaalde timer van dezelfde bloedmaan liggen hooguit zo ver uit elkaar (seconden).
+MOON_WINDOW_S = 60.0
+MAX_ABSENT_WORLDS = 32
 # Morts des Fleaux du chateau (IsHyruleCastlePGanon{Wind,Water,Fire,Electric}Dead). Le flux HyruleCastle du jeu
 # recree au chargement le Fleau dont ce drapeau etait a 0 dans la sauvegarde ; rejoue par l'etat complet apres
 # un Game Over, il faisait creer aussi le Fleau suivant (deux Fleaux a la fois, NOTES 6.90). Ces drapeaux sont
@@ -150,6 +159,9 @@ ENCOUNTER_FRESH = 3.0  # s : presence d'un joueur dans une rencontre commune (EN
 LEASE_HOLD = 1.5      # s : un bail donne reste au moins ce temps a son proprietaire s'il donne des nouvelles
                       # (NOTES 6.10 : Gardien volant, la main changeait plusieurs fois par seconde)
 MAX_LEASES = 4096     # borne de memoire (un client ne peut pas la faire grossir sans fin)
+# Vah Naboris : twee etiketten draaien dezelfde vloer ; alleen de nieuwste stand van de twee telt.
+BEAST_TWINS = {0x49be5a89: 0x661bdf64, 0x661bdf64: 0x49be5a89}
+MAX_BEAST_ANGLES = 16  # bewaarde standen van Goddelijke Beesten (DROT) : grens tegen een foute client
 LEASE_WARP_HOLD = 20.0  # s : main gardee apres « Warp_Disappear » du proprietaire, jusqu'a l'animation suivante
                         # (essai aim2 : reapparition 6 a 17 s plus tard)
 STATE_INTERVAL = 0.25
@@ -210,7 +222,13 @@ STATE_FIELDS = {"MTX": 14, "POS": 3, "TIME": 3, "FLAG": 2, "FLAGR": 2, "LIFE": 2
                 "WPN": 14, "SAVED": 1, "GIFT": 2, "MEAL": 1, "EAS": 2, "DEMO": 2, "TALK": 2, "ACT": 1, "DROT": 2,
                 "EDST": 2, "GDRP": 6, "GPCK": 2, "BOMB": 17, "FIRE": 5, "ICE": 16, "ICEX": 4, "SWST": 2, "ODEL": 1, "TRCH": 1, "TROF": 1, "GYRO": 10, "SWAI": 3, "KAGO": 1, "HROT": 4,
                 "MPIN": 6, "MSTP": 5, "PVP": 2, "ARMR": 1, "TPQ": 1, "TPR": 1,
-                "GIVE": 7, "GIVR": 3, "GIVD": 3}
+                "GIVE": 7, "GIVR": 3, "GIVD": 3, "VEH": 13, "HORS": 17, "VPRK": 14}
+#   VEH : voertuig onder de speler (soort 0 geen / 1 motor, matrix 3x4 in zijn referentiekader ; plugin vehicle.hpp),
+#         zoals WPN doorgegeven. Een oudere plugin negeert het.
+#   HORS : paard onder de speler (lijf 0 = geen, vacht, manen, zadel, teugels, dan als bij VEH ; plugin horse.hpp).
+#   VPRK : geparkeerde motor van de speler (soort 1 motor / 0 weg, matrix 3x4 in de wereld, scene ; plugin vehicle.hpp),
+#          alleen in dezelfde scene doorgegeven. Een oudere plugin negeert het.
+PARKED_POS = 20000.0  # grootste wereldplek die de plugin aanneemt (SaneMtx)
 #   GIVE : snel geven (plugin transfers.cpp) : volgnummer, type (0 zwaard, 1 boog, 2 pijl, 3 schild, 7 materiaal,
 #          8 voedsel), actornaam, aantal 1..999, duurzaamheid (alleen wapens), bonus (hex, waarde) ;
 #   GIVR : antwoord van de ontvanger (gever, volgnummer, 1 ja / 0 nee) ; GIVD : besluit van de gever (volgnummer,
@@ -249,7 +267,7 @@ ICE_SLOTS = 3
 #          retransmis dans la meme scene.
 FIRE_KINDS = 4
 # HROT : phase de roue hydraulique (HashId, angle, vitesse angulaire, scene).
-SCENE_EFFECTS = {"BOMB", "ICE", "ICEX", "FIRE", "HROT"}
+SCENE_EFFECTS = {"BOMB", "ICE", "ICEX", "FIRE", "HROT", "VPRK"}
 POSE_SCOPED = {"LIFE", "EMTX", "EDST", "EAS", "GDRP", "KAGO", "SWAI"}
 SCENE_POSE_LIFETIME = 3.0
 # TIME peut porter une 4e valeur : le minuteur de lune de sang du joueur, et une 5e : son climat
@@ -269,7 +287,8 @@ FIELD_KINDS = {"MTX": "f" * 12 + "ds", "POS": "fff", "TIME": "fiifi", "FLAG": "x
                "GDRP": "xnfffixi", "GPCK": "xii", "BOMB": "iii" + "f" * 12 + "is", "FIRE": "ifffs",
                "ICE": "iii" + "f" * 12 + "s", "ICEX": "iiis", "SWST": "xi", "ODEL": "x", "TRCH": "x", "TROF": "x", "GYRO": "x" + "f" * 9, "SWAI": "xii", "KAGO": "i", "HROT": "xffs",
                "MPIN": "iifffi", "MSTP": "iifff", "PVP": "ii", "ARMR": "n", "TPQ": "i", "TPR": "i",
-               "GIVE": "iiniixi", "GIVR": "iii", "GIVD": "iii"}
+               "GIVE": "iiniixi", "GIVR": "iii", "GIVD": "iii", "VEH": "x" + "f" * 12,
+               "HORS": "xxxxx" + "f" * 12, "VPRK": "x" + "f" * 12 + "s"}
 
 DECIMAL_INTEGER = re.compile(r"[+-]?[0-9]+")
 SCENE_KEY = re.compile(r"MainField|[A-Za-z0-9_-]+/[A-Za-z0-9_-]+")
@@ -299,6 +318,11 @@ def valid_fields(kind, values):
     return True
 
 
+def valid_parked(matrix):
+    """Wereldmatrix van iets dat stilstaat, met de grenzen van de plugin (SaneMtx) : draaiing tot 10, plek tot PARKED_POS."""
+    return all(abs(float(v)) <= (PARKED_POS if i % 4 == 3 else 10.0) for i, v in enumerate(matrix))
+
+
 def valid_pad(values):
     """PAD <id cible> <boutons hex> <stick x> <stick y> <duree ms> : valeurs bornees (outil de test)."""
     import math
@@ -310,8 +334,20 @@ def valid_pad(values):
             and abs(sx) <= 100000 and abs(sy) <= 100000 and 0 <= ms <= 60000)
 
 
+class MoonWorld:
+    """Bloedmaanstand van de wereld van een speler ; blijft bewaard als die even wegvalt."""
+
+    def __init__(self):
+        self.known = set()     # bloedmaanvlaggen die in deze wereld op 1 staan (zelf gemeld of doorgegeven)
+        self.stale = {}        # vlag -> [wereld die hem wiste, tijdstip, zeker een bloedmaan] : een 1 van hier is oud
+        self.moon = None       # laatst gemelde timer
+        self.moon_at = float("-inf")  # tijdstip van de laatste bloedmaan hier
+        self.moon_old = False  # een ander had al bloedmaan, deze wereld nog niet : timer telt niet mee
+
+
 class Client:
     def __init__(self, sock, peer, pid):
+        self.world = None   # MoonWorld, zie world_of
         self.sock, self.peer, self.pid = sock, peer, pid
         self.buf = b""
         self.count = 0
@@ -383,6 +419,7 @@ def main():
             if line.rstrip("\r\n") == "SHUTDOWN":
                 request_shutdown()
                 return
+        request_shutdown()  # launcher weg (buis dicht) : anders blijft deze server de poort bezet houden
 
     signal.signal(signal.SIGINT, request_shutdown)
     if args.shutdown_stdin or os.environ.get("BOTW_COOP_SHUTDOWN_STDIN") == "1":
@@ -393,10 +430,16 @@ def main():
 
     def log(text):
         line = f"{datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]} {text}"
-        print(line, flush=True)
-        if fh:
-            fh.write(line + "\n")
-            fh.flush()
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass   # launcher weg (buis dicht) : het spel van de ander loopt door
+        try:
+            if fh:
+                fh.write(line + "\n")
+                fh.flush()
+        except (OSError, ValueError):
+            pass   # schijf vol
 
     sel = selectors.DefaultSelector()
     # --host peut lister plusieurs adresses separees par des virgules (reseau local + adresse d'un VPN
@@ -425,7 +468,7 @@ def main():
     if args.ledger:
         if coop_ledger is None:
             parser.error("--ledger requiert tools/coop_ledger.py a cote du relais")
-        journal = coop_ledger.Ledger(args.ledger)
+        journal = coop_ledger.Ledger(args.ledger, timeout=1.0)  # een wachtende database zet iedereen stil
         ledger = coop_ledger.LedgerProtocol(
             journal, lambda c, text: send(c, text),
             lambda c: [o for o in clients.values() if o is not c and not o.pilot and entered(o)], log)
@@ -493,11 +536,19 @@ def main():
         if not args.state or not dirty:
             return
         tmp = args.state + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"flags": sorted(f"{h:08x}" for h in flags),
-                       "moon_flags": sorted(f"{h:08x}" for h in moon_flags), "time": last_time,
-                       "rupees": rupees}, f)
-        os.replace(tmp, args.state)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"flags": sorted(f"{h:08x}" for h in flags),
+                           "moon_flags": sorted(f"{h:08x}" for h in moon_flags), "time": last_time,
+                           "rupees": rupees}, f)
+            os.replace(tmp, args.state)
+        except OSError as exc:
+            # Bestand even bezet (virusscanner, back-up) of schijf vol : de sessie loopt door, straks opnieuw.
+            if "save_state" not in limits_logged:
+                limits_logged.add("save_state")
+                log(f"geheugen niet opgeslagen ({type(exc).__name__}), nieuwe poging volgt")
+            return
+        limits_logged.discard("save_state")
         dirty = False
 
     def entered(client):
@@ -630,6 +681,76 @@ def main():
             log(f"joueur {client.pid} refuse : {why} (refus n.{n} depuis {client.peer[0]})")
         close_after(client, "DENY\n", "mot de passe refuse")
 
+    # Werelden van spelers die weg zijn : (adres, spelernummer) -> MoonWorld, terug bij opnieuw verbinden.
+    absent_worlds = {}
+
+    def world_of(client):
+        if client.world is None:
+            key = (client.peer[0], client.pid)
+            if key not in absent_worlds:
+                # Ander spelernummer dan voorheen (laagste vrije) : op het adres, als dat eenduidig is.
+                same = [k for k in absent_worlds if k[0] == key[0]]
+                key = same[0] if len(same) == 1 else None
+            client.world = absent_worlds.pop(key, None) or MoonWorld()
+        return client.world
+
+    def note_known(client, h):
+        # Begrensd : steeds nieuwe FLAGR 1 / FLAGR 0 van een ander mag dit niet laten groeien.
+        known = world_of(client).known
+        if len(known) < MAX_MOON_FLAGS:
+            known.add(h)
+
+    def other_worlds(world):
+        found = [c.world for c in clients.values() if c.world is not None and not c.pilot]
+        return [w for w in found + list(absent_worlds.values()) if w is not world]
+
+    def moon_flag_reset(client, h, now):
+        # Wie deze vlag nog op 1 heeft, stuurt hem bij de volgende hersynchronisatie opnieuw : die 1 is oud,
+        # tot hij daar zelf op 0 is geweest. Een nieuwe kill geeft daar altijd eerst een FLAGR 0.
+        world = world_of(client)
+        world.known.discard(h)
+        world.stale.pop(h, None)
+        sure = world.moon is None or now - world.moon_at < MOON_WINDOW_S
+        for other in other_worlds(world):
+            if h in other.known:
+                other.stale[h] = [world, now, sure]
+
+    def moon_flag_is_old(client, h, now):
+        world = world_of(client)
+        mark = world.stale.get(h)
+        if mark is None:
+            return False
+        if mark[2] or now - mark[1] < MOON_WINDOW_S:
+            return True
+        # Geen gedaalde timer bij de FLAGR 0 : geen bloedmaan maar een geladen save, dus gewoon weer delen.
+        del world.stale[h]
+        return False
+
+    def moon_timer(client, value, now):
+        """Nieuwe timer van een speler ; True als het bij hem net bloedmaan is geweest."""
+        world = world_of(client)
+        before, first = world.moon, client.moon is None
+        client.moon = world.moon = value
+        if before is None or value >= before - MOON_DROP or value >= MOON_FRESH:
+            if world.moon_old and any(c.moon is not None and not world_of(c).moon_old and value <= c.moon
+                                      for c in clients.values() if c is not client):
+                world.moon_old = False
+            return False
+        caught_up = world.moon_old
+        world.moon_old = False
+        world.moon_at = now
+        world.stale.clear()
+        if first:
+            return True   # daling tijdens de afwezigheid : zegt niets over de anderen
+        for other in other_worlds(world):
+            for mark in other.stale.values():
+                if mark[0] is world and now - mark[1] < MOON_WINDOW_S:
+                    mark[2] = True
+            if not caught_up and other.moon is not None and other.moon > value + MOON_DROP:
+                other.moon_old = True
+        log(f"joueur {client.pid} : bloedmaan, timer {before:.1f} -> {value:.1f}")
+        return True
+
     def time_for(recipient, payload):
         # Meteo de la session : celle du joueur de plus petit identifiant (pas celle du
         # joueur qui mene l'heure, qui change sans cesse : un suiveur qui force la meteo
@@ -646,6 +767,10 @@ def main():
         if len(fields) == 4 and authority is not None and recipient is not authority and authority.climate is not None:
             fields.append(str(authority.climate))
         return f"TIME 0 {' '.join(fields)}\n"
+
+    # Laatste stand van elk Goddelijk Beest (DROT) : HashId -> (speler, regel). Wie zijn spel herstart, krijgt hem
+    # met STATE terug ; leeg zodra beide spelers weg zijn (het spel bewaart die stand zelf ook niet).
+    beast_angles = {}
 
     # Arbitrage du role des ennemis (NOTES 6.00). Pour chaque ennemi annonce, le serveur garde la derniere
     # distance de chaque joueur (EMTX de celui qui fait foi, EDST de celui qui suit) et donne la main au plus
@@ -921,6 +1046,10 @@ def main():
         sel.unregister(client.sock)
         client.sock.close()
         del clients[client.sock]
+        if client.world is not None and not client.pilot:
+            absent_worlds[(client.peer[0], client.pid)] = client.world
+            while len(absent_worlds) > MAX_ABSENT_WORLDS:
+                del absent_worlds[next(iter(absent_worlds))]
         client.outbox.clear()
         client.output_bytes = 0
         client.pending.clear()
@@ -945,6 +1074,8 @@ def main():
                 lease.owner = None
                 lease.enemy = None
                 lease_decide(key, lease, time.monotonic())
+        if not any(not c.pilot and entered(c) for c in clients.values()):
+            beast_angles.clear()
         # Un jeu refuse n'est jamais entre dans la session : rien a annoncer aux autres.
         if client.pilot or not announce or not entered(client):
             return
@@ -966,10 +1097,14 @@ def main():
                 # Les entrees mutables sont relues avant la mise en file. Une lune
                 # de sang ou un coup a pu changer l'etat depuis la demande.
                 batch = []
-                for _ in range(min(len(c.pending), STATE_BATCH)):
+                for _ in range(STATE_BATCH):
+                    if not c.pending:
+                        break   # klaar, of send() verbrak deze speler (wachtrij vol) en maakte de lijst leeg
                     kind, h = c.pending.popleft()
                     if kind == "FLAG" or (kind == "FLAGR" and h in moon_flags):
                         batch.append(f"{kind} 0 {h:08x} 1\n")
+                        if kind == "FLAGR" and not c.pilot:
+                            note_known(c, h)
                     elif kind == "LIFE":
                         scene, enemy = h
                         if h not in lives or c.state_scene_since != c.scene_since or not in_scene(c, scene, now):
@@ -981,6 +1116,8 @@ def main():
                         send(c, f"LIFE 0 {enemy:08x} {lives[h]} {scene}\n", state_scene=scene)
                     elif kind == "TIME" and last_time and c is not clock_owner:
                         batch.append(time_for(c, last_time))
+                    elif kind == "DROT" and h in beast_angles:
+                        batch.append(f"DROT {beast_angles[h][0]} {beast_angles[h][1]}\n")
                     elif kind == "STATEEND":
                         batch.append(f"STATEEND {len(flags) + len(moon_flags)}\n")
                 c.next_state_at = now + STATE_INTERVAL
@@ -1218,7 +1355,11 @@ def main():
                         if not 0 <= amount <= MAX_RUPEES:
                             continue
                         before = rupees
-                        rupees = amount if rupees is None else max(rupees, amount)
+                        if rupees is None:
+                            rupees = amount
+                        elif not getattr(client, "rupee_joined", False):
+                            rupees = max(rupees, amount)
+                        # Anders : doodgegaan of save geladen ; een oude stand mag uitgaven niet terugdraaien.
                         client.rupee_joined = True
                         log(f"joueur {client.pid} : rupees binnenkomst met {amount}, gedeeld totaal {before} -> {rupees}")
                     else:
@@ -1246,6 +1387,7 @@ def main():
                         client.pending.extend(("LIFE", key) for key in sorted(lives) if key[0] == client.scene)
                     if last_time and client is not clock_owner:
                         client.pending.append(("TIME", None))
+                    client.pending.extend(("DROT", h) for h in sorted(beast_angles))
                     client.pending.append(("STATEEND", None))
                     log(f"joueur {client.pid} : etat complet demande, {len(flags)} drapeaux + {len(moon_flags)} de lune de sang a envoyer")
                 elif (parts and parts[0] in STATE_FIELDS and 0 <= len(parts) - 1 - STATE_FIELDS[parts[0]] <= OPTIONAL_EXTRA.get(parts[0], 0)
@@ -1282,12 +1424,21 @@ def main():
                         except ValueError:
                             continue
                         if parts[2] == "1":
+                            if moon_flag_is_old(client, h, time.monotonic()):
+                                client.old_moon = getattr(client, "old_moon", 0) + 1
+                                if client.old_moon <= 20 or client.old_moon % 200 == 0:
+                                    log(f"joueur {client.pid} : vlag {h:08x} van voor de bloedmaan genegeerd (nr. {client.old_moon})")
+                                continue
                             if h in moon_flags:
+                                note_known(client, h)
                                 client.dups += 1
                                 continue
                             if full(moon_flags, MAX_MOON_FLAGS, "moon_flags"):
                                 continue
                             moon_flags.add(h)
+                            for c in clients.values():
+                                if not c.pilot and entered(c):
+                                    note_known(c, h)
                             full(moon_flags, MAX_MOON_FLAGS, "moon_flags")
                             dirty = True
                             log(f"joueur {client.pid} : drapeau de lune de sang {h:08x} a 1 ({len(moon_flags)} en memoire)")
@@ -1296,6 +1447,7 @@ def main():
                             # sauvegarde plus ancienne) : le serveur l'oublie, sans rien imposer
                             # aux autres mondes (decision D6 : le reseau ne remet rien a zero).
                             # Une lune de sang fait revenir les ennemis avec toute leur vie.
+                            moon_flag_reset(client, h, time.monotonic())
                             if lives:
                                 log(f"joueur {client.pid} : lune de sang, {len(lives)} vie(s) d'ennemi oubliee(s)")
                                 lives.clear()
@@ -1317,9 +1469,12 @@ def main():
                             # elle ne pouvait plus avancer (audit Codex 2026-11-16).
                             if not (0.0 <= hour <= 360.0 and 0.0 <= days < 1e7):
                                 continue
+                            if len(parts) > 4 and not -2.0 <= float(parts[4]) < MAX_MOON_TIMER:
+                                continue
+                            if any(abs(int(v)) > MAX_WEATHER for v in (parts[3], *parts[5:6])):
+                                continue
                             absolute = days * 360.0 + hour
-                            if len(parts) > 4:
-                                client.moon = float(parts[4])
+                            had_moon = len(parts) > 4 and moon_timer(client, float(parts[4]), time.monotonic())
                             if not client.pilot:
                                 client.weather = int(parts[3])
                                 if len(parts) > 5:
@@ -1331,7 +1486,15 @@ def main():
                         # l'heure ne recoit pas de TIME, donc on lui renvoie le sien quand un
                         # autre joueur a un minuteur plus avance.
                         moons = [c.moon for c in clients.values() if c.moon is not None]
-                        session_moon = max(moons) if moons else None
+                        # Wie nog geen bloedmaan had na die van een ander, telt niet mee : zijn hoge timer zou
+                        # daar meteen een tweede bloedmaan geven. Niemand over : -1, de plugin neemt niets over.
+                        session_moon = max((c.moon for c in clients.values()
+                                            if c.moon is not None and not world_of(c).moon_old), default=-1.0) if moons else None
+                        if had_moon and last_time and len(last_time.split()) > 3:
+                            fields = last_time.split()
+                            fields[3] = f"{session_moon:.1f}"
+                            last_time = " ".join(fields)
+                            dirty = True
                         if session_moon is not None:
                             payload = f"{parts[1]} {parts[2]} {parts[3]} {session_moon:.1f}"
                         if session_abs is not None and absolute <= session_abs:
@@ -1374,6 +1537,10 @@ def main():
                     elif parts[0] == "TALK":
                         log(f"joueur {client.pid} : conversation {payload}")
                     elif parts[0] == "DROT":
+                        beast = int(parts[1], 16)
+                        if not client.pilot and (beast in beast_angles or len(beast_angles) < MAX_BEAST_ANGLES):
+                            beast_angles[beast] = (client.pid, payload)
+                            beast_angles.pop(BEAST_TWINS.get(beast), None)
                         client.drot = getattr(client, "drot", 0) + 1
                         if client.drot <= 20 or client.drot % 100 == 0:
                             log(f"joueur {client.pid} : inclinaison de Creature divine n.{client.drot} = {payload}")
@@ -1513,6 +1680,12 @@ def main():
                         if ices.get(int(parts[1])) != (parts[2], parts[3]):
                             ices[int(parts[1])] = (parts[2], parts[3])
                             log(f"joueur {client.pid} : pilier de glace {parts[1]} = n.{parts[2]} present {parts[3]} (position {parts[7]} {parts[11]} {parts[15]})")
+                    elif parts[0] == "VPRK":
+                        if parts[1] not in ("0", "1") or not valid_parked(parts[2:14]):
+                            continue
+                        if getattr(client, "parked_bike", "0") != parts[1]:
+                            client.parked_bike = parts[1]
+                            log(f"joueur {client.pid} : geparkeerde motor {parts[1]} (plek {parts[5]} {parts[9]} {parts[13]})")
                     elif parts[0] == "FIRE":
                         if not 0 <= int(parts[1]) < FIRE_KINDS:
                             continue
@@ -1583,7 +1756,10 @@ def main():
                             if other is not client:
                                 send(other, f"{parts[0]} {client.pid} {payload}\n")
                 else:
-                    log(f"joueur {client.pid} : ligne ignoree {raw[:80]!r}")
+                    # Begrensd : een oude plugin of kwaadwillende client mag het logbestand niet volschrijven.
+                    client.ignored_lines = getattr(client, "ignored_lines", 0) + 1
+                    if client.ignored_lines <= 50:
+                        log(f"joueur {client.pid} : ligne ignoree {raw[:80]!r}")
 
     save_state()
     if ledger is not None:

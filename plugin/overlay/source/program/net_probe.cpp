@@ -10,6 +10,8 @@
 #include "revive.hpp"
 #include "status.hpp"
 #include "gear.hpp"
+#include "vehicle.hpp"
+#include "horse.hpp"
 #include "weapons.hpp"
 #include "bombs.hpp"
 #include "fire.hpp"
@@ -78,6 +80,7 @@ namespace coop::net_probe {
         using SetSockOptFn     = int (*)(int fd, int level, int option, const void* value, std::uint32_t len);
         using SendFn           = long (*)(int fd, const void* buf, std::size_t len, int flags);
         using RecvFn           = long (*)(int fd, void* buf, std::size_t len, int flags);
+        using RecvFromFn       = long (*)(int fd, void* buf, std::size_t len, int flags, void* addr, std::uint32_t* addrLen);
         using CloseFn          = int (*)(int fd);
         using PollFn           = int (*)(void* fds, std::size_t count, int timeoutMs);
         using CreateThreadFn   = std::uint32_t (*)(void* thread, void (*func)(void*), void* arg, void* stack, std::size_t stackSize, int priority);
@@ -94,6 +97,7 @@ namespace coop::net_probe {
             SetSockOptFn   m_SetSockOpt = nullptr; /* optionnel : TCP_NODELAY */
             SendFn         m_Send;
             RecvFn         m_Recv;
+            RecvFromFn     m_RecvFrom = nullptr; /* optioneel : lezen zonder te wachten */
             CloseFn        m_Close;
             IntFn0         m_GetLastErrno;
             PollFn         m_Poll;
@@ -144,6 +148,7 @@ namespace coop::net_probe {
             ok &= Resolve(s_Api.m_Poll,                "_ZN2nn6socket4PollEP6pollfdmi");
             /* Optionnel : sans lui, Nagle peut retarder les petits messages (positions) jusqu'a l'ACK du relais. */
             s_Api.m_SetSockOpt = reinterpret_cast<SetSockOptFn>(coop::dynsym::Find("_ZN2nn6socket10SetSockOptEiiiPKvj"));
+            s_Api.m_RecvFrom = reinterpret_cast<RecvFromFn>(coop::dynsym::Find("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj"));
             ok &= Resolve(s_Api.m_CreateThread,        "_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi");
             ok &= Resolve(s_Api.m_StartThread,         "_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE");
             ok &= Resolve(s_Api.m_SleepThread,         "_ZN2nn2os11SleepThreadENS_8TimeSpanE");
@@ -335,6 +340,9 @@ namespace coop::net_probe {
             coop::transfers::OnDisconnect();
             coop::encounters::OnDisconnect();
             coop::rupees::OnDisconnected();
+            coop::vehicle::g_Remote.Store(coop::vehicle::Pose {});
+            coop::vehicle::g_RemoteParked.Store(coop::vehicle::Parked {});
+            coop::horse::g_Remote.Store(coop::horse::Pose {});
 #if defined(COOP_TEST_RUTA) && defined(COOP_REMOTE_PAD)
             coop::ruta_telemetry::g_Enabled.store(false, std::memory_order_relaxed);
 #endif
@@ -365,6 +373,80 @@ namespace coop::net_probe {
             }
             s_RefusedUntilMs = coop::clock::NowMs() + RefusedRetryMs;
             Disconnect("version differente", true);
+        }
+
+        /*
+         * Lezen zonder wachten. Poll zonder gegevens slaapt in Ryujinx altijd 50 ms ; RecvFrom met DONTWAIT niet.
+         * Negeert een versie die vlag, dan zou de aanroep blijven hangen : ProbeFastRecv test dat na elke
+         * verbinding en anders gaat alles via Poll zoals vroeger.
+         */
+        constexpr int MsgDontWait = 0x80;
+        constexpr int RecvTimeoutMs = 600;            /* noodrem als de vlag genegeerd wordt */
+        constexpr std::uint64_t RecvBlockedMs = 300;  /* langer dan dit : gewacht in plaats van meteen terug */
+        bool s_FastRecv = false;      /* bewezen voor deze verbinding */
+        bool s_FastRecvBad = false;   /* de vlag werkt hier niet : tot de herstart alleen Poll */
+        int  s_SlowEmpty = 0;
+        std::uint64_t s_RecvCalls = 0, s_RecvUs = 0, s_RecvMaxUs = 0;
+
+        std::uint64_t CountReceive(std::uint64_t startUs) {
+            const std::uint64_t us = coop::clock::NowUs() - startUs;
+            s_RecvCalls++;
+            s_RecvUs += us;
+            if (us > s_RecvMaxUs)
+                s_RecvMaxUs = us;
+            return us;
+        }
+
+        /* EAGAIN : 11 (Linux, zo geeft Ryujinx het door) of 35 (BSD). */
+        bool WouldBlock(int err) { return err == 11 || err == 35; }
+
+        long RecvNoWait(void* buf, std::size_t len) {
+            /* Echt adresblok meegeven : zonder meldt Ryujinx 1.4 ENOMEM en is de gelezen tekst weg. */
+            alignas(8) std::uint8_t from[32] = {};
+            std::uint32_t fromLen = sizeof(SockAddrIn);
+            return s_Api.m_RecvFrom(s_Fd, buf, len, MsgDontWait, from, &fromLen);
+        }
+
+        /*
+         * Direct na het verbinden, voor VER : de relay stuurt dan alleen HELLO en wacht op ons. Na HELLO is er dus
+         * zeker niets te lezen. Meteen EAGAIN = de vlag werkt. Een aanroep die toch wacht eindigt door de
+         * ontvangst-timeout of doordat de relay een stille verbinding sluit.
+         */
+        void ProbeFastRecv() {
+            s_FastRecv = false;
+            s_SlowEmpty = 0;
+            if (s_FastRecvBad || s_Api.m_RecvFrom == nullptr) {
+                Logging.Log("[botw-coop] net: ontvangst via poll (%s)", s_FastRecvBad ? "eerdere proef mislukt" : "RecvFrom ontbreekt");
+                return;
+            }
+            int slow = 0;
+            for (int i = 0; i < 6 && s_RxLen + 1 < sizeof(s_Rx); i++) {
+                const std::uint64_t t0 = coop::clock::NowMs();
+                const long got = RecvNoWait(s_Rx + s_RxLen, sizeof(s_Rx) - 1 - s_RxLen);
+                const int err = got < 0 ? s_Api.m_GetLastErrno() : 0;
+                const std::uint64_t ms = coop::clock::NowMs() - t0;
+                if (got > 0) {
+                    s_RxLen += static_cast<std::size_t>(got); /* HELLO : straks gewoon verwerkt */
+                    continue;
+                }
+                if (got < 0 && WouldBlock(err) && ms < RecvBlockedMs) {
+                    s_FastRecv = true;
+                    Logging.Log("[botw-coop] net: snelle ontvangst werkt (lege aanroep %lu ms, errno %d)", ms, err);
+                    return;
+                }
+                if (got < 0 && WouldBlock(err) && ++slow < 3)
+                    continue; /* een haperende pc is nog geen bewijs */
+                if (got == 0 && ms < RecvBlockedMs) {
+                    Disconnect("relay sloot de verbinding");
+                    return;
+                }
+                s_FastRecvBad = true;
+                Logging.Log("[botw-coop] net: snelle ontvangst werkt niet (ret %ld, errno %d, %lu ms), terug naar poll", got, err, ms);
+                if (ms >= RecvBlockedMs)
+                    Disconnect("proef snelle ontvangst", true); /* na een timeout is de socket niet meer te vertrouwen */
+                return;
+            }
+            Logging.Log("[botw-coop] net: snelle ontvangst niet bewezen, deze verbinding via poll");
         }
 
         void TryConnect() {
@@ -398,10 +480,21 @@ namespace coop::net_probe {
                 const int r = s_Api.m_SetSockOpt(fd, IpProtoTcp, TcpNoDelay, &one, sizeof(one));
                 Logging.Log("[botw-coop] net: TCP_NODELAY -> %d%s", r, r == 0 ? "" : " (Nagle blijft actief)");
             }
+            if (s_Api.m_SetSockOpt != nullptr) {
+                /* struct timeval ; Ryujinx leest alleen het eerste getal en neemt dat als milliseconden. */
+                constexpr int SolSocket = 0xffff, SoRcvTimeo = 0x1006;
+                const std::int64_t timeout[2] = { RecvTimeoutMs, 0 };
+                const int r = s_Api.m_SetSockOpt(fd, SolSocket, SoRcvTimeo, timeout, sizeof(timeout));
+                if (r != 0)
+                    Logging.Log("[botw-coop] net: ontvangst-timeout -> %d (errno %d)", r, s_Api.m_GetLastErrno());
+            }
             Logging.Log("[botw-coop] net: verbonden met de relay %u.%u.%u.%u:%u (na %u mislukking(en))",
                 HostIp[0], HostIp[1], HostIp[2], HostIp[3], HostPort, s_ConnectFailures);
             s_ConnectFailures = 0;
             s_Fd = fd;
+            ProbeFastRecv();
+            if (s_Fd < 0)
+                return;
 
             /* Premiere ligne : notre version du protocole (le relais refuse une autre version). */
             char ver[24];
@@ -498,15 +591,11 @@ namespace coop::net_probe {
                 coop::status::g_RemoteLifeFrom.store(id);
             } else if (coop::weapons::Gift gift; std::sscanf(line, "GIFT %d %47s %d %x %d", &id, gift.m_Name, &gift.m_Value,
                            &gift.m_BonusFlags, &gift.m_BonusValue) >= 3) {
-                /* Arme donnee par le partenaire (durabilite, bonus facultatif) : ajoutee a l'inventaire dans
-                   le fil du jeu. Seuls les noms d'armes (Weapon_*) et de materiaux (Item_*) sont acceptes. */
-                gift.m_From = id;
-                const bool weapon = std::strncmp(gift.m_Name, "Weapon_", 7) == 0;
-                const bool item = std::strncmp(gift.m_Name, "Item_", 5) == 0; /* materiau : un exemplaire */
-                if (item)
-                    gift.m_Value = 1, gift.m_BonusFlags = 0, gift.m_BonusValue = 0;
-                if ((weapon || item) && gift.m_Value > 0)
-                    coop::weapons::g_GiftIn.Push(gift);
+                /* Oud bericht (niet meer verstuurd sinds 5.95) : zette zonder vragen iets in de inventaris. Geven gaat nu
+                   met toestemming via GIVE, dus dit wordt genegeerd (beveiligingsreview 21-12-2026). */
+                static int s_GiftLogs = 0;
+                if (s_GiftLogs++ < 3)
+                    Logging.Log("[botw-coop] oud cadeaubericht van J%d genegeerd", id);
             } else if (coop::weapons::Gift drop; std::sscanf(line, "GDRP %d %x %47s %f %f %f %d %x %d %n", &id, &drop.m_DropId, drop.m_Name,
                            &drop.m_Pos[0], &drop.m_Pos[1], &drop.m_Pos[2], &drop.m_Value, &drop.m_BonusFlags, &drop.m_BonusValue,
                            &dropStageAt) >= 7) {
@@ -743,6 +832,41 @@ namespace coop::net_probe {
                     p.m_Crc = crc;
                     coop::weapons::g_Remote[slot].Write(p);
                 }
+            } else if (std::strncmp(line, "VEH ", 4) == 0) {
+                /* Voertuig onder de partner : soort, matrix 3x4 in zijn referentiekader (vehicle.hpp). */
+                coop::vehicle::Pose p;
+                float* o = p.m_Rel;
+                unsigned kind = 0;
+                if (std::sscanf(line, "VEH %d %x %f %f %f %f %f %f %f %f %f %f %f %f", &id, &kind,
+                        &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &o[6], &o[7], &o[8], &o[9], &o[10], &o[11]) == 14
+                    && kind < coop::vehicle::KindCount && (kind == 0 || SaneMtx(o, 10.0f))) {
+                    p.m_Kind = kind;
+                    coop::vehicle::g_Remote.Store(p);
+                }
+            } else if (std::strncmp(line, "VPRK ", 5) == 0) {
+                /* Geparkeerde motor van de partner : soort, matrix 3x4 in de wereld, scene (vehicle.hpp). */
+                coop::vehicle::Parked p;
+                float* o = p.m_Mtx;
+                char sourceStage[64];
+                int end = 0;
+                if (std::sscanf(line, "VPRK %d %x %f %f %f %f %f %f %f %f %f %f %f %f %63s %n", &id, &p.m_Kind,
+                        &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &o[6], &o[7], &o[8], &o[9], &o[10], &o[11], sourceStage, &end) == 15
+                    && line[end] == '\0' && Live() && p.m_Kind <= coop::vehicle::Bike && SaneMtx(o, 20000.0f)
+                    && (p.m_Scope = ScopeFromPeer(id, sourceStage)).m_PeerTrack != 0) {
+                    p.m_TimeMs = coop::clock::NowMs();
+                    coop::vehicle::g_RemoteParked.Store(p);
+                }
+            } else if (std::strncmp(line, "HORS ", 5) == 0) {
+                /* Paard onder de partner : lijf, vacht, manen, zadel, teugels en matrix (horse.hpp). */
+                coop::horse::Pose p;
+                float* o = p.m_Rel;
+                unsigned v[5] = {};
+                if (std::sscanf(line, "HORS %d %x %x %x %x %x %f %f %f %f %f %f %f %f %f %f %f %f", &id, &v[0], &v[1], &v[2], &v[3], &v[4],
+                        &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &o[6], &o[7], &o[8], &o[9], &o[10], &o[11]) == 18) {
+                    p.m_Look = coop::horse::Look { v[0], v[1], v[2], v[3], v[4] };
+                    if (coop::horse::Valid(p.m_Look) && (v[0] == 0 || SaneMtx(o, 10.0f)))
+                        coop::horse::g_Remote.Store(p);
+                }
             } else if (std::sscanf(line, "STATEEND %d", &id) == 1) {
                 Logging.Log("[botw-coop] net: volledige status ontvangen van de server (%d vlaggen in zijn geheugen)", id);
             } else if (unsigned flagHash = 0, flagValue = 0; std::sscanf(line, "FLAG %d %x %u", &id, &flagHash, &flagValue) == 3
@@ -857,7 +981,7 @@ namespace coop::net_probe {
                 if (!Live() || std::sscanf(line, "LIFE %d %x %d %n", &id, &lifeHash, &life, &stageAt) != 3 || life < 0)
                     return;
                 if (const auto revision = RevisionFromSpatialMessage(line + stageAt); revision != 0)
-                    coop::enemy_life::g_Incoming.Push({ lifeHash, static_cast<std::uint32_t>(life), revision });
+                    coop::enemy_life::g_Incoming.Push({ lifeHash, static_cast<std::uint32_t>(life), revision, id, coop::clock::NowUs() });
             } else if (float t = 0, moon = -1.0f; std::sscanf(line, "TIME %d %f %d %d %f", &id, &t, &m_days, &m_weather, &moon) >= 4) {
                 /* 6e valeur facultative : climat du joueur de reference de la meteo (-1 inconnu). */
                 int climate = -1;
@@ -874,6 +998,9 @@ namespace coop::net_probe {
             } else if (unsigned long padButtons = 0; std::sscanf(line, "PAD %d %lx %d %d %d", &id, &padButtons, &m_lx, &m_ly, &m_ms) == 5) {
                 /* Outil de test : commande de manette venant du pilote. */
                 const auto received = coop::clock::NowUs();
+                if (padButtons == (1ul << 50))
+                    coop::vehicle::g_TestSpawn.fetch_add(1, std::memory_order_release);
+                else
                 coop::session::g_RemotePad.Write(padButtons, m_lx, m_ly,
                     received / 1000 + static_cast<std::uint64_t>(m_ms > 0 ? m_ms : 0), received);
 #ifdef COOP_TEST_RUTA
@@ -988,6 +1115,9 @@ namespace coop::net_probe {
                     coop::status::g_RemoteLifeFrom.store(0);
                 if (coop::session::g_Remote.Id() == id && coop::session::g_Remote.IsActive()) {
                     coop::session::g_Remote.SetInactive();
+                    coop::vehicle::g_Remote.Store(coop::vehicle::Pose {});
+                    coop::vehicle::g_RemoteParked.Store(coop::vehicle::Parked {});
+                    coop::horse::g_Remote.Store(coop::horse::Pose {});
                     coop::status::g_RemoteRevivedAt.store(0);
                     char msg[48];
                     std::snprintf(msg, sizeof(msg), Tr("%s is weg", "%s left"), Name(id).c);
@@ -1041,13 +1171,35 @@ namespace coop::net_probe {
             if (s_Fd < 0 || !ConsumeReceivedLines())
                 return;
             for (int guard = 0; guard < 16 && s_Fd >= 0; guard++) {
-                PollFd pfd { s_Fd, PollIn, 0 };
-                const int ready = s_Api.m_Poll(&pfd, 1, 0);
-                if (ready <= 0 || (pfd.m_Revents & PollIn) == 0)
-                    return;
-
                 const std::size_t space = sizeof(s_Rx) - 1 - s_RxLen;
-                const long got = s_Api.m_Recv(s_Fd, s_Rx + s_RxLen, space, 0);
+                const std::uint64_t t0 = coop::clock::NowUs();
+                long got;
+                if (s_FastRecv) {
+                    got = RecvNoWait(s_Rx + s_RxLen, space);
+                    const int err = got < 0 ? s_Api.m_GetLastErrno() : 0;
+                    const std::uint64_t us = CountReceive(t0);
+                    if (got < 0) {
+                        const bool empty = WouldBlock(err);
+                        s_SlowEmpty = empty && us >= RecvBlockedMs * 1000 ? s_SlowEmpty + 1 : 0;
+                        if (!empty || s_SlowEmpty >= 3) {
+                            /* Onverwacht : deze verbinding verder via Poll, die merkt een echte breuk zoals vroeger. */
+                            Logging.Log("[botw-coop] net: snelle ontvangst gestopt (errno %d, %d trage aanroepen), verder via poll",
+                                err, s_SlowEmpty);
+                            s_FastRecv = false;
+                        }
+                        return;
+                    }
+                    s_SlowEmpty = 0;
+                } else {
+                    PollFd pfd { s_Fd, PollIn, 0 };
+                    const int ready = s_Api.m_Poll(&pfd, 1, 0);
+                    if (ready <= 0 || (pfd.m_Revents & PollIn) == 0) {
+                        CountReceive(t0);
+                        return;
+                    }
+                    got = s_Api.m_Recv(s_Fd, s_Rx + s_RxLen, space, 0);
+                    CountReceive(t0);
+                }
                 if (got <= 0) {
                     Disconnect("le relais a ferme la connexion");
                     return;
@@ -1086,24 +1238,37 @@ namespace coop::net_probe {
 
         /*
          * Pose du joueur (MTX) et action ponctuelle (ACT). Envoyees au tick principal (10 Hz) et,
-         * entre deux ticks, toutes les FastMs (~30 Hz) quand quelque chose a change : la pop du
+         * entre deux ticks, a chaque nouvelle image du jeu quand quelque chose a change : la pop du
          * partenaire suit alors sans attendre le tick suivant.
          */
-        constexpr std::uint32_t FastMs = 33;
+        constexpr std::uint32_t FastMs = 10;      /* stap met snelle ontvangst */
+        constexpr std::uint32_t PollStepMs = 33;  /* met Poll : zoals vroeger */
+        constexpr std::uint64_t PoseMinMs = 25;   /* bovengrens ~40 poses/s, ook bij 60 beelden/s */
+        std::uint32_t StepMs() { return s_FastRecv ? FastMs : PollStepMs; }
+        std::uint32_t s_PoseFrame = 0;
+        std::uint64_t s_PoseSentMs = 0;
+        bool s_PoseMoved = false; /* laatst verzonden pose bewoog : stilstand nog een keer melden */
         float s_LastPoseSent[12] = {};
         std::uint64_t s_FastSent = 0, s_FastSteps = 0, s_WorkMs = 0;
         unsigned s_LastAnimSent = ~0u;
         char s_LastStageSent[64] = {};
 
-        void SendPose(const float mtx[12], const coop::game::LoadedStage& stage, bool force) {
+        /* frame : anim_state::Frames(), gelezen voor de pose. */
+        void SendPose(const float mtx[12], const coop::game::LoadedStage& stage, std::uint32_t frame, bool force) {
+            const std::uint64_t now = coop::clock::NowMs();
+            /* Zelfde beeld nog eens sturen lijkt voor de ontvanger op stilstand. */
+            if (frame == s_PoseFrame && now - s_PoseSentMs < TickMs)
+                return;
+            if (!force && now - s_PoseSentMs < PoseMinMs)
+                return;
+            float moved = 0.0f;
+            for (int i = 0; i < 12; i++) {
+                const float d = mtx[i] - s_LastPoseSent[i];
+                moved += d < 0 ? -d : d;
+            }
             const unsigned anim = static_cast<unsigned>(coop::anim_state::Local());
             if (!force && anim == s_LastAnimSent && std::strncmp(stage.m_Key, s_LastStageSent, sizeof(s_LastStageSent)) == 0) {
-                float moved = 0.0f;
-                for (int i = 0; i < 12; i++) {
-                    const float d = mtx[i] - s_LastPoseSent[i];
-                    moved += d < 0 ? -d : d;
-                }
-                if (moved < 0.01f)
+                if (moved < 0.01f && !s_PoseMoved)
                     return;
             }
             char line[320];
@@ -1115,6 +1280,9 @@ namespace coop::net_probe {
                 anim, stage.m_Key);
             if (len > 0 && len < static_cast<int>(sizeof(line)) && SendAll(s_Fd, line, static_cast<std::size_t>(len))) {
                 s_Sent++;
+                s_PoseFrame = frame;
+                s_PoseSentMs = now;
+                s_PoseMoved = moved >= 0.01f;
                 std::memcpy(s_LastPoseSent, mtx, sizeof(s_LastPoseSent));
                 s_LastAnimSent = anim;
                 std::snprintf(s_LastStageSent, sizeof(s_LastStageSent), "%s", stage.m_Key);
@@ -1135,6 +1303,69 @@ namespace coop::net_probe {
             }
         }
 
+        /* Laatst verzonden wapenstanden (WPN). */
+        coop::weapons::Pose s_WpnSent[coop::weapons::Slots];
+
+        int FormatWeapon(char* out, std::size_t size, int slot, const coop::weapons::Pose& p) {
+            const float* o = p.m_Rel;
+            return std::snprintf(out, size,
+                "WPN %d %08x %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", slot, p.m_Crc,
+                static_cast<double>(o[0]), static_cast<double>(o[1]), static_cast<double>(o[2]), static_cast<double>(o[3]),
+                static_cast<double>(o[4]), static_cast<double>(o[5]), static_cast<double>(o[6]), static_cast<double>(o[7]),
+                static_cast<double>(o[8]), static_cast<double>(o[9]), static_cast<double>(o[10]), static_cast<double>(o[11]));
+        }
+
+        /* Iets dat stilstaat in de wereld : "<head> <12 waarden> <scene>". */
+        int FormatParked(char* out, std::size_t size, const char* head, const float* o, const char* stage) {
+            return std::snprintf(out, size, "%s %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %s\n", head,
+                static_cast<double>(o[0]), static_cast<double>(o[1]), static_cast<double>(o[2]), static_cast<double>(o[3]),
+                static_cast<double>(o[4]), static_cast<double>(o[5]), static_cast<double>(o[6]), static_cast<double>(o[7]),
+                static_cast<double>(o[8]), static_cast<double>(o[9]), static_cast<double>(o[10]), static_cast<double>(o[11]), stage);
+        }
+
+        /* Merkbaar verplaatst (5 cm) of gedraaid (ongeveer 3 graden). */
+        bool MtxChanged(const float* a, const float* b) {
+            for (int i = 0; i < 12; i++)
+                if (std::fabs(a[i] - b[i]) > 0.05f)
+                    return true;
+            return false;
+        }
+
+        /* Tijdens een aanval : wapens die merkbaar bewogen meteen sturen, samen in een verzending. */
+        void SendWeaponsFast() {
+            static std::uint32_t lastFrame = 0;
+            static std::uint64_t lastMs = 0;
+            const std::uint32_t frame = coop::anim_state::Frames();
+            const std::uint64_t now = coop::clock::NowMs();
+            if (!coop::weapons::g_LocalFast.load(std::memory_order_relaxed) || frame == lastFrame || now - lastMs < PoseMinMs)
+                return;
+            lastFrame = frame;
+            static char buf[coop::weapons::Slots * 256];
+            std::size_t used = 0;
+            for (int k = 0; k < coop::weapons::Slots; k++) {
+                const coop::weapons::Pose p = coop::weapons::g_Local[k].Read();
+                if (p.m_Crc == 0)
+                    continue;
+                bool changed = p.m_Crc != s_WpnSent[k].m_Crc;
+                for (int i = 0; i < 12 && !changed; i++) {
+                    const float d = p.m_Rel[i] - s_WpnSent[k].m_Rel[i];
+                    changed = (d < 0 ? -d : d) > (i % 4 == 3 ? 0.03f : 0.08f); /* 3 cm of ~5 graden */
+                }
+                if (!changed)
+                    continue;
+                const int len = FormatWeapon(buf + used, sizeof(buf) - used, k, p);
+                if (len <= 0 || len >= static_cast<int>(sizeof(buf) - used))
+                    break;
+                used += static_cast<std::size_t>(len);
+                s_WpnSent[k] = p;
+            }
+            if (used == 0)
+                return;
+            lastMs = now;
+            if (!SendAll(s_Fd, buf, used))
+                Disconnect("echec d'envoi");
+        }
+
         std::uint64_t s_LastStepMs = 0;
 
         /*
@@ -1146,21 +1377,22 @@ namespace coop::net_probe {
             if (!Live())
                 return;
             s_LastStepMs = coop::clock::NowMs();
-            if (receive) {
-                Receive();
-                if (!Live())
-                    return;
-            }
             const bool inGame = coop::game::IsWorldReady();
             SendAction(inGame);
             float mtx[12] = {};
             coop::game::LoadedStage stage;
             s_FastSteps++;
+            const std::uint32_t frame = coop::anim_state::Frames();
             if (inGame && coop::game::ReadStagePose(mtx, stage) && Live()) {
                 const auto before = s_Sent;
-                SendPose(mtx, stage, false);
+                SendPose(mtx, stage, frame, false);
                 s_FastSent += s_Sent - before;
             }
+            if (inGame && Live())
+                SendWeaponsFast();
+            /* Eerst sturen, dan lezen : wachten op ontvangst houdt onze eigen pose niet meer op. */
+            if (receive)
+                Receive();
         }
 
         /* Au milieu du travail d'un tick (qui peut prendre 60 ms sous Ryujinx) : meme pas rapide. */
@@ -1174,7 +1406,7 @@ namespace coop::net_probe {
 
         void MaybeFastStep(int idx) {
             Mark(idx);
-            if (coop::clock::NowMs() - s_LastStepMs >= FastMs)
+            if (coop::clock::NowMs() - s_LastStepMs >= StepMs())
                 FastStep(false);
         }
 
@@ -1235,10 +1467,11 @@ namespace coop::net_probe {
                  */
                 float mtx[12] = {};
                 coop::game::LoadedStage spatialStage;
+                const std::uint32_t poseFrame = coop::anim_state::Frames();
                 const bool hasStagePose = coop::game::ReadStagePose(mtx, spatialStage);
                 const bool canSendSpatial = inGame && st.m_PlayerActor != 0 && hasStagePose;
                 if (canSendSpatial && Live()) {
-                    SendPose(mtx, spatialStage, true);
+                    SendPose(mtx, spatialStage, poseFrame, true);
                     s_LastStepMs = coop::clock::NowMs();
                 }
 
@@ -1425,15 +1658,66 @@ namespace coop::net_probe {
                         const coop::weapons::Pose p = coop::weapons::g_Local[k].Read();
                         if (p.m_Crc == 0 && tick % 10 != 3)
                             continue;
-                        const float* o = p.m_Rel;
                         char wpn[256];
-                        const int len = std::snprintf(wpn, sizeof(wpn),
-                            "WPN %d %08x %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", k, p.m_Crc,
+                        const int len = FormatWeapon(wpn, sizeof(wpn), k, p);
+                        s_WpnSent[k] = p;
+                        if (len > 0 && len < static_cast<int>(sizeof(wpn)) && !SendAll(s_Fd, wpn, static_cast<std::size_t>(len)))
+                            Disconnect("echec d'envoi");
+                    }
+                }
+
+                /* Voertuig (vehicle.hpp) : zoals de wapens, tijdens het rijden elke keer, anders bij een wissel en 1x per s. */
+                if (inGame && Live()) {
+                    static std::uint32_t s_SentKind = 0;
+                    const coop::vehicle::Pose p = coop::vehicle::ReadLocal();
+                    if (p.m_Kind != 0 || s_SentKind != 0 || tick % 10 == 4) {
+                        const float* o = p.m_Rel;
+                        char veh[256];
+                        const int len = std::snprintf(veh, sizeof(veh),
+                            "VEH %x %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", p.m_Kind,
                             static_cast<double>(o[0]), static_cast<double>(o[1]), static_cast<double>(o[2]), static_cast<double>(o[3]),
                             static_cast<double>(o[4]), static_cast<double>(o[5]), static_cast<double>(o[6]), static_cast<double>(o[7]),
                             static_cast<double>(o[8]), static_cast<double>(o[9]), static_cast<double>(o[10]), static_cast<double>(o[11]));
-                        if (len > 0 && len < static_cast<int>(sizeof(wpn)) && !SendAll(s_Fd, wpn, static_cast<std::size_t>(len)))
+                        if (len > 0 && len < static_cast<int>(sizeof(veh)) && !SendAll(s_Fd, veh, static_cast<std::size_t>(len)))
                             Disconnect("echec d'envoi");
+                        s_SentKind = p.m_Kind;
+                    }
+                }
+
+                /* Paard (horse.hpp) : net zo. */
+                if (inGame && Live()) {
+                    static std::uint32_t s_SentBody = 0;
+                    const coop::horse::Pose p = coop::horse::ReadLocal();
+                    if (p.m_Look.m_Body != 0 || s_SentBody != 0 || tick % 10 == 5) {
+                        const coop::horse::Look& l = p.m_Look;
+                        const float* o = p.m_Rel;
+                        char hors[256];
+                        const int len = std::snprintf(hors, sizeof(hors),
+                            "HORS %x %x %x %x %x %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",
+                            l.m_Body, l.m_Coat, l.m_Mane, l.m_Saddle, l.m_Reins,
+                            static_cast<double>(o[0]), static_cast<double>(o[1]), static_cast<double>(o[2]), static_cast<double>(o[3]),
+                            static_cast<double>(o[4]), static_cast<double>(o[5]), static_cast<double>(o[6]), static_cast<double>(o[7]),
+                            static_cast<double>(o[8]), static_cast<double>(o[9]), static_cast<double>(o[10]), static_cast<double>(o[11]));
+                        if (len > 0 && len < static_cast<int>(sizeof(hors)) && !SendAll(s_Fd, hors, static_cast<std::size_t>(len)))
+                            Disconnect("echec d'envoi");
+                        s_SentBody = l.m_Body;
+                    }
+                }
+
+                /* Geparkeerde motor (vehicle.hpp) : 1x per s en als hij beweegt ; weg = een keer soort 0. */
+                if (canSendSpatial && Live()) {
+                    static coop::vehicle::Parked s_SentParked;
+                    coop::vehicle::Parked p;
+                    if (coop::vehicle::g_LocalParked.TryLoad(p) && p.m_Scope.m_StageRevision == spatialStage.m_Revision
+                        && (p.m_Kind != s_SentParked.m_Kind
+                            || (p.m_Kind != 0 && (coop::clock::NowMs() - s_SentParked.m_TimeMs >= 1000 || MtxChanged(p.m_Mtx, s_SentParked.m_Mtx))))) {
+                        char head[16], parked[256];
+                        std::snprintf(head, sizeof(head), "VPRK %x", static_cast<unsigned>(p.m_Kind));
+                        const int len = FormatParked(parked, sizeof(parked), head, p.m_Mtx, spatialStage.m_Key);
+                        if (len > 0 && len < static_cast<int>(sizeof(parked)) && !SendAll(s_Fd, parked, static_cast<std::size_t>(len)))
+                            Disconnect("echec d'envoi");
+                        p.m_TimeMs = coop::clock::NowMs();
+                        s_SentParked = p;
                     }
                 }
 
@@ -1733,6 +2017,11 @@ namespace coop::net_probe {
                     if (used > 0 && !SendAll(s_Fd, flagBuf, used))
                         Disconnect("echec d'envoi");
                 }
+                if (!Live()) {
+                    /* Zonder verbinding niet bewaren : na het herverbinden kreeg de partner anders seconden oude plaatsen. */
+                    coop::enemy_life::PosMsg stale;
+                    for (int n = 0; n < 256 && coop::enemy_life::g_PosOutgoing.Pop(stale); n++) { }
+                }
                 if (Live()) {
                     /* Positions d'ennemis : au plus 12 par passe (~200 octets chacune). */
                     static char posBuf[12 * 256];
@@ -1763,13 +2052,21 @@ namespace coop::net_probe {
                     }
                     /* Cinematiques demarrees chez nous (DEMO). */
                     coop::cutscene::Demo dm;
-                    for (int n = 0; n < 4 && used + 112 < sizeof(posBuf) && coop::cutscene::g_Outgoing.Pop(dm); n++)
+                    /* Blijven liggen zonder verbinding : na het herverbinden geen oud filmpje of gesprek meer melden. */
+                    constexpr std::uint64_t EventMaxAgeMs = 10000;
+                    for (int n = 0; n < 4 && used + 112 < sizeof(posBuf) && coop::cutscene::g_Outgoing.Pop(dm); n++) {
+                        if (coop::clock::NowMs() - dm.m_Ms > EventMaxAgeMs)
+                            continue;
                         used += static_cast<std::size_t>(std::snprintf(posBuf + used, sizeof(posBuf) - used,
                             "DEMO %s %s\n", dm.m_Event, dm.m_Entry[0] ? dm.m_Entry : dm.m_Event));
+                    }
                     /* Conversations de PNJ engagees chez nous (TALK, facultatif : un ancien module l'ignore). */
-                    for (int n = 0; n < 4 && used + 112 < sizeof(posBuf) && coop::dialogue::g_Outgoing.Pop(dm); n++)
+                    for (int n = 0; n < 4 && used + 112 < sizeof(posBuf) && coop::dialogue::g_Outgoing.Pop(dm); n++) {
+                        if (coop::clock::NowMs() - dm.m_Ms > EventMaxAgeMs)
+                            continue;
                         used += static_cast<std::size_t>(std::snprintf(posBuf + used, sizeof(posBuf) - used,
                             "TALK %s %s\n", dm.m_Event, dm.m_Entry));
+                    }
                     static std::uint64_t lastDialogueSent = 0;
                     coop::dialogue::Line cue;
                     if (canSendSpatial && used + 303 < sizeof(posBuf) && coop::dialogue::g_LocalLine.TryLoad(cue) &&
@@ -1821,6 +2118,18 @@ namespace coop::net_probe {
                     Logging.Log("[botw-coop] net tempo: tussenstappen=%lu waarvan verzonden=%lu werk per tick=%lu ms | delen %lu %lu %lu %lu %lu %lu ontvangen %lu",
                         s_FastSteps, s_FastSent, s_WorkMs / StatusEveryTicks, s_SecMs[1] / StatusEveryTicks, s_SecMs[2] / StatusEveryTicks,
                         s_SecMs[3] / StatusEveryTicks, s_SecMs[4] / StatusEveryTicks, s_SecMs[5] / StatusEveryTicks, s_SecMs[6] / StatusEveryTicks, s_SecMs[7] / StatusEveryTicks);
+                    static std::uint64_t lastMs = 0, lastSent = 0, lastGot = 0;
+                    const std::uint64_t nowMs = coop::clock::NowMs(), got = coop::session::g_Remote.Updates();
+                    const double secs = lastMs != 0 && nowMs > lastMs ? static_cast<double>(nowMs - lastMs) / 1000.0 : 0.0;
+                    Logging.Log("[botw-coop] net tempo 2: poses verzonden=%.1f/s ontvangen=%.1f/s | lezen via %s: %.0f/s, gemiddeld %lu us, max %lu us | interpolatie %.0f ms",
+                        secs > 0.0 ? static_cast<double>(s_Sent - lastSent) / secs : 0.0,
+                        secs > 0.0 ? static_cast<double>(got - lastGot) / secs : 0.0, s_FastRecv ? "recvfrom" : "poll",
+                        secs > 0.0 ? static_cast<double>(s_RecvCalls) / secs : 0.0, s_RecvCalls != 0 ? s_RecvUs / s_RecvCalls : 0,
+                        s_RecvMaxUs, static_cast<double>(coop::session::g_InterpDelayMs.load(std::memory_order_relaxed)));
+                    lastMs = nowMs;
+                    lastSent = s_Sent;
+                    lastGot = got;
+                    s_RecvCalls = s_RecvUs = s_RecvMaxUs = 0;
                     for (auto& v : s_SecMs) v = 0;
                     s_FastSteps = s_FastSent = s_WorkMs = 0;
                 }
@@ -1861,12 +2170,14 @@ namespace coop::net_probe {
                 /* Reste du tick : pas fixe de 100 ms depuis son debut (le travail du tick compte),
                    avec des envois rapides de la pose entre deux. */
                 s_WorkMs += coop::clock::NowMs() - tickStartMs;
+                if (coop::clock::NowMs() - tickStartMs >= TickMs)
+                    SleepMs(2); /* tick al vol : toch even ruimte laten */
                 for (;;) {
                     const std::uint64_t now = coop::clock::NowMs();
                     const std::uint64_t end = tickStartMs + TickMs;
                     if (now >= end || now < tickStartMs)
                         break;
-                    SleepMs(static_cast<std::int64_t>(end - now < FastMs ? end - now : FastMs));
+                    SleepMs(static_cast<std::int64_t>(end - now < StepMs() ? end - now : StepMs()));
                     if (coop::clock::NowMs() + 5 < end)
                         FastStep(true);
                 }

@@ -6,6 +6,7 @@
 
 #include "clock.hpp"
 #include "game.hpp"
+#include "interp.hpp"
 #include "seqvalue.hpp"
 #include "spatial_scope.hpp"
 
@@ -36,6 +37,10 @@ namespace coop::session {
                 m_Writer.m_Id = id;
                 std::memcpy(m_Writer.m_Stage, stage, sizeof(stage));
                 m_Writer.m_Last.m_Track = ++m_Track;
+            } else {
+                const float from[3] = { m_Writer.m_Last.m_Mtx[3], m_Writer.m_Last.m_Mtx[7], m_Writer.m_Last.m_Mtx[11] };
+                const float to[3] = { mtx[3], mtx[7], mtx[11] };
+                coop::interp::Feed(m_Writer.m_Pace, coop::interp::Distance(from, to), nowMs - m_Writer.m_Last.m_TimeMs);
             }
 
             m_Writer.m_Prev = m_Writer.m_Last;
@@ -80,7 +85,7 @@ namespace coop::session {
         static constexpr int Ring = 8;
 
         /* Poses recentes de la scene locale, de la plus ancienne a la plus recente (fil du jeu). */
-        int History(Sample (&out)[Ring], std::uint64_t& updates) const {
+        int History(Sample (&out)[Ring], std::uint64_t& updates, coop::interp::Pace* pace = nullptr) const {
             char stage[64];
             if (!coop::game::ReadStageKey(stage) || stage[0] == '\0')
                 return 0;
@@ -94,6 +99,8 @@ namespace coop::session {
                 for (int i = 0; i < state.m_Count; i++)
                     out[i] = state.m_Ring[(state.m_Head - (state.m_Count - 1 - i) + Ring) % Ring];
                 updates = state.m_Updates;
+                if (pace != nullptr)
+                    *pace = state.m_Pace;
                 return state.m_Count;
             }
             return 0;
@@ -188,6 +195,7 @@ namespace coop::session {
             Sample        m_Ring[Ring];
             int           m_Head = 0;
             int           m_Count = 0;
+            coop::interp::Pace m_Pace;
             std::uint64_t m_Updates = 0;
             char          m_Stage[64] = {};
             int           m_Id = 0;
@@ -271,5 +279,8 @@ namespace coop::session {
     inline int g_LocalId = 0;
 
     inline RemotePlayer g_Remote;
+
+    /* Huidige interpolatievertraging, voor de regel "net tempo". */
+    inline std::atomic<float> g_InterpDelayMs { 0.0f };
 
 }

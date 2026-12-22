@@ -78,16 +78,16 @@ COLUMNS = ("transfer_id, giver, receiver, item, count, durability, modifier, mod
 
 
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, timeout=30.0):
         self.path = path
         self.fail_before_commit = False
         # isolation_level=None : les transactions sont ouvertes explicitement (BEGIN IMMEDIATE), ce qui
         # sérialise les écrivains de plusieurs connexions sans lecture périmée entre lecture et écriture.
-        self.conn = sqlite3.connect(path, timeout=30.0, isolation_level=None, check_same_thread=False)
+        self.conn = sqlite3.connect(path, timeout=timeout, isolation_level=None, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.execute("PRAGMA busy_timeout=30000")
+        self.conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
         with self._tx():
             for statement in SCHEMA:
                 self.conn.execute(statement)
@@ -447,6 +447,7 @@ class LedgerProtocol:
 
     def __init__(self, ledger, send, peers, log):
         self.ledger, self.send, self.peers, self.log = ledger, send, peers, log
+        self.errors = 0
 
     @staticmethod
     def _profile(client):
@@ -486,6 +487,23 @@ class LedgerProtocol:
 
     def handle(self, client, parts):
         """Vrai si la ligne relève du journal (traitée ou refusée)."""
+        try:
+            return self._handle(client, parts)
+        except sqlite3.Error as exc:
+            # Database bezet of schijf vol : deze ene bewerking mislukt, de relay loopt door.
+            conn = self.ledger.conn
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            self.errors += 1
+            if self.errors <= 5 or self.errors % 100 == 0:
+                self.log(f"journaal : fout nr. {self.errors} ({type(exc).__name__})")
+            self.send(client, f"TXF {parts[1] if len(parts) > 1 and parts[0] != 'PROF' else '-'} journal\n")
+            return True
+
+    def _handle(self, client, parts):
         kind = parts[0] if parts else ""
         if kind not in TX_COMMANDS:
             return False
@@ -585,7 +603,7 @@ class LedgerProtocol:
                 self.reconcile(client, profile, *load)
             else:
                 raise ValueError
-        except ValueError:
+        except (ValueError, OverflowError):  # getal te groot voor SQLite : mag de relay niet stoppen
             self.send(client, f"TXF {parts[1] if len(parts) > 1 else '-'} format\n")
         return True
 

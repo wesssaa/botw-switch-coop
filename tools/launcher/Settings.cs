@@ -37,6 +37,13 @@ public sealed class Settings
     public bool FirewallTipShown { get; set; }
     /// <summary>Version du mod installee (etiquette de la release GitHub).</summary>
     public string InstalledVersion { get; set; } = "";
+    /// <summary>
+    /// Waar zolang een installatie bezig is (Setup.InstallAsync). Staat het bij een start nog aan, dan is die installatie
+    /// afgebroken (fout, venster of pc uitgezet) en doet « Spelen » haar helemaal opnieuw.
+    /// </summary>
+    public bool InstallPending { get; set; }
+    /// <summary>Gegevensmap van de emulator waar <see cref="InstalledVersion"/> in staat (leeg = van voor deze instelling).</summary>
+    public string InstalledDataDir { get; set; } = "";
     /// <summary>Version installee avant la derniere mise a jour, et son archive (retour en arriere).</summary>
     public string PreviousVersion { get; set; } = "";
     public string PreviousModZip { get; set; } = "";
@@ -107,21 +114,36 @@ public sealed class Settings
 
     static string FilePath => Path.Combine(WorkDir, "launcher.json");
 
+    /// <summary>Waar als launcher.json er wel is maar niet te lezen was: dan bij het sluiten niet ongevraagd overschrijven.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool LoadFailed { get; private set; }
+
     public static Settings Load()
     {
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+            try
+            {
+                if (File.Exists(FilePath))
+                    return JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? new Settings();
+                return new Settings();
+            }
+            catch (IOException) when (attempt < 5)
+            {
+                Thread.Sleep(100);   // even bezet (virusscanner, andere launcher)
+            }
+            catch (Exception)
+            {
+                // Fichier abime : on repart des valeurs par defaut (kopie bewaren).
+                try { File.Copy(FilePath, FilePath + ".kapot", true); } catch (Exception) { }
+                return new Settings { LoadFailed = true };
+            }
         }
-        catch (Exception)
-        {
-            // Fichier abime : on repart des valeurs par defaut.
-        }
-        return new Settings();
     }
 
     static readonly object SaveGate = new();
+
+    public string ToJson() => JsonSerializer.Serialize(this, SettingsJson.Indented.Settings);
 
     /// <summary>Atomisch opslaan (tijdelijk bestand + vervangen), zodat een gelijktijdige schrijver het bestand niet kan beschadigen.</summary>
     public void Save()
@@ -130,8 +152,9 @@ public sealed class Settings
         {
             Directory.CreateDirectory(WorkDir);
             var tmp = FilePath + "." + Environment.ProcessId + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(tmp, ToJson());
             File.Move(tmp, FilePath, true);
+            LoadFailed = false;
         }
     }
 
@@ -154,4 +177,14 @@ public sealed class Settings
         }
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Ryujinx");
     }
+}
+
+/// <summary>
+/// Vooraf gegenereerde JSON-code voor launcher.json (geen reflectie bij het opstarten: scheelt merkbaar bij elke start).
+/// Zelfde uitvoer als JsonSerializer met WriteIndented.
+/// </summary>
+[System.Text.Json.Serialization.JsonSerializable(typeof(Settings))]
+sealed partial class SettingsJson : System.Text.Json.Serialization.JsonSerializerContext
+{
+    public static readonly SettingsJson Indented = new(new JsonSerializerOptions { WriteIndented = true });
 }

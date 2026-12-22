@@ -17,6 +17,7 @@ namespace coop::game {
     namespace {
 
         void InstallMapTileRefresh();
+        void InstallBombHit();
 
         /* En-tete d'une note ELF (format standard, cf. elf(5) : Elf64_Nhdr). */
         struct ElfNoteHeader {
@@ -226,8 +227,10 @@ namespace coop::game {
 
         Logging.Log("[botw-coop] build id main : %s (%u bytes) -> %s",
             hex, idSize, s_Offsets ? s_Offsets->m_Name : "VERSION INCONNUE, fonctions de jeu desactivees");
-        if (s_Offsets != nullptr)
+        if (s_Offsets != nullptr) {
             InstallMapTileRefresh();
+            InstallBombHit();
+        }
     }
 
     bool IsSupported() {
@@ -2101,6 +2104,62 @@ namespace coop::game {
             constexpr std::uintptr_t MapTileCalc = 0xdc0c6c;
             RefreshSharedMapTiles::InstallAtOffset(MapTileCalc);
         }
+    }
+
+    namespace {
+        /*
+         * RemoteBomb::calc_ (main+0xa20860) vraagt elk beeld aan main+0xaae620(acteur) of de bom door een treffer moet
+         * ontploffen : geraakt door een acteur met het label CanBreakRemoteBomb (crc32 3d2fc55b in main+0xaae65c ; onder
+         * andere een andere RemoteBomb en antieke wapens en stralen), aanvalsbit 0x1000 of een bit van de chemie. Dit is
+         * de enige aanroep (main+0xa20974). De rune zelf loopt langs AI+0xc8 en komt hier niet voorbij.
+         * Nagebouwd in plaats van een trampoline : de reserve van exlaunch (40 plaatsen, plugin/build.sh) is bijna vol.
+         */
+        std::atomic<std::uintptr_t> s_ShieldedBombs[ShieldedBombs] {};
+        std::atomic<std::uint32_t> s_ShieldedBombHits[ShieldedBombs] {};
+
+        bool BombHitOriginal(std::uintptr_t actor) {
+            constexpr std::uintptr_t HasDamage = 0xc38a20, GetDamage = 0xc389b0, HasAttackBit = 0xc3853c, LinkHasTag = 0x120bc60;
+            constexpr std::uint32_t CanBreakRemoteBomb = 0x3d2fc55b;
+            constexpr std::uintptr_t VtGetChemical = 0x308;
+            const auto base = MainBase();
+            if (reinterpret_cast<bool (*)(std::uintptr_t)>(base + HasDamage)(actor)) {
+                const auto damage = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, int)>(base + GetDamage)(actor, 0);
+                if (damage != 0
+                    && (reinterpret_cast<bool (*)(std::uintptr_t, std::uint32_t)>(base + HasAttackBit)(damage, 0x1000)
+                        || reinterpret_cast<bool (*)(std::uintptr_t, std::uint32_t)>(base + LinkHasTag)(damage + 0xe8, CanBreakRemoteBomb)))
+                    return true;
+            }
+            const auto getChemical = *reinterpret_cast<const std::uintptr_t*>(*reinterpret_cast<const std::uintptr_t*>(actor) + VtGetChemical);
+            const auto chemical = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChemical)(actor);
+            return chemical != 0 && (*reinterpret_cast<const std::uint8_t*>(chemical + 0xb8) & 2) != 0;
+        }
+
+        HOOK_DEFINE_REPLACE(BombHitHook) {
+            static bool Callback(std::uintptr_t actor) {
+                if (!BombHitOriginal(actor))
+                    return false;
+                for (int i = 0; i < ShieldedBombs; i++)
+                    if (actor == s_ShieldedBombs[i].load(std::memory_order_acquire)) {
+                        s_ShieldedBombHits[i].fetch_add(1, std::memory_order_relaxed);
+                        return false;
+                    }
+                return true;
+            }
+        };
+
+        void InstallBombHit() {
+            constexpr std::uintptr_t BombHit = 0xaae620;
+            BombHitHook::InstallAtOffset(BombHit);
+        }
+    }
+
+    void SetShieldedBombs(const std::uintptr_t (&actors)[ShieldedBombs]) {
+        for (int i = 0; i < ShieldedBombs; i++)
+            s_ShieldedBombs[i].store(actors[i], std::memory_order_release);
+    }
+
+    std::uint32_t ShieldedBombHits(int i) {
+        return i >= 0 && i < ShieldedBombs ? s_ShieldedBombHits[i].load(std::memory_order_relaxed) : 0;
     }
 
     bool ChangeStage(const char* map, const char* startPos) {

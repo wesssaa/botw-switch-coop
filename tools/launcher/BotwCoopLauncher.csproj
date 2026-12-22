@@ -12,20 +12,33 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BotwCoopLauncher</AssemblyName>
     <RootNamespace>BotwCoopLauncher</RootNamespace>
-    <Version>0.97.0</Version>
+    <Version>0.98.0</Version>
     <AssemblyTitle>BOTW Coop</AssemblyTitle>
     <Product>BOTW Coop</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Sneller opstarten (gemeten 21-12-2026, zie tools/launcher/Probe.cs, optie startup-timing):
+         - geen compressie: anders pakt elke start eerst ~120 MB uit in het geheugen (ca. 250 ms extra);
+           het exe-bestand wordt wel groter (ca. 125 MB in plaats van 53 MB);
+         - ReadyToRun: de launcher zelf is al naar machinecode vertaald (minder JIT bij de start). LibHac (alleen
+           voor installeren en het spelicoon, op de achtergrond) niet: dat zou het bestand 16 MB groter maken;
+         - TieredPGO uit: geen meetcode in de eerste versie van elke methode (een launcher draait kort). -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <TieredPGO>false</TieredPGO>
+    <!-- Geen pdb en geen bouwpad in de exe: dat pad bevat de Windows-gebruikersnaam (gevonden 22-12-2026). -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PathMap>$(MSBuildProjectDirectory)=/launcher</PathMap>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <ApplicationIcon Condition="Exists('botw.ico')">botw.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Ryujinx.LibHac" Version="0.21.0-alpha.133" />
+    <PublishReadyToRunExclude Include="LibHac.dll" />
   </ItemGroup>
 
 </Project>

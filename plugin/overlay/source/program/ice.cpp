@@ -19,6 +19,7 @@ namespace coop::ice {
         constexpr float         ShowRadius = 200.0f;   /* pilier du partenaire recree a moins de 200 m de nous */
         constexpr std::uint64_t StaleFrames = 90;      /* ~3 s sans message ICE : pilier tenu pour parti */
         constexpr std::uint64_t PlaceEvery = 30;       /* copie remise a sa place toutes les 30 images */
+        constexpr std::uint64_t RequestTimeout = 600; /* images avant d'abandonner une creation (comme bombs.cpp) */
         constexpr std::uint64_t WakeGraceFrames = 6;  /* laisse le relevé d'acteurs voir le réveil */
 
         // BOTW 1.9.0. IceMakerMgr reçoit les deux mots de l'identité de processus.
@@ -292,18 +293,23 @@ namespace coop::ice {
                     if (c.m_State == CopyState::None)
                         coop::game::CancelActorRequest(s_Handles[s]);
                     return;
-                } else if (s_Handles[s].m_Failed || status == 3 || status == 5) {
-                    /* Unite de creation non rendue au jeu (pas d'appel connu, NOTES 6.24) : emplacement retire. */
+                } else if (s_Handles[s].m_Failed || status == 3 || status == 5 || s_Frames - c.m_Since > RequestTimeout) {
+                    /* Aanvraag intrekken (anders kan er later nog een losse pilaar verschijnen) ; de plek komt vrij bij
+                       het laden of bij een nieuw nummer van de partner. */
+                    coop::game::CancelActorRequest(s_Handles[s]);
                     c.m_State = CopyState::Dead;
                     if (Log())
-                        Logging.Log("[botw-coop] ijs : aanmaken van de pilaar mislukt (status %d), plek %d vrijgegeven", status, s);
+                        Logging.Log("[botw-coop] ijs : aanmaken van de pilaar mislukt (status %d), plek %d wacht op een nieuwe pilaar", status, s);
                     return;
                 } else {
                     return;
                 }
             }
-            if (c.m_State == CopyState::Dead)
-                return;
+            if (c.m_State == CopyState::Dead) {
+                if (want.m_Serial == c.m_Serial)
+                    return;
+                c = Copy {};
+            }
             if (!wanted) {
                 if (c.m_State != CopyState::None)
                     RemoveCopy(s, stale ? "niets meer gehoord" : "verdwenen bij de partner");
@@ -379,7 +385,7 @@ namespace coop::ice {
                 s_WatchedIds[s].store(0, std::memory_order_release);
                 s_BrokenIds[s].store(0, std::memory_order_release);
                 g_ShatterOutgoing[s].Store({});
-                if (s_Copies[s].m_State == CopyState::Alive)
+                if (s_Copies[s].m_State == CopyState::Alive || s_Copies[s].m_State == CopyState::Dead)
                     s_Copies[s] = Copy {};
                 State st;
                 st.m_Serial = s_OwnSerial[s];

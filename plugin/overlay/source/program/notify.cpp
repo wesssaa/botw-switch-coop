@@ -23,8 +23,37 @@ namespace coop::notify {
         constexpr std::uintptr_t GetMessage = 0xe84870; /* int (const SafeString* file, const SafeString* label, MessageString* out) */
         constexpr int InfoIndex = 0x21;                 /* libelle « 0028 » (table main+0x1daa3b0) */
         constexpr std::uint64_t OverrideMs = 2000;
-        constexpr std::uint64_t SpacingMs = 5000;       /* entre deux messages (3,5 s : de vorige banner liep nog, de tekst bleef staan) */
+        constexpr std::uint64_t SpacingMs = 5000;       /* entre deux messages (3,5 s : de vorige banner liep nog, de tekst bleef staan) ;
+                                                           na een gelukte vroege sluiting (CloseEarly) korter : GapAfterCloseMs */
         constexpr int MaxChars = 46;
+
+        /*
+         * Informatiebanner sluiten voor zijn eigen tijd (1.9.0, gelezen in onze image van main) :
+         * - main+0xe213c8 : [hoofdscherm + 0x3660] = het Information-deel ; vtable main+0x1cde098 (constructor
+         *   main+0xda98b4), calc = vtable +0xc8 = main+0xdaa3fc, init = +0xc0 = main+0xdaa390 ;
+         * - toestand +0x104 (basisklasse main+0x13eb788) : 1 In gevraagd, 5 In speelt, 7 staat stil, 2 Out gevraagd,
+         *   6 Out speelt, 0 dicht ;
+         * - teller +0x130 (huidige beeld, float), +0x134 vorige, +0x138 snelheid, +0x13c einde = 3 s * 30 = 90 beelden
+         *   (init main+0xdaa390 -> main+0xe70e58), op 0 gezet bij elke nieuwe tekst (main+0xda9b50 -> main+0xe70e80) ;
+         * - calc, in toestand 7 : main+0xe71004 telt op en is waar zodra de teller het einde passeert (of gelijk is) ;
+         *   dan, als er niets wacht (+0x200 = 0), main+0xdaa2f8(info, 1) : toestand 2, Out speelt (12 beelden).
+         * We zetten dus alleen de teller van ONZE banner op einde - 1 : het spel sluit hem zelf, langs zijn eigen weg,
+         * bij de volgende calc. Het einde (+0x13c) is gedeeld door alle banners en blijft onaangeroerd. Nooit precies
+         * op het einde zetten : vorige = einde en daarna voorbij het einde telt niet als passeren, dan bleef hij staan.
+         */
+        constexpr std::uintptr_t MainScreen = 0xe7a240;     /* () -> hoofdscherm of 0 */
+        constexpr std::uintptr_t MainScreenInfo = 0x3660;  /* hoofdscherm -> Information-deel (main+0xe213c8) */
+        constexpr std::uintptr_t InfoVtable = 0x1cde098;
+        constexpr std::uintptr_t InfoState = 0x104;
+        constexpr std::uintptr_t InfoTimerCur = 0x130;
+        constexpr std::uintptr_t InfoTimerEnd = 0x13c;
+        constexpr std::uintptr_t InfoShownIndex = 0x148;   /* indice van de getoonde banner */
+        constexpr std::uintptr_t InfoQueued = 0x200;       /* aantal wachtende banners van het spel */
+        constexpr std::uintptr_t InfoTextStage = 0x388;    /* 0 : tekst staat erin */
+        constexpr int InfoStateShown = 7;
+        constexpr std::uint64_t CloseAfterMs = 1800;       /* na het ophalen van onze tekst (In speelt dan) */
+        constexpr std::uint64_t CloseGiveUpMs = 3000;      /* daarna niet meer proberen : het spel sluit hem zelf */
+        constexpr std::uint64_t GapAfterCloseMs = 1700;    /* Out = 12 beelden : ook bij 8 beelden/s klaar */
 
         struct SafeString {
             std::uintptr_t m_Vtable;
@@ -94,6 +123,9 @@ namespace coop::notify {
         /* Waar zodra het spel onze tekst echt heeft opgehaald. Anders toonde het de vorige tekst opnieuw
            (20-12-2026 : drie keer « Coop: verbonden ») : dan opnieuw proberen. */
         std::atomic<bool> s_Served { true };
+        /* Tijdstip waarop het spel onze tekst voor het eerst ophaalde (GetMessageHook) ; OnFrame neemt het over. */
+        std::atomic<std::uint64_t> s_ServedAt { 0 };
+        std::uint64_t s_CloseAt = 0;  /* fil du jeu : wanneer onze banner vroeg dicht moet ; 0 : niets te doen */
         int s_Retries = 0;
         bool s_Retry = false;
         std::uint64_t s_NextShow = 0;
@@ -129,7 +161,44 @@ namespace coop::notify {
             if (ui == 0 || ((*reinterpret_cast<const std::uint8_t*>(ui + 0x64c31) >> 4) & 1) != 0)
                 return false;
             using MainScreenFn = std::uintptr_t (*)();
-            return reinterpret_cast<MainScreenFn>(base + 0xe7a240)() != 0;
+            return reinterpret_cast<MainScreenFn>(base + MainScreen)() != 0;
+        }
+
+        /* Fil du jeu. Onze banner vroeg laten sluiten (zie boven, MainScreenInfo). Waar als er niets meer te doen is
+           (gesloten, al dicht, of opgegeven) ; onwaar : later opnieuw proberen (In speelt nog, tekst nog niet gezet). */
+        bool CloseEarly(std::uintptr_t base, std::uint64_t now) {
+            using MainScreenFn = std::uintptr_t (*)();
+            const auto screen = reinterpret_cast<MainScreenFn>(base + MainScreen)();
+            if (screen == 0 || !coop::game::CanReadMemory(screen + MainScreenInfo, sizeof(std::uintptr_t)))
+                return now - s_CloseAt >= CloseGiveUpMs;
+            const auto info = *reinterpret_cast<const std::uintptr_t*>(screen + MainScreenInfo);
+            if (!coop::game::CanReadMemory(info, InfoTextStage + 1) ||
+                *reinterpret_cast<const std::uintptr_t*>(info) != base + InfoVtable) {
+                Logging.Log("[botw-coop] berichten : informatiebanner niet herkend, niet vroeg gesloten");
+                return true;
+            }
+            const int state = *reinterpret_cast<const int*>(info + InfoState);
+            const int index = *reinterpret_cast<const int*>(info + InfoShownIndex);
+            const int queued = *reinterpret_cast<const int*>(info + InfoQueued);
+            const auto stage = *reinterpret_cast<const std::uint8_t*>(info + InfoTextStage);
+            auto* cur = reinterpret_cast<float*>(info + InfoTimerCur);
+            const float end = *reinterpret_cast<const float*>(info + InfoTimerEnd);
+            if (index != InfoIndex || queued != 0 || state == 0 || state == 2 || state == 6 || state == 4) {
+                Logging.Log("[botw-coop] berichten : banner niet vroeg gesloten (toestand %d, indice 0x%x, %d wachtend)",
+                    state, index, queued);
+                return true;
+            }
+            if (state != InfoStateShown || stage != 0)
+                return now - s_CloseAt >= CloseGiveUpMs;  /* In speelt nog */
+            if (!(end > 1.0f && end < 10000.0f) || !(*cur >= 0.0f && *cur < end - 1.0f))
+                return true;  /* al bijna aan het einde, of onverwachte waarden : het spel doet het zelf */
+            const float before = *cur;
+            *cur = end - 1.0f;
+            if (s_NextShow > now + GapAfterCloseMs)
+                s_NextShow = now + GapAfterCloseMs;
+            Logging.Log("[botw-coop] berichten : banner vroeg gesloten (teller %.0f -> %.0f van %.0f beelden)",
+                static_cast<double>(before), static_cast<double>(end - 1.0f), static_cast<double>(end));
+            return true;
         }
 
         bool Is(const SafeString* s, const char* text) {
@@ -268,7 +337,8 @@ namespace coop::notify {
                     && Is(label, "0028") && Is(file, "LayoutMsg/MainScreen_00")) {
                     out->m_Text = s_Text;
                     out->m_Length = s_TextLen;
-                    s_Served.store(true, std::memory_order_relaxed);
+                    if (!s_Served.exchange(true, std::memory_order_relaxed))
+                        s_ServedAt.store(coop::clock::NowMs(), std::memory_order_relaxed);
                     return 0;
                 }
                 const int result = Orig(file, label, out);
@@ -459,6 +529,8 @@ namespace coop::notify {
                         const std::uint64_t dt = now - s_SpaceRead;
                         s_NextShow += dt;
                         s_Extended += dt;
+                        if (s_CloseAt != 0)
+                            s_CloseAt += dt;  /* de teller van de banner staat ook stil */
                         if (!s_Served.load(std::memory_order_relaxed))
                             s_OverrideUntil.fetch_add(dt, std::memory_order_relaxed);
                     }
@@ -467,6 +539,13 @@ namespace coop::notify {
                 s_SpaceRead = now;
             }
         }
+        /* Onze banner staat (tekst opgehaald) : na CloseAfterMs laten sluiten, zodat hij geen 3 s spelbeelden blijft
+           (bij 20 a 30 fps onder Ryujinx 3 a 4,5 s, plus In en Out). */
+        if (const auto served = s_ServedAt.exchange(0, std::memory_order_relaxed); served != 0)
+            s_CloseAt = served + CloseAfterMs;
+        if (s_CloseAt != 0 && now >= s_CloseAt &&
+            CloseEarly(exl::util::GetMainModuleInfo().m_Total.m_Start, now))
+            s_CloseAt = 0;
         /* Vorige banner : tekst niet opgehaald (oude banner nog zichtbaar, het spel toonde de vorige tekst) :
            dezelfde tekst nog eens, pas na een volle tussenpoos, hoogstens twee keer, en niet als het bericht
            intussen is ingetrokken (beantwoorde teleportvraag : anders bleef die vraag terugkomen). */

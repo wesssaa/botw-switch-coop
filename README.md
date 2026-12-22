@@ -30,9 +30,13 @@ and a number of extra co-op features.
 
 - Your friend appears in your world as a moving, animated **Link with their own gear**: armour (dyed too), weapons,
   shield and bow. Hit, fall, death and get-up animations are mirrored.
+- **Horse, motorcycle and paraglider**: you see your friend ride and glide, and a parked Master Cycle stays where they
+  left it. You can only use your own motorcycle and your own bombs.
 - **Shared world**: time of day, Blood Moon, weather, and progress (shrines, towers, Divine Beasts, Korok seeds).
   Picked-up items and defeated enemies disappear for both of you; enemies have the same health, position and
   animations on both screens.
+- **Loot**: tough enemies (silver and gold ones, Lynels, Hinoxes, Taluses and Moldugas) drop loot for both of you when
+  you are both nearby. Normal enemies drop it once.
 - **Shared rewards**: when your friend finishes a shrine you also get the Spirit Orb; when they free a Divine Beast
   you also get the Champion's ability.
 - **Go in together**: when your friend enters a shrine or Divine Beast you get a prompt to follow them.
@@ -44,8 +48,8 @@ and a number of extra co-op features.
 - **Shared map**: stamps and the five coloured pins appear on both maps and minimaps, and removing them works for
   both.
 - **Partner marker**: your friend shows as an orange arrow on the map and minimap.
-- Optional in-game partner info: their name and online status in the pause menu, distance and direction under the
-  clock, and a health bar above their head.
+- Optional in-game partner info: their name and online status in the pause menu, distance and direction near the
+  minimap, and a health bar above their head.
 - Optional **partner panel**: a small window on top of the game with your friend's distance, direction and hearts.
 
 **Teleport and travel**
@@ -104,7 +108,7 @@ Both players must use **exactly the same version** of the launcher and mod.
    - choose `Ryujinx.exe`, your base game file and the 1.9.0 update;
    - pick a **Ryujinx profile for co-op**, or create one with **+ Create new profile…**;
    - enter your name (your friend sees it in messages).
-5. Click **Save**. The launcher reads the files it needs from your game (read only), generates the mod files and
+5. Click **Save**, then **Install / update**. The launcher reads the files it needs from your game (read only), generates the mod files and
    installs the mod into Ryujinx. The first time this takes a few minutes.
 
 ## Playing
@@ -140,7 +144,8 @@ whether to download it. If you say yes:
 - the mod zip next to the launcher is replaced (the old one is kept as `.oud`);
 - if the launcher itself is newer, `BotwCoopLauncher.exe` is replaced too and the launcher restarts.
 
-Downloads only come from this repository's releases and are checked with the SHA-256 hashes in `update.json`. No
+Downloads only come from this repository's releases and are checked with the SHA-256 hashes in `update.json`, which
+must also match the digests GitHub publishes. No
 personal data is sent. If you are offline, nothing happens. Remember that **both players need the same version**, so
 update together.
 

@@ -39,7 +39,7 @@ namespace coop::notify {
 
     /* Tout fil : berichten van deze soort die nog niet getoond zijn, gaan uit de wachtrij, en een bericht van deze
        soort wordt niet meer opnieuw getoond (zie OnFrame). Een bericht dat al op het scherm staat, blijft tot het
-       vanzelf weggaat (2 a 4 s). */
+       vanzelf weggaat (ongeveer 2 s, zie CloseEarly in notify.cpp). */
     void Cancel(int tag);
 
     /* Fil du jeu, a chaque image : affiche le message suivant quand le monde est pret. */
