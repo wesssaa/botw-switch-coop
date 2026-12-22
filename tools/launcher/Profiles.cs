@@ -39,6 +39,24 @@ static class RyujinxProfiles
         return false;
     }
 
+    /// <summary>Zelfde, en ook de gekozen Ryujinx als de speler die een heel andere naam heeft gegeven.</summary>
+    public static bool RyujinxRunning(string chosenExe)
+    {
+        if (RyujinxRunning())
+            return true;
+        var name = Path.GetFileNameWithoutExtension(chosenExe);
+        if (string.IsNullOrEmpty(name))
+            return false;   // nog niets gekozen (een lege naam zou elk proces geven)
+        var same = Process.GetProcessesByName(name);
+        foreach (var p in same)
+            p.Dispose();
+        return same.Length > 0;
+    }
+
+    /// <summary>Weigering als Ryujinx al open staat; de launcher sluit een open Ryujinx nooit zelf.</summary>
+    public static string AlreadyOpenMessage => L.T("Ryujinx staat al open. Sla je spel op, sluit Ryujinx en probeer het dan opnieuw.\n\nAnders kan het verkeerde profiel gekozen worden. Zie je geen venster? Sluit Ryujinx dan via Taakbeheer.",
+        "Ryujinx is already open. Save your game, close Ryujinx and try again.\n\nOtherwise the wrong profile could be used. No window in sight? Close Ryujinx in Task Manager.");
+
     public static List<(string Id, string Name)> List(string dataDir)
     {
         var result = new List<(string, string)>();

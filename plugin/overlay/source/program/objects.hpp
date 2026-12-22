@@ -20,8 +20,8 @@ namespace coop::objects {
     /* A appeler une fois par image depuis le fil du jeu. */
     void OnFrame();
 
-    /* Un drapeau vient d'etre mis a 1 sur demande de l'autre joueur (fil du jeu). */
-    void OnRemoteFlagSet(std::uint32_t hash);
+    /* Un drapeau vient d'etre mis a 1 sur demande de l'autre joueur (fil du jeu). saved : uit de opgeslagen stand. */
+    void OnRemoteFlagSet(std::uint32_t hash, bool saved);
 
     /* Diagnostic : pour chaque ennemi ou coffre charge, dit si son drapeau "MainField_..." existe. */
     void LogActorFlags();

@@ -39,6 +39,9 @@ namespace coop::tpa {
        teleport naar de partner moet gebeuren. invite : de partner nodigt uit (Divine Beast), dan geen vraag. */
     bool OnHoldLeft(bool invite);
 
+    /* Speldraad : de partner wacht op ons ja of nee (de linker stick is dan het antwoord). */
+    bool HasIncoming();
+
     /* Speldraad, bij elke padlezing : houdt de klik van de rechter stick vast zoals warp::FilterPad die van de linker. */
     std::uint64_t FilterPad(std::uint64_t buttons);
 

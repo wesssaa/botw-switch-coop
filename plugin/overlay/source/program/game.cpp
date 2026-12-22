@@ -819,6 +819,10 @@ namespace coop::game {
         }
     }
 
+    std::uint32_t GetActorId(std::uintptr_t actor) {
+        return actor == 0 || s_ActorNameOffset != 0x1c ? 0 : Peek<std::uint32_t>(actor + 0x60);
+    }
+
     int GetActorState(std::uintptr_t actor) {
         /* BaseProc (actBaseProc.h) : mName (FixedSafeString<64>, +0x08..+0x60), mId (+0x60), mState (+0x64).
            Coherent avec le tampon du nom mesure a +0x1c. */
@@ -1214,24 +1218,47 @@ namespace coop::game {
         return idx >= 2 ? 1 : 0;
     }
 
-    bool SetSwitchTorchFire(std::uintptr_t actor, bool lit) {
-        /* BOTW 1.9.0 : SwitchTorch (main+0xa89090) obtient la forme via la virtuelle acteur+0x308
-           dans la vtable. L'allumage reprend ses arguments, dont la couleur tiree du materiau.
-           L'extinction reprend l'appel de SwitchTorch et d'EventFireControl (main+0x6499c0). */
+    /* Chemische vorm van een acteur, via de virtuele functie op vtable+0x308 (zoals SwitchTorch, main+0xa89090) ; 0 = geen. */
+    static std::uintptr_t GetActorChemical(std::uintptr_t actor) {
         constexpr std::size_t GetChemicalSlot = 0x308;
-        constexpr std::uintptr_t Ignite = 0x10f1ab4, Extinguish = 0x10f1f44;
         if (s_Offsets == nullptr || actor == 0 || !IsWorldReady() || !CanReadMemory(actor, sizeof(std::uintptr_t)))
-            return false;
+            return 0;
         const auto& module = exl::util::GetMainModuleInfo();
         const auto vtable = Peek<std::uintptr_t>(actor);
         const auto end = module.m_Total.m_Start + module.m_Total.m_Size;
         if (vtable < module.m_Total.m_Start || vtable > end - GetChemicalSlot - sizeof(std::uintptr_t))
-            return false;
+            return 0;
         const auto getChemical = Peek<std::uintptr_t>(vtable + GetChemicalSlot);
         if (getChemical < module.m_Text.m_Start || getChemical >= module.m_Text.m_Start + module.m_Text.m_Size)
-            return false;
+            return 0;
         const auto chemical = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getChemical)(actor);
-        if (!LooksLikeHeapPtr(chemical) || !CanReadMemory(chemical, 0x20 + sizeof(std::uintptr_t)))
+        return LooksLikeHeapPtr(chemical) && CanReadMemory(chemical, 0x20 + sizeof(std::uintptr_t)) ? chemical : 0;
+    }
+
+    int GetActorBurning(std::uintptr_t actor) {
+        /* Toestand van de vorm op +0xc0 (gevraagde toestand +0xc1, main+0x10f0b80 neemt die over) : 2 = brandt. Ignite zet
+           +0xc1 op 2, Extinguish werkt alleen bij 2, en SwitchTorch (main+0xa8918c) leest zo of de fakkel aan is.
+           Uit de code van het spel gelezen, nog niet in het spel gemeten. */
+        constexpr std::size_t Chemical_State = 0xc0;
+        const auto chemical = GetActorChemical(actor);
+        if (chemical == 0 || !CanReadMemory(chemical + Chemical_State, 1))
+            return -1;
+        return Peek<std::uint8_t>(chemical + Chemical_State) == 2 ? 1 : 0;
+    }
+
+    int IsPlayerOnRaft(std::uintptr_t player) {
+        constexpr std::size_t Player_RaftFlags = 0xc99;
+        if (s_Offsets == nullptr || player == 0 || !CanReadMemory(player + Player_RaftFlags, 1))
+            return -1;
+        return (Peek<std::uint8_t>(player + Player_RaftFlags) >> 1) & 1;
+    }
+
+    bool SetSwitchTorchFire(std::uintptr_t actor, bool lit) {
+        /* BOTW 1.9.0 : l'allumage reprend les arguments de SwitchTorch (main+0xa89090), dont la couleur tiree du
+           materiau. L'extinction reprend l'appel de SwitchTorch et d'EventFireControl (main+0x6499c0). */
+        constexpr std::uintptr_t Ignite = 0x10f1ab4, Extinguish = 0x10f1f44;
+        const auto chemical = GetActorChemical(actor);
+        if (chemical == 0)
             return false;
         if (!lit) {
             reinterpret_cast<void (*)(std::uintptr_t)>(MainBase() + Extinguish)(chemical);
@@ -1897,6 +1924,43 @@ namespace coop::game {
         return true;
     }
 
+    int FellTree(std::uintptr_t actor, bool checkOnly) {
+        /* Zoals main+0x951a50 : de lijst van het rootobject (acteur+0x558, aantal +0x78, tabel +0x80) bevat het boomobject.
+           Dat kijkt elk beeld (main+0x950d14) of het leven <= 0 is en start dan zelf de val (main+0x95157c). */
+        constexpr std::uintptr_t TreeVtable = 0x1c71338;
+        constexpr std::size_t Actor_Root = 0x558, Actor_NoFall = 0x694, Root_Count = 0x78, Root_Items = 0x80;
+        constexpr std::size_t Tree_Pieces = 0x38, Tree_Kind = 0x240, Tree_Fallen = 0x24c;
+        int life = 0;
+        if (s_Offsets == nullptr || !GetActorLifeValue(actor, life))
+            return -1;
+        const auto root = Peek<std::uintptr_t>(actor + Actor_Root);
+        if (!LooksLikeHeapPtr(root) || !CanReadMemory(root, Root_Items + 8))
+            return -2;
+        const auto count = Peek<std::uint32_t>(root + Root_Count);
+        const auto items = Peek<std::uintptr_t>(root + Root_Items);
+        if (count == 0 || count > 64 || !LooksLikeHeapPtr(items) || !CanReadMemory(items, count * sizeof(std::uintptr_t)))
+            return -3;
+        std::uintptr_t tree = 0;
+        for (std::uint32_t i = 0; i < count && tree == 0; i++) {
+            const auto item = Peek<std::uintptr_t>(items + i * sizeof(std::uintptr_t));
+            if (LooksLikeHeapPtr(item) && CanReadMemory(item, Tree_Fallen + 1) && Peek<std::uintptr_t>(item) == MainBase() + TreeVtable)
+                tree = item;
+        }
+        if (tree == 0)
+            return -4;
+        if (Peek<std::uint8_t>(tree + Tree_Kind) != 0 || Peek<std::uintptr_t>(tree + Tree_Pieces) == 0)
+            return -5; /* stam, stronk of niet om te hakken : het spel zou er geen stronk voor maken */
+        if (Peek<std::uint32_t>(actor + Actor_NoFall) != 0)
+            return -6; /* het spel weigert de val dan zelf ook */
+        if (life <= 0 || Peek<std::uint8_t>(tree + Tree_Fallen) != 0)
+            return 0;
+        if (checkOnly)
+            return 1;
+        const auto fnLife = Peek<std::uintptr_t>(Peek<std::uintptr_t>(actor) + 87 * sizeof(std::uintptr_t)); /* nagekeken in GetActorLifeValue */
+        *reinterpret_cast<std::int32_t*>(reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fnLife)(actor)) = 0;
+        return 1;
+    }
+
     namespace {
         constexpr std::uintptr_t PauseMenuDataMgrSlot = 0x1d67af0;
         constexpr std::uintptr_t ItemList = 0x68;              /* sead::OffsetList : noeud debut/fin, compte +0x10, decalage +0x14 */
@@ -2224,6 +2288,56 @@ namespace coop::game {
         return Peek<std::uint8_t>(map + 0xfe) != 0 || Peek<std::int8_t>(map + 0xfd) >= 1;
     }
 
+    std::uint32_t PauseReasons() {
+        /* main+0xd469f8 leest zo « reden n » uit dit woord. */
+        return s_Offsets == nullptr ? 0 : Peek<std::uint32_t>(MainBase() + 0x1e1611c);
+    }
+
+    bool SteerWorldLoader(const float pos[3]) {
+        /* PlacementMgr (main+0x1e954e8). De lader leest main+0x153e684..6d0 : teller +0x288 niet nul -> positie +0x27c in
+           plaats van camera en speler ; een negatieve teller loopt elk beeld een op tot 0. Het spel gebruikt dit zelf
+           (main+0xd0ed30) en eindigt ook met -8 (main+0xd103c0). Bit 23 van +0x684 : dan kijkt de lader er niet naar. */
+        constexpr std::uintptr_t PlacementMgrPtr = 0x1e954e8;
+        if (s_Offsets == nullptr)
+            return false;
+        const auto mgr = Peek<std::uintptr_t>(MainBase() + PlacementMgrPtr);
+        if (!LooksLikeHeapPtr(mgr) || !CanRead(mgr + 0x27c, 0x10) || !CanRead(mgr + 0x684, 4))
+            return false;
+        std::memcpy(reinterpret_cast<void*>(mgr + 0x27c), pos, 12);
+        *reinterpret_cast<std::int32_t*>(mgr + 0x288) = -8;
+        return ((Peek<std::uint32_t>(mgr + 0x684) >> 23) & 1) == 0;
+    }
+
+    bool IsTerrainReady(const float pos[3]) {
+        /* Terrein ([main+0x1e96888]+0x170) : 3x3 tegels rond de speler. main+0x13077d0 zet +0x18c op 1, en weer op 0
+           zolang een tegel ontbreekt ; +0x150 is de spelerpositie waarvoor dat gold (main+0xc540fc). */
+        constexpr std::uintptr_t PhysicsPtr = 0x1e96888;
+        if (s_Offsets == nullptr)
+            return false;
+        const auto physics = Peek<std::uintptr_t>(MainBase() + PhysicsPtr);
+        if (!LooksLikeHeapPtr(physics) || !CanRead(physics + 0x170, 8))
+            return false;
+        const auto terrain = Peek<std::uintptr_t>(physics + 0x170);
+        if (!LooksLikeHeapPtr(terrain) || !CanRead(terrain + 0x150, 0x40))
+            return false;
+        return Peek<std::uint8_t>(terrain + 0x18c) == 1 && std::fabs(Peek<float>(terrain + 0x150) - pos[0]) < 3.0f
+            && std::fabs(Peek<float>(terrain + 0x158) - pos[2]) < 3.0f;
+    }
+
+    bool IsMapScreenOpen() {
+        /* Het schermbeheer zet reden 1 (main+0xe69278) en wist 1 en 2 (main+0xe6b37c, +0xe6b38c). */
+        const bool active = IsMapScreenActive();
+        const std::uint32_t reasons = active ? PauseReasons() : 0;
+        static int s_Logs = 0;
+        static bool s_WasActive = false;
+        static std::uint32_t s_LastReasons = 0;
+        if ((active != s_WasActive || reasons != s_LastReasons) && s_Logs++ < 40)
+            Logging.Log("[botw-coop] kaartscherm : %s, pauzeredenen %x", active ? "actief" : "dicht", reasons);
+        s_WasActive = active;
+        s_LastReasons = reasons;
+        return (reasons & PauseMenu) != 0;
+    }
+
     void RevealMapTower(int number) {
         /*
          * BOTW 1.9.0 : la boucle de MapMgr a main+0xd88048 demande a chaque tour si
@@ -2381,6 +2495,40 @@ namespace coop::game {
         reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(base + SaveToGameData)(mgr, mgr + ItemList);
         reinterpret_cast<void (*)(std::uintptr_t)>(base + CritUnlock)(mgr + 0x28);
         return true;
+    }
+
+    bool ReduceEquippedStack(const char* name, int count) {
+        /* removeItem (main+0xd93320) slaat elk uitgerust voorwerp over (+0x24, main+0xd933fc) en verlaagt een stapel door
+           het aantal op +0x20 te schrijven, onder het slot van de inventaris : hier hetzelfde. Lijst zoals ReadPouch. */
+        constexpr std::uintptr_t CritLock = 0xeaff08;    /* voir SavePouchToGameData */
+        constexpr std::uintptr_t CritUnlock = 0xeaff18;
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        if (name == nullptr || count < 1 || mgr == 0)
+            return false;
+        const std::uintptr_t head = mgr + ItemList;
+        const int entries = Peek<std::int32_t>(mgr + ItemListCount);
+        if (entries < 0 || entries > 1000 || Peek<std::int32_t>(mgr + ItemListCount + 4) != 8)
+            return false;
+        const std::uintptr_t base = MainBase();
+        bool done = false;
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + CritLock)(mgr + 0x28);
+        std::uintptr_t node = Peek<std::uintptr_t>(head + 8);
+        for (int guard = 0; !done && node != head && guard <= entries; guard++) {
+            if (node == 0 || !CanRead(node - 8, 0x90))
+                break;
+            const std::uintptr_t item = node - 8;
+            const int type = Peek<std::int32_t>(item + 0x18);
+            const int value = Peek<std::int32_t>(item + 0x20);
+            const auto str = Peek<std::uintptr_t>(item + 0x30);
+            if (type == 2 && Peek<std::uint8_t>(item + 0x24) != 0 && value > count && str != 0 && CanRead(str, 48)
+                && std::strncmp(reinterpret_cast<const char*>(str), name, 47) == 0) {
+                *reinterpret_cast<std::int32_t*>(item + 0x20) = value - count;
+                done = true;
+            }
+            node = Peek<std::uintptr_t>(node + 8);
+        }
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + CritUnlock)(mgr + 0x28);
+        return done;
     }
 
 #ifdef COOP_TEST_REMOVE_EQUIPPED
@@ -2764,6 +2912,51 @@ namespace coop::game {
         if (s_ActorNameOffset == 0 || actor == 0)
             return "";
         return reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+    }
+
+#ifdef COOP_TEST_HIT_TRACE
+    int CountHits(std::uintptr_t actor) {
+        constexpr std::uintptr_t GetDamageCount = 0xc38a90;
+        return reinterpret_cast<int (*)(std::uintptr_t)>(MainBase() + GetDamageCount)(actor);
+    }
+
+    void ReadHitSource(std::uintptr_t actor, int index, HitSource& out) {
+        /* Het record wordt gevuld in main+0xc37fd8 : +0xe8 = wat raakt, +0xd8 = de acteur waar dat bij hoort (dezelfde als
+           er geen andere is). Een koppeling lezen zoals main+0x120bc60 : openen (main+0x56d8d8), acteur op +8, sluiten
+           (main+0x1126464). */
+        constexpr std::uintptr_t GetDamage = 0xc389b0, OpenLink = 0x56d8d8, CloseLink = 0x1126464;
+        const auto base = MainBase();
+        const auto damage = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, int)>(base + GetDamage)(actor, index);
+        if (damage == 0)
+            return;
+        const auto read = [&](std::uintptr_t link, char (&name)[48], std::uintptr_t& linked) {
+            struct Access {
+                std::uint8_t m_Held = 0;
+                std::uintptr_t m_Actor = 0;
+                std::uint8_t m_Other = 0;
+            } access;
+            reinterpret_cast<bool (*)(std::uintptr_t, Access*)>(base + OpenLink)(link, &access);
+            linked = access.m_Actor;
+            if (linked != 0)
+                std::snprintf(name, sizeof(name), "%s", GetActorName(linked));
+            reinterpret_cast<void (*)(Access*)>(base + CloseLink)(&access);
+        };
+        read(damage + 0xe8, out.m_Name, out.m_Actor);
+        read(damage + 0xd8, out.m_OwnerName, out.m_Owner);
+    }
+#endif
+
+    std::uintptr_t ReadLinkedActor(std::uintptr_t link) {
+        /* Zoals main+0xb8e084 : openen (main+0x56d8d8), acteur op +8, sluiten (main+0x1126464). */
+        struct Access {
+            std::uint8_t   m_Held = 0;
+            std::uintptr_t m_Actor = 0;
+            std::uint8_t   m_Other = 0;
+        } access;
+        reinterpret_cast<bool (*)(std::uintptr_t, Access*)>(MainBase() + 0x56d8d8)(link, &access);
+        const auto actor = access.m_Actor;
+        reinterpret_cast<void (*)(Access*)>(MainBase() + 0x1126464)(&access);
+        return actor;
     }
 
     bool PlayActorSequence(std::uintptr_t actor, const char* name, int slot) {

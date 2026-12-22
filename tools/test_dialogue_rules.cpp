@@ -37,6 +37,14 @@ static bool Label(const char* flow, const char* entry, const char* expected) {
 }
 
 int main() {
+    using coop::dialogue::MatchesDialogueBank;
+    char bludo[48];
+    NpcLabel("Fire_Relic", "GoGoronCity_Npc_Goron006_Talk", bludo);
+    assert(MatchesDialogueBank("Fire_Relic", bludo, "Npc_Goron006"));
+    assert(MatchesDialogueBank("Fire_Relic", bludo, "Fire_Relic"));
+    assert(!MatchesDialogueBank("Fire_Relic", bludo, "Npc_Goron020"));
+    assert(!MatchesDialogueBank("Fire_Relic", bludo, "Npc_Goron006_Extra"));
+    assert(!MatchesDialogueBank("", bludo, "Npc_Goron006"));
     // Conversations relevées dans les journaux d'essai.
     assert(IsConversation("Npc_Kakariko001", "Talk"));
     assert(IsConversation("Find_Impa", "Finish_Npc_Kakariko005_Talk"));
@@ -55,6 +63,18 @@ int main() {
     // Remarques de proximité, cinématiques, souvenirs, événements de carte : pas une conversation.
     assert(!IsConversation("Npc_Zora011", "Near"));
     assert(!IsConversation("GotoZoraVillage", "Ready_Npc_Zora036_Near"));
+    // rdn2 : la scène déjà vue conditionne le dialogue de Yunobo.
+    constexpr auto yunobo = "NorthMine_Npc_Goron020_IsPlayed_Demo175_0_Talk";
+    assert(IsConversation("Fire_Relic", yunobo));
+    assert(Label("Fire_Relic", yunobo, "Npc_Goron020"));
+    assert(IsConversation("Fire_Relic", "Storage_Npc_Goron020_IsPlayed_Demo175_0_Talk"));
+    assert(!IsConversation("Demo175_0", yunobo));
+    assert(!IsConversation("Fire_Relic", "NorthMine_Npc_Goron020_IsPlayed_Demo175_0_Near"));
+    assert(!IsConversation("Fire_Relic", "Npc_Goron020_IsPlayed_Demo175_0_Talk_Demo006_0"));
+    assert(!IsConversation("Fire_Relic", "Npc_Goron020_IsPlayed_Demo175_0_TalkExtra"));
+    assert(!IsConversation("Fire_Relic", "Npc_Goron020_IsPlayed_Demo_0_Talk"));
+    assert(!IsConversation("Fire_Relic", "Npc_Goron020_IsPlayed_Demo175__Talk"));
+    assert(!IsConversation("Fire_Relic", "IsPlayed_Demo175_0_Talk"));
     assert(!IsConversation("RememberTag", "Talk_Demo137_0"));
     assert(!IsConversation("Demo025_0", "Talk"));
     assert(!IsConversation("HyruleCastle", "BossRoom0"));

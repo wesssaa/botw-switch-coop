@@ -82,6 +82,13 @@ namespace coop::vehicle {
         /* Geparkeerde motor van deze speler. */
         constexpr int ParkedScanEvery = 9;       /* ongeveer 3 metingen per seconde */
         constexpr int ParkedMaxMisses = 3;
+        /* Eigen motor die al eens actief was : die mag op afstand in slaap vallen (Sleep) en telt dan nog als geparkeerd. */
+        struct OwnBike {
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t m_Id = 0;
+            std::uint64_t m_Stage = 0;
+        };
+        OwnBike s_OwnBike {};
         Parked s_LocalParked {};
         int s_ParkedMisses = 0;
         int s_ParkedLogs = 0;
@@ -103,6 +110,13 @@ namespace coop::vehicle {
             std::uintptr_t actor = 0;
             if (ready && !riding && stage.m_Revision != 0)
                 coop::game::ForEachListedActor(FindOwnBike, &actor);
+            if (actor != 0)
+                s_OwnBike = OwnBike { actor, coop::game::GetActorId(actor), stage.m_Revision };
+            else if (!ready || s_OwnBike.m_Stage != stage.m_Revision)
+                s_OwnBike = OwnBike {};
+            else if (!riding && s_OwnBike.m_Id != 0 && coop::game::IsActorListed(s_OwnBike.m_Actor)
+                     && coop::game::GetActorId(s_OwnBike.m_Actor) == s_OwnBike.m_Id && coop::game::GetActorState(s_OwnBike.m_Actor) == 2)
+                actor = s_OwnBike.m_Actor;
             if (actor != 0) {
                 p.m_Kind = Bike;
                 coop::game::GetActorMtx(actor, p.m_Mtx);
@@ -128,6 +142,7 @@ namespace coop::vehicle {
             const char* m_Label;
             State m_State = State::Idle;
             std::uintptr_t m_Actor = 0;
+            std::uint32_t m_Id = 0;
             coop::game::ActorHandle m_Handle {};
             std::uint64_t m_Frames = 0;
             std::uint64_t m_Since = 0;
@@ -138,12 +153,11 @@ namespace coop::vehicle {
 
             /* Ook de naam : is het adres hergebruikt, dan blijven we van dat andere acteur af (zoals de eigen motor). */
             bool IsOurs() const {
-                return m_Actor != 0 && coop::game::IsActorListed(m_Actor)
-                    && std::strcmp(coop::game::GetActorName(m_Actor), Infos[m_Kind].m_Shown) == 0;
+                return coop::leftovers::Is(m_Actor, m_Id, Infos[m_Kind].m_Shown);
             }
 
             void Fail(const char* why) {
-                coop::leftovers::Add(m_Actor, Infos[m_Kind].m_Shown);
+                coop::leftovers::Add(m_Actor, m_Id, Infos[m_Kind].m_Shown);
                 m_Actor = 0;
                 m_Since = m_Frames;
                 m_RetryAfter = 150ull << (m_Failures < 5 ? m_Failures : 5);   /* 5, 10, 20, 40 s : herhaald aanmaken beschadigde het spelgeheugen (rn9) */
@@ -158,7 +172,7 @@ namespace coop::vehicle {
                     coop::game::DeleteActor(m_Actor);
                     Logging.Log("[botw-coop] %s van de partner : %s weggehaald", m_Label, Infos[m_Kind].m_Label);
                 } else if (deleteActor)
-                    coop::leftovers::Add(m_Actor, Infos[m_Kind].m_Shown);
+                    coop::leftovers::Add(m_Actor, m_Id, Infos[m_Kind].m_Shown);
                 m_Actor = 0;
                 m_State = State::Idle;
             }
@@ -181,8 +195,9 @@ namespace coop::vehicle {
                         Fail("door het spel gewist");
                     else {
                         if (m_Missing == 1)
-                            Logging.Log("[botw-coop] %s van de partner : \"%s\" even niet te vinden (%s)", m_Label, shown,
-                                coop::game::IsActorListed(m_Actor) ? "andere naam" : "niet in de lijst");
+                            Logging.Log("[botw-coop] %s van de partner : \"%s\" even niet te vinden (in de lijst %d, naam \"%.32s\", nummer %x -> %x, staat %d)",
+                                m_Label, shown, coop::game::IsActorListed(m_Actor) ? 1 : 0, coop::game::GetActorName(m_Actor), m_Id,
+                                coop::game::GetActorId(m_Actor), coop::game::GetActorState(m_Actor));
                         return;
                     }
                 }
@@ -208,11 +223,13 @@ namespace coop::vehicle {
                             const std::uint64_t waited = m_Frames - m_Since;
                             coop::leftovers::Forget(actor);
                             m_Actor = actor;
+                            m_Id = coop::game::GetActorId(actor);
                             m_Missing = 0;
                             m_State = State::Alive;
                             m_Since = m_Frames;
                             coop::game::SetActorMtx(m_Actor, world);
-                            Logging.Log("[botw-coop] %s van de partner : \"%s\" GEMAAKT na %lu frames op (%.2f, %.2f, %.2f)", m_Label, shown, waited,
+                            Logging.Log("[botw-coop] %s van de partner : \"%s\" GEMAAKT na %lu frames (nummer %x, naam \"%.32s\") op (%.2f, %.2f, %.2f)", m_Label, shown, waited, m_Id,
+                                coop::game::GetActorName(m_Actor),
                                 static_cast<double>(world[3]), static_cast<double>(world[7]), static_cast<double>(world[11]));
                         } else if (m_Handle.m_Failed || status == 3 || status == 5 || m_Frames - m_Since > 600) {
                             coop::game::CancelActorRequest(m_Handle);

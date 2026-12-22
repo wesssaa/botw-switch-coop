@@ -7,7 +7,9 @@
  * Les fonctions du SDK sont resolues par leur nom a l'execution (dynsym) : si
  * l'une manque, la sonde le dit et s'arrete sans rien appeler.
  */
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 
 namespace coop::net_probe {
 
@@ -17,5 +19,8 @@ namespace coop::net_probe {
        Te gebruiken als Name(id).c binnen een snprintf (de tijdelijke waarde leeft tot het einde van de regel). */
     struct PlayerName { char c[40]; };
     PlayerName Name(int id);
+
+    /* Hoe vaak speler `id` de sessie verliet (BYE) : zijn nummer kan daarna van een ander zijn. */
+    inline std::atomic<std::uint32_t> g_Byes[16] {};
 
 }

@@ -3,6 +3,7 @@
 #include "anim_state.hpp"
 #include "game.hpp"
 #include "leftovers.hpp"
+#include "parked.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -179,7 +180,30 @@ namespace coop::horse {
             return false;
         }
 
-        bool Measure(Pose& out) {
+        Look LookOf(std::uintptr_t actor, std::uint32_t body, std::uint32_t coat) {
+            Look l {};
+            l.m_Body = body;
+            l.m_Coat = coat;
+            if (body == BodyHorse && coat < CoatEpona && coop::game::CanReadMemory(actor + Horse_CollarType, sizeof(std::int32_t))) {
+                const auto frame = *reinterpret_cast<const std::int32_t*>(actor + Horse_CollarType);
+                if (frame >= 0 && frame < static_cast<std::int32_t>(CoatFrames))
+                    l.m_Coat = coat + static_cast<std::uint32_t>(frame);
+            }
+            float m[12];
+            coop::game::GetActorMtx(actor, m);
+            PartScan p {};
+            for (int i = 0; i < 3; i++) {
+                p.m_Horse[i] = m[i * 4 + 3];
+                p.m_Best[i] = MaxPart * MaxPart;
+            }
+            coop::game::ForEachListedActor(ScanParts, &p);
+            l.m_Mane = p.m_Found[0];
+            l.m_Saddle = p.m_Found[1];
+            l.m_Reins = p.m_Found[2];
+            return l;
+        }
+
+        bool Measure(Pose& out, std::uintptr_t& actor) {
             coop::game::PlayerState st;
             if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
                 return false;
@@ -189,27 +213,12 @@ namespace coop::horse {
             coop::game::ForEachListedActor(ScanBody, &b);
             if (b.m_Actor == 0)
                 return false;
+            actor = b.m_Actor;
             float link[12], m[12];
             coop::game::GetActorMtx(st.m_PlayerActor, link);
             coop::game::GetActorMtx(b.m_Actor, m);
             Relative(link, m, out.m_Rel);
-            out.m_Look = Look {};
-            out.m_Look.m_Body = b.m_Body;
-            out.m_Look.m_Coat = b.m_Coat;
-            if (b.m_Body == BodyHorse && b.m_Coat < CoatEpona && coop::game::CanReadMemory(b.m_Actor + Horse_CollarType, sizeof(std::int32_t))) {
-                const auto frame = *reinterpret_cast<const std::int32_t*>(b.m_Actor + Horse_CollarType);
-                if (frame >= 0 && frame < static_cast<std::int32_t>(CoatFrames))
-                    out.m_Look.m_Coat = b.m_Coat + static_cast<std::uint32_t>(frame);
-            }
-            PartScan p {};
-            for (int i = 0; i < 3; i++) {
-                p.m_Horse[i] = m[i * 4 + 3];
-                p.m_Best[i] = MaxPart * MaxPart;
-            }
-            coop::game::ForEachListedActor(ScanParts, &p);
-            out.m_Look.m_Mane = p.m_Found[0];
-            out.m_Look.m_Saddle = p.m_Found[1];
-            out.m_Look.m_Reins = p.m_Found[2];
+            out.m_Look = LookOf(b.m_Actor, b.m_Body, b.m_Coat);
             return true;
         }
 
@@ -219,6 +228,125 @@ namespace coop::horse {
         int s_CandidateScans = 0;
         int s_Misses = 0;
         int s_LocalLogs = 0;
+
+        /*
+         * Laatst bereden paard. Het adres kan na het wissen naar een ander acteur gaan : daarom ook het procesnummer
+         * (leftovers.hpp) en de naam. Na het laden is het paard een nieuw acteur : FindAgain zoekt het op zijn uiterlijk terug.
+         */
+        struct Own {
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t m_Id = 0;
+            std::uint64_t m_Stage = 0;
+            Look m_Look;
+            bool m_LifeKnown = false;   /* tijdens het rijden een leven boven 0 gelezen : dan is 0 later echt dood */
+        };
+        Own s_Own {};
+        Look s_LastLook {};             /* blijft na het laden */
+        std::uint32_t s_DeadId = 0;
+        Parked s_LocalParked {};
+        int s_ParkedMisses = 0;
+        int s_ParkedLogs = 0;
+        constexpr int ParkedMaxMisses = 10;
+
+        void Remember(std::uintptr_t actor, const Look& look) {
+            const std::uint32_t id = coop::game::GetActorId(actor);
+            s_Own = Own {};
+            if (id != 0 && id == s_DeadId)
+                return;     /* Link kan nog even op het dode paard zitten */
+            s_LastLook = look;
+            if (id != 0)
+                s_Own = Own { actor, id, coop::game::ReadLoadedStage().m_Revision, look };
+        }
+
+        bool OwnStillThere(std::uint64_t stageRevision) {
+            std::uint32_t coat = 0;
+            return s_Own.m_Actor != 0 && stageRevision != 0 && s_Own.m_Stage == stageRevision
+                && coop::game::IsActorListed(s_Own.m_Actor) && coop::game::GetActorId(s_Own.m_Actor) == s_Own.m_Id
+                && BodyOf(coop::game::GetActorName(s_Own.m_Actor), coat) == s_Own.m_Look.m_Body;
+        }
+
+        void CheckLife() {
+            int life = 0;
+            if (s_Own.m_Actor == 0 || !coop::game::GetActorLifeValue(s_Own.m_Actor, life))
+                return;
+            if (life > 0) {
+                if (!s_Own.m_LifeKnown && s_ParkedLogs++ < 40)
+                    Logging.Log("[botw-coop] eigen paard : leven %d", life);
+                s_Own.m_LifeKnown = true;
+            } else if (s_Own.m_LifeKnown) {
+                Logging.Log("[botw-coop] eigen paard : dood (leven %d)", life);
+                s_DeadId = s_Own.m_Id;
+                s_Own = Own {};
+                s_LastLook = Look {};
+            }
+        }
+
+        struct AgainScan {
+            std::uintptr_t m_Actor[16];
+            std::uint32_t m_Body[16], m_Coat[16];
+            int m_Count;
+        };
+
+        bool ScanAgain(const coop::game::ActorInfo& info, void* user) {
+            auto& s = *static_cast<AgainScan*>(user);
+            std::uint32_t coat = 0;
+            const std::uint32_t body = BodyOf(info.m_Name, coat);
+            if (body != s_LastLook.m_Body || coop::game::GetActorState(info.m_Actor) != 1)
+                return false;
+            s.m_Actor[s.m_Count] = info.m_Actor;
+            s.m_Body[s.m_Count] = body;
+            s.m_Coat[s.m_Count] = coat;
+            return ++s.m_Count == 16;
+        }
+
+        /* Hetzelfde paard na laden of na een tijd buiten bereik. Alleen met zadel en teugels (een wild paard heeft die niet) en
+           alleen als er precies een zo uitziet ; bij twijfel niets tonen. */
+        void FindAgain() {
+            if (s_LastLook.m_Body == BodyNone || s_LastLook.m_Saddle == 0 || s_LastLook.m_Reins == 0)
+                return;
+            AgainScan s {};
+            coop::game::ForEachListedActor(ScanAgain, &s);
+            std::uintptr_t found = 0;
+            for (int i = 0; i < s.m_Count; i++)
+                if (LookOf(s.m_Actor[i], s.m_Body[i], s.m_Coat[i]) == s_LastLook) {
+                    if (found != 0)
+                        return;
+                    found = s.m_Actor[i];
+                }
+            if (found == 0)
+                return;
+            const Look look = s_LastLook;
+            Remember(found, look);
+            if (s_ParkedLogs++ < 40)
+                Logging.Log("[botw-coop] eigen paard : teruggevonden aan zijn uiterlijk");
+        }
+
+        void MeasureParked(bool ready, bool riding) {
+            const auto stage = coop::game::ReadLoadedStage();
+            Parked p {};
+            p.m_Scope.m_StageRevision = stage.m_Revision;
+            if (!ready || (!riding && !OwnStillThere(stage.m_Revision)))
+                s_Own = Own {};
+            else
+                CheckLife();
+            if (ready && !riding && s_Own.m_Actor == 0 && stage.m_Revision != 0 && s_LocalFrames % (ScanEvery * 20) == 0)
+                FindAgain();
+            if (s_Own.m_Actor != 0 && !riding) {
+                /* Actief, of op afstand in slaap gevallen ; heel even iets anders : het laatste blijft staan. */
+                const int state = coop::game::GetActorState(s_Own.m_Actor);
+                if (state == 1 || state == 2) {
+                    p.m_Look = s_Own.m_Look;
+                    coop::game::GetActorMtx(s_Own.m_Actor, p.m_Mtx);
+                    s_ParkedMisses = 0;
+                } else if (s_LocalParked.m_Look.m_Body != BodyNone && ++s_ParkedMisses <= ParkedMaxMisses)
+                    return;
+            }
+            if (p.m_Look.m_Body != s_LocalParked.m_Look.m_Body && s_ParkedLogs++ < 40)
+                Logging.Log("[botw-coop] achtergelaten paard : %s (%.2f, %.2f, %.2f)", p.m_Look.m_Body != BodyNone ? "staat op" : riding ? "opgestapt" : "weg",
+                    static_cast<double>(p.m_Mtx[3]), static_cast<double>(p.m_Mtx[7]), static_cast<double>(p.m_Mtx[11]));
+            s_LocalParked = p;
+            g_LocalParked.Store(p);
+        }
 
         /* ---- Partner ---- */
 
@@ -293,62 +421,135 @@ namespace coop::horse {
             const Name* m_Name = nullptr;
             State m_State = State::None;
             std::uintptr_t m_Actor = 0;
-            coop::game::ActorHandle m_Handle;
+            std::uint32_t m_Id = 0;
+            coop::game::ActorHandle m_Handle {};
             std::uint64_t m_Since = 0;
             std::uint64_t m_RetryAfter = 0;
             int m_Failures = 0;
             int m_Missing = 0;                  /* beelden achter elkaar niet te vinden (leftovers.hpp) */
         };
-        Part s_Parts[SlotCount];
+
+        /* Ook de naam : is het adres hergebruikt, dan blijven we van dat andere acteur af (zoals het eigen paard). */
+        bool IsOurs(const Part& p) {
+            return p.m_Name != nullptr && coop::leftovers::Is(p.m_Actor, p.m_Id, p.m_Name->m_Text);
+        }
+
         constexpr int MaxFailures = 5;
         constexpr std::uint64_t MinChangeFrames = 30;   /* zo lang minstens tussen twee keer wisselen van uiterlijk */
 
-        std::uint64_t s_Frames = 0;
-        std::uint64_t s_ChangedAt = 0;
+        /* Een paard van losse onderdelen. Twee stuks : onder de pop, en het achtergelaten paard. */
+        struct Model {
+            const char* m_Label;
+            Part m_Parts[SlotCount] {};
+            std::uint64_t m_Frames = 0;
+            std::uint64_t m_ChangedAt = 0;
+            Look m_Shown {};
+
+            void Clear(Part& p, bool deleteActor) {
+                if (p.m_State == State::Requested)
+                    coop::game::CancelActorRequest(p.m_Handle);
+                if (deleteActor && IsOurs(p)) {
+                    coop::game::DeleteActor(p.m_Actor);
+                    Logging.Log("[botw-coop] %s van de partner : \"%s\" weggehaald", m_Label, p.m_Name->m_Text);
+                } else if (deleteActor && p.m_Actor != 0 && p.m_Name != nullptr)
+                    coop::leftovers::Add(p.m_Actor, p.m_Id, p.m_Name->m_Text);
+                p = Part {};
+            }
+
+            void ClearAll(bool deleteActors) {
+                for (Part& p : m_Parts)
+                    Clear(p, deleteActors);
+                m_Shown = Look {};
+            }
+
+            /* Acteur weg, maar naam en een lopende wachttijd (Failed, GaveUp) blijven. */
+            void Hide(Part& p) {
+                if (p.m_State != State::Alive && p.m_State != State::Requested)
+                    return;
+                const Name* const name = p.m_Name;
+                const int failures = p.m_Failures;
+                Clear(p, true);
+                p.m_Name = name;
+                p.m_Failures = failures;
+                p.m_State = State::Idle;
+            }
+
+            void HideAll() {
+                for (Part& p : m_Parts)
+                    Hide(p);
+            }
+
+            void Fail(Part& p, const char* why) {
+                coop::leftovers::Add(p.m_Actor, p.m_Id, p.m_Name->m_Text);
+                p.m_Actor = 0;
+                p.m_Since = m_Frames;
+                p.m_RetryAfter = 150ull << p.m_Failures;   /* 5, 10, 20, 40 s, zoals vehicle.cpp */
+                p.m_State = ++p.m_Failures >= MaxFailures ? State::GaveUp : State::Failed;
+                Logging.Log("[botw-coop] %s van de partner : \"%s\" %s (mislukking %d/%d)", m_Label, p.m_Name->m_Text, why, p.m_Failures, MaxFailures);
+            }
+
+            void SetLook(const Look& look) {
+                for (int k = 0; k < SlotCount; k++) {
+                    char text[32];
+                    ShownName(k, look, text);
+                    Part& p = m_Parts[k];
+                    if (p.m_Name != nullptr && std::strcmp(p.m_Name->m_Text, text) == 0)
+                        continue;
+                    Clear(p, true);
+                    if (text[0] == '\0')
+                        continue;
+                    p.m_Name = FindName(text);
+                    p.m_State = p.m_Name == nullptr || p.m_Name->m_Missing ? State::None : State::Idle;
+                }
+                m_Shown = look;
+                m_ChangedAt = m_Frames;
+            }
+
+            bool Update(Part& p, const float world[12], bool& requested);
+
+            /* Manen, zadel en teugels pas als het lijf er staat : anders zweeft er een los zadel. true : er kwam iets bij. */
+            bool Place(const float world[12]) {
+                bool requested = false, appeared = false;
+                for (int k = 0; k < SlotCount; k++) {
+                    if (k != SlotBody && m_Parts[SlotBody].m_State != State::Alive)
+                        Hide(m_Parts[k]);
+                    else
+                        appeared |= Update(m_Parts[k], world, requested);
+                }
+                return appeared;
+            }
+
+            void Play(const char* sequence) {
+                for (const Part& p : m_Parts)
+                    if (p.m_State == State::Alive && p.m_Missing == 0)
+                        coop::game::PlayActorSequence(p.m_Actor, sequence);
+            }
+        };
+
+        /* Statisch : het spel schrijft in de poignees tot de acteurs klaar zijn (game.hpp). */
+        Model s_Ridden { "paard" };
+        Model s_Parked { "achtergelaten paard" };
+
         std::uint64_t s_RejoinAt = 0;       /* tweede gezamenlijke start : een net gemaakt acteur negeert soms de eerste */
         Pose s_Want {};
-        Look s_Shown {};
         float s_Rel[12] = {};
         bool s_HasRel = false;
         const char* s_Sequence = "Wait";
 
-        void Clear(Part& p, bool deleteActor) {
-            if (p.m_State == State::Requested)
-                coop::game::CancelActorRequest(p.m_Handle);
-            if (deleteActor && p.m_Actor != 0 && coop::game::IsActorListed(p.m_Actor)) {
-                coop::game::DeleteActor(p.m_Actor);
-                Logging.Log("[botw-coop] paard van de partner : \"%s\" weggehaald", p.m_Name->m_Text);
-            } else if (deleteActor && p.m_Actor != 0)
-                coop::leftovers::Add(p.m_Actor, p.m_Name->m_Text);
-            p = Part {};
-        }
+        /* Achtergelaten paard : plek, snelheid en gang. */
+        coop::parked::Gate s_ParkedGate;
+        Parked s_ParkedWant {};
+        Pose s_ParkedRide {};
+        float s_ParkedMtx[12] = {};
+        bool s_HasParked = false;
+        float s_ParkedSpeed = 0.0f;
+        std::uint64_t s_ParkedMs = 0;
+        int s_ParkedGait = 0, s_ParkedCandidate = 0, s_ParkedCandidateFrames = 0;
+        std::uint64_t s_ParkedRejoinAt = 0;
 
-        void Fail(Part& p, const char* why) {
-            if (p.m_Actor != 0)
-                coop::leftovers::Add(p.m_Actor, p.m_Name->m_Text);
-            p.m_Actor = 0;
-            p.m_Since = s_Frames;
-            p.m_RetryAfter = 150ull << p.m_Failures;   /* 5, 10, 20, 40 s, zoals vehicle.cpp */
-            p.m_State = ++p.m_Failures >= MaxFailures ? State::GaveUp : State::Failed;
-            Logging.Log("[botw-coop] paard van de partner : \"%s\" %s (mislukking %d/%d)", p.m_Name->m_Text, why, p.m_Failures, MaxFailures);
-        }
-
-        void SetLook(const Look& look) {
-            for (int k = 0; k < SlotCount; k++) {
-                char text[32];
-                ShownName(k, look, text);
-                Part& p = s_Parts[k];
-                if (p.m_Name != nullptr && std::strcmp(p.m_Name->m_Text, text) == 0)
-                    continue;
-                Clear(p, true);
-                if (text[0] == '\0')
-                    continue;
-                p.m_Name = FindName(text);
-                p.m_State = p.m_Name == nullptr || p.m_Name->m_Missing ? State::None : State::Idle;
-            }
-            s_Shown = look;
-            s_ChangedAt = s_Frames;
-        }
+        /* Drempels van remote_actor.cpp (WantedSequence, schatting). */
+        constexpr const char* Gaits[] = { "Wait", "G1", "G2", "G3", "Top" };
+        int GaitOf(float speed) { return speed < 0.5f ? 0 : speed < 3.6f ? 1 : speed < 8.0f ? 2 : speed < 12.3f ? 3 : 4; }
 
         /* Reeks van het paard bij die van de ruiter ; iets anders (een slag met het zwaard) laat het paard doorlopen. */
         const char* HorseSequence(const char* rider) {
@@ -373,16 +574,16 @@ namespace coop::horse {
             return true;
         }
 
-        /* De plek komt 10 keer per seconde binnen : vloeiend ernaartoe, behalve bij een grote sprong. */
-        void SmoothRel() {
-            const float dx = s_Want.m_Rel[3] - s_Rel[3], dy = s_Want.m_Rel[7] - s_Rel[7], dz = s_Want.m_Rel[11] - s_Rel[11];
-            if (s_HasRel && dx * dx + dy * dy + dz * dz < 1.0f) {
+        /* De plek komt een paar keer per seconde binnen : vloeiend ernaartoe, behalve bij een grote sprong. */
+        void Smooth(float (&at)[12], const float (&want)[12], bool& known, float maxStep, float rate) {
+            const float dx = want[3] - at[3], dy = want[7] - at[7], dz = want[11] - at[11];
+            if (known && dx * dx + dy * dy + dz * dz < maxStep * maxStep) {
                 for (int i = 0; i < 12; i++)
-                    s_Rel[i] += (s_Want.m_Rel[i] - s_Rel[i]) * 0.3f;
+                    at[i] += (want[i] - at[i]) * rate;
                 /* Rijen weer loodrecht en met lengte 1. */
-                float* a = s_Rel;
-                float* b = s_Rel + 4;
-                float* c = s_Rel + 8;
+                float* a = at;
+                float* b = at + 4;
+                float* c = at + 8;
                 if (NormalizeRow(a)) {
                     const float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
                     for (int i = 0; i < 3; i++)
@@ -395,12 +596,12 @@ namespace coop::horse {
                     }
                 }
             }
-            std::memcpy(s_Rel, s_Want.m_Rel, sizeof(s_Rel));
-            s_HasRel = true;
+            std::memcpy(at, want, sizeof(at));
+            known = true;
         }
 
         /* true : het onderdeel verscheen dit beeld. */
-        bool Update(Part& p, const float world[12], bool& requested) {
+        bool Model::Update(Part& p, const float world[12], bool& requested) {
             switch (p.m_State) {
                 case State::None:
                 case State::GaveUp:
@@ -412,7 +613,7 @@ namespace coop::horse {
                     const float pos[3] = { world[3], world[7], world[11] };
                     p.m_Handle = coop::game::ActorHandle {};
                     if (coop::game::RequestCreateActor(p.m_Name->m_Text, pos, p.m_Handle)) {
-                        p.m_Since = s_Frames;
+                        p.m_Since = m_Frames;
                         p.m_State = State::Requested;
                     } else
                         Fail(p, "geweigerd door het spel");
@@ -424,32 +625,34 @@ namespace coop::horse {
                     if (actor != 0) {
                         coop::leftovers::Forget(actor);
                         p.m_Actor = actor;
+                        p.m_Id = coop::game::GetActorId(actor);
                         p.m_Missing = 0;
                         p.m_State = State::Alive;
                         coop::game::SetActorMtx(actor, world);
-                        Logging.Log("[botw-coop] paard van de partner : \"%s\" GEMAAKT na %lu frames", p.m_Name->m_Text, s_Frames - p.m_Since);
+                        Logging.Log("[botw-coop] %s van de partner : \"%s\" GEMAAKT na %lu frames", m_Label, p.m_Name->m_Text, m_Frames - p.m_Since);
+                        p.m_Since = m_Frames;
                         return true;
                     }
-                    if (p.m_Handle.m_Failed || status == 3 || status == 5 || s_Frames - p.m_Since > 600) {
+                    if (p.m_Handle.m_Failed || status == 3 || status == 5 || m_Frames - p.m_Since > 600) {
                         coop::game::CancelActorRequest(p.m_Handle);
                         Fail(p, "niet gemaakt");
                     }
                     break;
                 }
                 case State::Failed:
-                    if (s_Frames - p.m_Since > p.m_RetryAfter)
+                    if (m_Frames - p.m_Since > p.m_RetryAfter)
                         p.m_State = State::Idle;
                     break;
                 case State::Alive:
-                    if (!coop::game::IsActorListed(p.m_Actor)) {
-                        if (++p.m_Missing > coop::leftovers::MissingFrames)
-                            Fail(p, "door het spel gewist");
-                    } else if (coop::game::GetActorState(p.m_Actor) == 3)
-                        Fail(p, "door het spel gewist");
-                    else {
+                    if (IsOurs(p) && coop::game::GetActorState(p.m_Actor) != 3) {
                         p.m_Missing = 0;
+                        if (p.m_Failures != 0 && m_Frames - p.m_Since > 1800)
+                            p.m_Failures = 0;   /* een minuut goed gestaan */
                         coop::game::SetActorMtx(p.m_Actor, world);
-                    }
+                    } else if (IsOurs(p) || ++p.m_Missing > coop::leftovers::MissingFrames)
+                        Fail(p, "door het spel gewist");
+                    else if (p.m_Missing == 1)
+                        Logging.Log("[botw-coop] %s van de partner : \"%s\" even niet te vinden", m_Label, p.m_Name->m_Text);
                     break;
             }
             return false;
@@ -470,10 +673,12 @@ namespace coop::horse {
             return;
         const Look before = s_Sent.m_Look;
         Pose now {};
-        if (!coop::game::IsWorldReady() || coop::anim_state::Local() != coop::anim_state::Horse) {
+        std::uintptr_t actor = 0;
+        const bool ready = coop::game::IsWorldReady(), riding = coop::anim_state::Local() == coop::anim_state::Horse;
+        if (!ready || !riding) {
             s_Sent = Pose {};
             s_CandidateScans = s_Misses = 0;
-        } else if (Measure(now)) {
+        } else if (Measure(now, actor)) {
             s_Misses = 0;
             if (now.m_Look != s_Candidate) {
                 s_Candidate = now.m_Look;
@@ -482,6 +687,10 @@ namespace coop::horse {
             if (++s_CandidateScans >= SettleScans)
                 s_Sent.m_Look = now.m_Look;
             std::memcpy(s_Sent.m_Rel, now.m_Rel, sizeof(now.m_Rel));
+            /* Pas als het uiterlijk van juist dit paard vaststaat. */
+            if (now.m_Look.m_Body != BodyNone && now.m_Look == s_Sent.m_Look
+                && (s_Own.m_Actor != actor || s_Own.m_Look != now.m_Look || s_Own.m_Stage != coop::game::ReadLoadedStage().m_Revision))
+                Remember(actor, now.m_Look);
         } else if (++s_Misses >= MaxMisses) {
             if (s_Misses == MaxMisses && s_LocalLogs++ < 40)
                 Logging.Log("[botw-coop] paard : Link rijdt, maar geen bekend paard onder hem gevonden");
@@ -495,62 +704,101 @@ namespace coop::horse {
                 static_cast<double>(s_Sent.m_Rel[7]), static_cast<double>(s_Sent.m_Rel[11]));
         }
         g_Local.Store(s_Sent);
+        MeasureParked(ready, riding);
     }
 
     bool OnFramePuppet(const float puppetMtx[12], const char* riderSequence, bool restart) {
-        s_Frames++;
+        s_Ridden.m_Frames++;
         TryRead(g_Remote, s_Want);
         const Look& want = s_Want.m_Look;
-        if (want != s_Shown && (want.m_Body == BodyNone || s_Shown.m_Body == BodyNone || s_Frames - s_ChangedAt >= MinChangeFrames))
-            SetLook(want);
-        if (s_Shown.m_Body == BodyNone || want.m_Body == BodyNone) {
+        if (want.m_Body != BodyNone && want != s_Ridden.m_Shown
+            && (s_Ridden.m_Shown.m_Body == BodyNone || s_Ridden.m_Frames - s_Ridden.m_ChangedAt >= MinChangeFrames))
+            s_Ridden.SetLook(want);
+        if (want.m_Body == BodyNone) {
+            /* Het uiterlijk en de mislukkingen blijven onthouden : anders remt niets het herhaald aanmaken bij op- en afstappen. */
+            s_Ridden.HideAll();
             s_HasRel = false;
             s_Sequence = "Wait";
             return false;
         }
-        SmoothRel();
+        Smooth(s_Rel, s_Want.m_Rel, s_HasRel, 1.0f, 0.3f);
         float world[12];
         Compose(puppetMtx, s_Rel, world);
-
-        /* Manen, zadel en teugels pas als het lijf er staat : anders zweeft er een los zadel. */
-        bool requested = false, appeared = false;
-        for (int k = 0; k < SlotCount; k++) {
-            Part& p = s_Parts[k];
-            if (k != SlotBody && s_Parts[SlotBody].m_State != State::Alive) {
-                if (p.m_State == State::Alive || p.m_State == State::Requested) {
-                    const Name* const name = p.m_Name;
-                    const int failures = p.m_Failures;
-                    Clear(p, true);
-                    p.m_Name = name;
-                    p.m_Failures = failures;
-                    p.m_State = State::Idle;
-                }
-                continue;
-            }
-            appeared |= Update(p, world, requested);
-        }
+        const bool appeared = s_Ridden.Place(world);
 
         /* Een slag van de ruiter laat het paard gewoon doorlopen. */
         restart = restart && riderSequence != nullptr && std::strncmp(riderSequence, "Horse", 5) == 0;
         const char* const sequence = HorseSequence(riderSequence);
         if (sequence != s_Sequence || restart || appeared) {
             s_Sequence = sequence;
-            for (const Part& p : s_Parts)
-                if (p.m_State == State::Alive)
-                    coop::game::PlayActorSequence(p.m_Actor, sequence);
+            s_Ridden.Play(sequence);
         }
         if (appeared)
-            s_RejoinAt = s_Frames + 30;
-        const bool rejoin = s_RejoinAt != 0 && s_Frames >= s_RejoinAt;
+            s_RejoinAt = s_Ridden.m_Frames + 30;
+        const bool rejoin = s_RejoinAt != 0 && s_Ridden.m_Frames >= s_RejoinAt;
         if (rejoin)
             s_RejoinAt = 0;
         return appeared || rejoin;
     }
 
+    void OnFrameParked() {
+        s_Parked.m_Frames++;
+        const auto world = s_ParkedGate.Check();
+        if (world == coop::parked::World::Out || world == coop::parked::World::Loading) {
+            s_Parked.ClearAll(world == coop::parked::World::Loading);
+            s_HasParked = false;
+            return;
+        }
+        if (world != coop::parked::World::Ready)
+            return;
+
+        TryRead(g_RemoteParked, s_ParkedWant);
+        TryRead(g_Remote, s_ParkedRide);
+        const Parked& p = s_ParkedWant;
+        /* Zichtbaar alleen als p een paard meldt : bij lijf 0 is de matrix leeg en mag hij nooit op een acteur komen. */
+        if (!s_ParkedGate.Visible(p.m_Look.m_Body != BodyNone, s_ParkedRide.m_Look.m_Body != BodyNone, p.m_Scope, p.m_TimeMs, p.m_Mtx)) {
+            s_Parked.HideAll();
+            s_HasParked = false;
+            return;
+        }
+        if (p.m_Look != s_Parked.m_Shown && (s_Parked.m_Shown.m_Body == BodyNone || s_Parked.m_Frames - s_Parked.m_ChangedAt >= MinChangeFrames))
+            s_Parked.SetLook(p.m_Look);
+
+        const std::uint64_t nowMs = coop::clock::NowMs();
+        const float fromX = s_ParkedMtx[3], fromZ = s_ParkedMtx[11];
+        const bool known = s_HasParked;
+        Smooth(s_ParkedMtx, p.m_Mtx, s_HasParked, 6.0f, 0.2f);
+        if (!known) {
+            s_ParkedSpeed = 0.0f;
+            s_ParkedGait = s_ParkedCandidate = s_ParkedCandidateFrames = 0;
+        } else if (nowMs > s_ParkedMs) {
+            const float dx = s_ParkedMtx[3] - fromX, dz = s_ParkedMtx[11] - fromZ;
+            const float moved = std::sqrt(dx * dx + dz * dz);
+            const float speed = moved * 1000.0f / static_cast<float>(nowMs - s_ParkedMs);
+            if (moved < 2.0f)   /* verder in een beeld : verplaatst, niet gelopen */
+                s_ParkedSpeed += ((speed < 20.0f ? speed : 20.0f) - s_ParkedSpeed) * 0.1f;
+        }
+        s_ParkedMs = nowMs;
+
+        const bool appeared = s_Parked.Place(s_ParkedMtx);
+        /* Een andere gang moet even aanhouden : anders begint de reeks steeds opnieuw. */
+        const int gait = GaitOf(s_ParkedSpeed);
+        s_ParkedCandidateFrames = gait == s_ParkedCandidate ? s_ParkedCandidateFrames + 1 : 0;
+        s_ParkedCandidate = gait;
+        const bool change = gait != s_ParkedGait && s_ParkedCandidateFrames >= 8;
+        if (change)
+            s_ParkedGait = gait;
+        if (appeared)
+            s_ParkedRejoinAt = s_Parked.m_Frames + 30;
+        const bool rejoin = s_ParkedRejoinAt != 0 && s_Parked.m_Frames >= s_ParkedRejoinAt;
+        if (rejoin)
+            s_ParkedRejoinAt = 0;
+        if (change || appeared || rejoin)
+            s_Parked.Play(Gaits[s_ParkedGait]);
+    }
+
     void RemoveAll(bool deleteActors) {
-        for (Part& p : s_Parts)
-            Clear(p, deleteActors);
-        s_Shown = Look {};
+        s_Ridden.ClearAll(deleteActors);
         s_HasRel = false;
         s_RejoinAt = 0;
         s_Sequence = "Wait";

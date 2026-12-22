@@ -90,6 +90,8 @@ public sealed class Settings
     /// Partner in het spel zelf tonen: naam en online/offline onderaan het pauzemenu, afstand en richting onder de
     /// klok bij de minimap, levensbalk met harten boven zijn Link (ligne partner_hud_ingame=, plugin partner_ui.hpp).
     public bool PartnerHudInGame { get; set; } = true;
+    /// Proeffuncties die de gebruiker zelf heeft omgezet, per sleutel van botw-coop.txt (Experiments.cs).
+    public Dictionary<string, bool> Experiments { get; set; } = new();
 
     /// <summary>
     /// Startpakket (ligne starter_kit= de botw-coop.txt, plugin gear.cpp) : eenmalig per save wapens, runen,

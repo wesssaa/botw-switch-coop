@@ -117,8 +117,13 @@ namespace coop::item_share {
                 s_PendingCount = 0;
             return;
         }
-        if (coop::cutscene::IsEventActive() || coop::game::IsMapScreenActive())
+        if (coop::cutscene::IsEventActive())
             return;
+        /* Hooguit 10 rondes wachten : bleef de kaart als open gemeld, dan werd er nooit meer kleding gedeeld. */
+        static int s_MapWait = 0;
+        if (coop::game::IsMapScreenOpen() && ++s_MapWait <= 10)
+            return;
+        s_MapWait = 0;
         const int n = coop::game::ReadPouch(s_Pouch, MaxPouch, ArmorMask);
         if (n < 0)
             return;

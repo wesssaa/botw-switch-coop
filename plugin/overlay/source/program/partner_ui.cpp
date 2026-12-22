@@ -34,8 +34,14 @@ namespace coop::partner_ui {
          * PauseMenuInfo (scherm 0x2f, ctor 0xe31c54 zet vtable 0x1cf8a30) : update = vfunc +0x300 = 0xe3287c ;
          *   begint met « ldrb w8, [x0, #0xfe] ; sub ; cmp #1 ; b.ls » (alleen in toestand 1 en 2). Zijn layout staat op
          *   this+0x30 : het spel zet daar zelf de rupees mee (0xe33ddc : setText([this+0x30], "T_Rupee_00", ...)).
-         * MainScreen (scherm 0x25, ctor 0xe1ee84 zet vtable 0x1cf4c20) : update = vfunc +0x300 = 0xe21700, die als enige
-         *   0xe21e00 aanroept (klok) ; die zet de tijd met setText([[this+0x36f8]+0x20], "T_Time_00", ...) (0xe21f2c).
+         * De minimap is het kaartscherm zelf, in een kleine stand (0 = minimap, 1 = grote kaart) :
+         *   - AppMap (scherm 0x2a, ctor 0xdf6c40 zet vtable 0x1ce8298) : update = vfunc +0x300 = 0xdf7f9c ; stand =
+         *     [[main+0x1e17ef8]+0x848] (0xd7a964), gezet door 0xdf7da0, die meteen ook de animatie « MiniMap » omzet ;
+         *   - AppMapDungeon (scherm 0x22, ctor 0xdee820 zet vtable 0x1ce7c18 ; Titanen, kasteel van Hyrule en de laatste
+         *     proef : 0xdf40c0) : update = vfunc +0x300 = 0xdf0ab0 ; stand = [[main+0x1e17020]+0xd78] (0xd74db0), gezet
+         *     door 0xdf50c4.
+         *   Hun layout staat op this+0x30. De klok (PaTime_00) is geen goede plek : die toont het spel pas na
+         *   FindDungeon_Activated (0xe80a60 : TimeMgr+0x14e), de minimap al eerder.
          * MainScreen3D (scherm 2, ctor 0xe18808 zet vtable 0x1cf3b28 ; NIET 0x1cf4120, dat is scherm 0x24) :
          *   update = vfunc +0x300 = 0xe1a5e8, die 0xe1bdd4 (levensbalken van vijanden) aanroept (0xe1aa4c, 0xe1ab48).
          *   - 0xe18e5c(this, Req*) : aanvraag ; neemt zelf het slot this+0x3628 ; niets als (u16 [this+0x2aa] & 2) == 0
@@ -58,8 +64,8 @@ namespace coop::partner_ui {
          */
         constexpr std::uintptr_t PauseInfoUpdate = 0xe3287c;
         constexpr std::uintptr_t PauseInfoVtable = 0x1cf8a30;
-        constexpr std::uintptr_t ClockUpdate = 0xe21e00;
-        constexpr std::uintptr_t MainScreenVtable = 0x1cf4c20;
+        constexpr std::uintptr_t MapUpdate = 0xdf7f9c;
+        constexpr std::uintptr_t DungeonMapUpdate = 0xdf0ab0;
         constexpr std::uintptr_t GaugeUpdate = 0xe1bdd4;
         constexpr std::uintptr_t MainScreen3DVtable = 0x1cf3b28;
         constexpr std::uintptr_t RequestGauge = 0xe18e5c;
@@ -70,7 +76,7 @@ namespace coop::partner_ui {
 
         /* Tekst-ID's (zonder '@') en namen van de tekstvakken uit tools/build_coop_layout.py. */
         constexpr const char* PauseTextId = "T_CoopP_00";
-        constexpr const char* ClockTextId = "T_CDst_00";
+        constexpr const char* MinimapTextId = "T_CDst_00";
 
         /* Eigen vast id voor de levensbalk (de vijanden gebruiken hun actor+0x60 ; 0xffffffff = leeg vak). */
         constexpr std::uint32_t GaugeId = 0x434f4f50; /* "COOP" */
@@ -196,7 +202,6 @@ namespace coop::partner_ui {
         };
 
         TextTarget s_PauseText { "het pauzemenu", "T_CoopPartner_00", PauseTextId };
-        TextTarget s_ClockText { "de minimap", "T_CoopDist_00", ClockTextId };
 
         /* ---- Pauzemenu : naam en online/offline ---- */
 
@@ -266,20 +271,31 @@ namespace coop::partner_ui {
                 coop::config::g_English, out, sizeof(out));
         }
 
-        bool s_ClockWarned = false;
+        /* Kaartscherm dat ook de minimap is ; de tekst staat in zijn eigen layout en is dus net zo zichtbaar. */
+        struct MapScreen {
+            std::uintptr_t m_Vtable;
+            std::uintptr_t m_Manager;   /* main+... : wijzer naar het object met de stand */
+            std::uintptr_t m_Mode;      /* int in dat object : 0 = minimap, 1 = grote kaart */
+            TextTarget m_Text;
+            bool m_Warned = false;
+        };
 
-        void OnMainScreenClock(std::uintptr_t self) {
-            if (!Enabled() || !HasVtable(self, MainScreenVtable, "MainScreen (klok)", s_ClockWarned))
+        MapScreen s_Map { 0x1ce8298, 0x1e17ef8, 0x848, { "de minimap", "T_CoopDist_00", MinimapTextId } };
+        MapScreen s_DungeonMap { 0x1ce7c18, 0x1e17020, 0xd78, { "de minimap (Titaan/kasteel)", "T_CoopDist_00", MinimapTextId } };
+
+        void OnMap(std::uintptr_t self, MapScreen& map) {
+            if (!Enabled() && map.m_Text.m_Shown[0] == '\0')
                 return;
-            const auto part = Read<std::uintptr_t>(self + 0x36f8);
-            if (!Plausible(part))
+            if (!HasVtable(self, map.m_Vtable, map.m_Text.m_What, map.m_Warned))
                 return;
-            const auto layout = Read<std::uintptr_t>(part + 0x20);
+            const auto layout = Read<std::uintptr_t>(self + 0x30);
             if (!Plausible(layout))
                 return;
-            char text[128];
-            DistanceText(text);
-            s_ClockText.Show(layout, text);
+            char text[128] = {};  /* leeg op de grote kaart */
+            const auto manager = Read<std::uintptr_t>(Base() + map.m_Manager);
+            if (Enabled() && Plausible(manager) && Read<std::int32_t>(manager + map.m_Mode) == 0)
+                DistanceText(text);
+            map.m_Text.Show(layout, text);
         }
 
         /* ---- Levensbalk boven het poppetje van de partner ---- */
@@ -425,10 +441,17 @@ namespace coop::partner_ui {
             }
         };
 
-        HOOK_DEFINE_TRAMPOLINE(ClockUpdateHook) {
+        HOOK_DEFINE_TRAMPOLINE(MapUpdateHook) {
             static void Callback(std::uintptr_t self) {
                 Orig(self);
-                OnMainScreenClock(self);
+                OnMap(self, s_Map);
+            }
+        };
+
+        HOOK_DEFINE_TRAMPOLINE(DungeonMapUpdateHook) {
+            static void Callback(std::uintptr_t self) {
+                Orig(self);
+                OnMap(self, s_DungeonMap);
             }
         };
 
@@ -447,10 +470,11 @@ namespace coop::partner_ui {
 
     void Install() {
         PauseInfoUpdateHook::InstallAtOffset(PauseInfoUpdate);
-        ClockUpdateHook::InstallAtOffset(ClockUpdate);
+        MapUpdateHook::InstallAtOffset(MapUpdate);
+        DungeonMapUpdateHook::InstallAtOffset(DungeonMapUpdate);
         GaugeUpdateHook::InstallAtOffset(GaugeUpdate);
-        Logging.Log("[botw-coop] partner in het spel : hooks geplaatst (pauzemenu main+0x%lx, klok main+0x%lx, levensbalken main+0x%lx)",
-            PauseInfoUpdate, ClockUpdate, GaugeUpdate);
+        Logging.Log("[botw-coop] partner in het spel : hooks geplaatst (pauzemenu main+0x%lx, kaart main+0x%lx en main+0x%lx, levensbalken main+0x%lx)",
+            PauseInfoUpdate, MapUpdate, DungeonMapUpdate, GaugeUpdate);
     }
 
     void OnFrame() {

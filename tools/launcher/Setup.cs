@@ -529,6 +529,7 @@ public sealed class Setup
             lines.Add($"relay={relay}");
         if (!string.IsNullOrEmpty(s.Password))
             lines.Add($"password={s.Password}");
+        lines.AddRange(Experiments.Lines(s));
         var cfg = Path.Combine(target, "romfs", "botw-coop.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(cfg)!);
         File.WriteAllLines(cfg, lines, new UTF8Encoding(false));
@@ -556,11 +557,12 @@ public sealed class Setup
     /// (HELLO &lt;id&gt; &lt;version du protocole&gt; &lt;defi&gt;), puis fermeture sans rien envoyer : le relais
     /// note juste une connexion et un depart. Renvoie un message pour l'utilisateur.
     /// </summary>
-    public static async Task<(bool Ok, string Message)> TestRelayAsync(string address)
+    /// <param name="myMod">Eigen modversie om aan de host door te geven (alleen als gast), of null.</param>
+    public static async Task<ServerInfo> TestRelayAsync(string address, string myMod = null)
     {
         var a = (address ?? "").Trim();
         if (a.Length == 0)
-            return (false, L.T("Vul het adres van de host in.", "Enter the host's address."));
+            return new(false, L.T("Vul het adres van de host in.", "Enter the host's address."));
         var host = a;
         var port = 47800;
         var colon = a.LastIndexOf(':');
@@ -579,26 +581,33 @@ public sealed class Setup
             var hello = await reader.ReadLineAsync(cts.Token) ?? "";
             var parts = hello.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length >= 3 && parts[0] == "HELLO")
-                return (true, L.T($"Server van het spel bereikbaar ({host}:{port}, protocol v{parts[2]}).",
-                    $"Game server reachable ({host}:{port}, protocol v{parts[2]})."));
-            return (false, L.T($"{host}:{port} antwoordt, maar het is niet de server van BOTW Coop.",
+            {
+                // Een server die de 5e waarde niet kent, begrijpt MOD ook niet: dan niets sturen.
+                if (parts.Length >= 5 && PartnerMod.IsVersion(myMod))
+                    await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"MOD {myMod}\n"), cts.Token);
+                return new(true, L.T($"Server van het spel bereikbaar ({host}:{port}, protocol v{parts[2]}).",
+                    $"Game server reachable ({host}:{port}, protocol v{parts[2]})."),
+                    int.TryParse(parts[2], out var protocol) ? protocol : 0,
+                    parts.Length >= 5 && PartnerMod.IsVersion(parts[4]) ? parts[4] : null, parts.Length >= 5);
+            }
+            return new(false, L.T($"{host}:{port} antwoordt, maar het is niet de server van BOTW Coop.",
                 $"{host}:{port} answers, but it is not the BOTW Coop server."));
         }
         catch (OperationCanceledException)
         {
-            return (false, L.T($"Geen antwoord van {host}:{port} binnen 3 s. Controleer het adres, of de host op « Spelen » heeft geklikt, " +
+            return new(false, L.T($"Geen antwoord van {host}:{port} binnen 3 s. Controleer het adres, of de host op « Spelen » heeft geklikt, " +
                            "en of de Windows-firewall van de host Python toestaat (privénetwerk).",
                            $"No answer from {host}:{port} within 3 s. Check the address, whether the host clicked « Play », " +
                            "and whether the host's Windows firewall allows Python (private network)."));
         }
         catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused)
         {
-            return (false, L.T($"{host} weigert de verbinding: de server draait niet. De host moet op « Spelen » klikken.",
+            return new(false, L.T($"{host} weigert de verbinding: de server draait niet. De host moet op « Spelen » klikken.",
                 $"{host} refuses the connection: the server is not running. The host must click « Play »."));
         }
         catch (Exception e)
         {
-            return (false, L.T($"Verbinden met {host}:{port} mislukt: {e.Message}", $"Connecting to {host}:{port} failed: {e.Message}"));
+            return new(false, L.T($"Verbinden met {host}:{port} mislukt: {e.Message}", $"Connecting to {host}:{port} failed: {e.Message}"));
         }
     }
 
@@ -1064,6 +1073,8 @@ public sealed class Setup
     /// <summary>Eerste adres waarop de laatst gestarte server luistert (thuisnetwerk of 127.0.0.1), voor de testmaat.</summary>
     public string RelayIp { get; private set; }
 
+    public static string RelayLogPath => Path.Combine(Work, "relais.log");
+
     public Process StartRelay(Settings s, string modDirOverride = null)
     {
         var python = Path.Combine(Work, "python", "python.exe");
@@ -1077,7 +1088,7 @@ public sealed class Setup
         var vpn = s.UseVpn && !s.LocalDuo ? VpnAddress() : null;
         var hosts = vpn == null ? ip : $"{ip},{vpn}";
         Directory.CreateDirectory(Path.GetDirectoryName(CoopSavePath)!);
-        var args = $"-I \"{relay}\" --host {hosts} --state \"{CoopSavePath}\" --log \"{Path.Combine(Work, "relais.log")}\"";
+        var args = $"-I \"{relay}\" --host {hosts} --state \"{CoopSavePath}\" --log \"{RelayLogPath}\"";
         // Journal SQLite des transferts d'objets, a cote de la partie coop (relais plus ancien : absent).
         if (File.Exists(Path.Combine(Path.GetDirectoryName(relay)!, "coop_ledger.py")))
             args += $" --ledger \"{CoopLedgerPath}\"";
@@ -1288,11 +1299,11 @@ public sealed class Setup
             return StartLoggedGame(startInfo, s, edenData, who, "eden", s.EdenImmediatePresent ? RestorePresent : null);
         }
         _log(who == null ? L.T("Ryujinx starten…", "Starting Ryujinx…") : L.T($"Ryujinx starten ({who})…", $"Starting Ryujinx ({PlayerLabel(who)})…"));
-        if (openGui && RyujinxProfiles.RyujinxRunning())
-            throw new InvalidOperationException(L.T("Ryujinx is al open. Sluit Ryujinx eerst en klik dan opnieuw op « Ryujinx openen ».",
-                "Ryujinx is already open. Close Ryujinx first, then click « Open Ryujinx » again."));
         // Eerst het profiel controleren: zonder het co-op-profiel start er niets (anders speel je op je eigen save).
         var isMainPlayer = rootDataDir == null || Path.GetFullPath(rootDataDir) != Path.GetFullPath(Player2DataDir);
+        // Een open Ryujinx kan het gekozen profiel intussen veranderen: dan start er niets (speler 2 start wel naast speler 1).
+        if (isMainPlayer && RyujinxProfiles.RyujinxRunning(s.RyujinxExe))
+            throw new InvalidOperationException(RyujinxProfiles.AlreadyOpenMessage);
         if (isMainPlayer)
             RyujinxProfiles.CheckCoopProfile(s, s.RyujinxDataDir(rootDataDir));
         var generation = Interlocked.Increment(ref RyujinxSession.Generation);
@@ -1397,6 +1408,35 @@ public sealed class Setup
         return p;
     }
 
+    /// <summary>De regels van botw-coop.txt met de keuzes van deze speler: oude weg, nieuwe erbij (bij elke start).</summary>
+    internal static List<string> PlayerLines(IEnumerable<string> old, Settings settings)
+    {
+        var lines = old.Where(line =>
+            !line.StartsWith("desktop_hud_port=", StringComparison.Ordinal)
+            && !line.StartsWith("nickname_hex=", StringComparison.Ordinal)
+            && !line.StartsWith("dialogue=", StringComparison.Ordinal)
+            && !line.StartsWith("pvp=", StringComparison.Ordinal)
+            && !line.StartsWith("share_armor=", StringComparison.Ordinal)
+            && !line.StartsWith("tp_consent=", StringComparison.Ordinal)
+            && !line.StartsWith("lang=", StringComparison.Ordinal)
+            && !line.StartsWith("share_rupees=", StringComparison.Ordinal)
+            && !line.StartsWith("partner_hud_ingame=", StringComparison.Ordinal)
+            && !line.StartsWith("starter_kit=", StringComparison.Ordinal)
+            && !Experiments.IsLine(line)).ToList();
+        lines.Add($"dialogue={Math.Clamp(settings.DialogueMode, 0, 2)}");
+        lines.Add($"pvp={(settings.Pvp ? 1 : 0)}");
+        lines.Add($"share_armor={(settings.ShareArmor ? 1 : 0)}");
+        lines.Add($"tp_consent={(settings.TpConsent ? 1 : 0)}");
+        lines.Add($"share_rupees={(settings.ShareRupees ? 1 : 0)}");
+        lines.Add($"partner_hud_ingame={(settings.PartnerHudInGame ? 1 : 0)}");
+        // Startpakket is een ontwikkelaarsoptie: alleen met ontwikkelaarsmodus aan.
+        lines.Add($"starter_kit={(settings.DeveloperMode && settings.StarterKit ? 1 : 0)}");
+        // Taal van de meldingen in het spel volgt de launcher (NL | EN).
+        lines.Add($"lang={(L.En ? "en" : "nl")}");
+        lines.AddRange(Experiments.Lines(settings));
+        return lines;
+    }
+
     void StartWithPartnerHud(Process emulator, Settings settings, string dataDir, string who)
     {
         UdpClient receiver = null;
@@ -1409,27 +1449,7 @@ public sealed class Setup
         {
             try
             {
-                var lines = File.ReadAllLines(config).Where(line =>
-                    !line.StartsWith("desktop_hud_port=", StringComparison.Ordinal)
-                    && !line.StartsWith("nickname_hex=", StringComparison.Ordinal)
-                    && !line.StartsWith("dialogue=", StringComparison.Ordinal)
-                    && !line.StartsWith("pvp=", StringComparison.Ordinal)
-                    && !line.StartsWith("share_armor=", StringComparison.Ordinal)
-                    && !line.StartsWith("tp_consent=", StringComparison.Ordinal)
-                    && !line.StartsWith("lang=", StringComparison.Ordinal)
-                    && !line.StartsWith("share_rupees=", StringComparison.Ordinal)
-                    && !line.StartsWith("partner_hud_ingame=", StringComparison.Ordinal)
-                    && !line.StartsWith("starter_kit=", StringComparison.Ordinal)).ToList();
-                lines.Add($"dialogue={Math.Clamp(settings.DialogueMode, 0, 2)}");
-                lines.Add($"pvp={(settings.Pvp ? 1 : 0)}");
-                lines.Add($"share_armor={(settings.ShareArmor ? 1 : 0)}");
-                lines.Add($"tp_consent={(settings.TpConsent ? 1 : 0)}");
-                lines.Add($"share_rupees={(settings.ShareRupees ? 1 : 0)}");
-                lines.Add($"partner_hud_ingame={(settings.PartnerHudInGame ? 1 : 0)}");
-                // Startpakket is een ontwikkelaarsoptie: alleen met ontwikkelaarsmodus aan.
-                lines.Add($"starter_kit={(settings.DeveloperMode && settings.StarterKit ? 1 : 0)}");
-                // Taal van de meldingen in het spel volgt de launcher (NL | EN).
-                lines.Add($"lang={(L.En ? "en" : "nl")}");
+                var lines = PlayerLines(File.ReadAllLines(config), settings);
                 if (enableHud)
                 {
                     receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));

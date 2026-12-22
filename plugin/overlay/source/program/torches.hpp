@@ -11,12 +11,16 @@
  * - chacun suit ses torches d'enigme a moins de 60 m. TRCH <HashId> annonce un allumage, TROF <HashId> une extinction.
  * - les routines de chimie du jeu allument ou eteignent la forme de la torche, avec la couleur de son materiau. L'IA
  *   reagit a la flamme comme lors d'un changement local. Une transition appliquee pour le partenaire ne lui est pas renvoyee.
+ * - houtvuren (FireWood) en vuurstandaards (*TorchStand*) uit de kaart : zelfde TRCH, alleen het aansteken (torches.cpp,
+ *   IsFireplace) ; fire=0 of torch=0 zet dat uit.
  */
 namespace coop::torches {
 
     struct Msg {
         std::uint32_t m_Hash = 0;
         bool          m_Lit = true;
+        bool          m_Fireplace = false; /* verzenden : TRCH <HashId> 1, de relay onthoudt alleen die */
+        bool          m_Stored = false;    /* ontvangen : door de relay onthouden, dus misschien nog niet geladen hier */
         std::uint64_t m_Frame = 0; /* image du jeu a l'envoi ; a la reception, image de reception */
     };
 

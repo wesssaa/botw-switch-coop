@@ -18,6 +18,9 @@ namespace coop::enemy_life {
     /* A appeler une fois par image depuis le fil du jeu. */
     void OnFrame();
 
+    /* Vijand zonder kaartnummer (night_enemies.hpp) : dit nummer hoort niet meer bij zijn acteur. Fil du jeu. */
+    void Forget(std::uint32_t hashId);
+
     /* Outil de test : enleve `amount` points de vie a l'ennemi de carte actif le plus proche. */
     void DebugHurtNearest(int amount);
     /* Outil de test : ennemis actifs a moins de radius m mis a value points de vie (1, ou 0 pour essayer la mort). */
@@ -97,6 +100,10 @@ namespace coop::enemy_life {
         int           m_FromId = 0;
         int           m_Slot = 0;   /* 0 ou 1 */
         char          m_Name[48] = {};
+        /* Waar : bericht EWNT <hash> <reeks> <slot> <baas>, alleen voor de server. Onze kopie volgt de partner, maar dit
+           wilde onze eigen AI doen : zo weet de server of de vijand ook ons gezien heeft (relay.py, AGGRO_RULES). */
+        bool          m_Want = false;
+        bool          m_Boss = false; /* aggro_rules::IsHeavyBoss */
     };
 
     class SeqQueue {
@@ -146,6 +153,8 @@ namespace coop::enemy_life {
      * nog even moet blijven staan om zelf te sterven en haar buit te laten vallen. Fil du jeu (objects.cpp).
      */
     bool KeepForLoot(const coop::game::ActorInfo& info, std::uint64_t ageFrames);
+    /* Waar als onze vijanden nu niet bewegen (menu, tussenfilm, game over, spel hangt). Elke draad. */
+    bool WorldStopped();
     /* Een vlag van de bloedmaan is teruggezet : verslagen vijanden mogen weer buit geven. Fil du jeu (flags.cpp). */
     void OnBloodMoon();
 

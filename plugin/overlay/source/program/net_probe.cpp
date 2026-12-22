@@ -14,11 +14,15 @@
 #include "horse.hpp"
 #include "weapons.hpp"
 #include "bombs.hpp"
+#include "campfire.hpp"
 #include "fire.hpp"
+#include "night_enemies.hpp"
+#include "night_rules.hpp"
 #include "ice.hpp"
 #include "switches.hpp"
 #include "vanish.hpp"
 #include "torches.hpp"
+#include "trees.hpp"
 #include "gyro.hpp"
 #include "switch_ai.hpp"
 #include "champion_fx.hpp"
@@ -343,6 +347,7 @@ namespace coop::net_probe {
             coop::vehicle::g_Remote.Store(coop::vehicle::Pose {});
             coop::vehicle::g_RemoteParked.Store(coop::vehicle::Parked {});
             coop::horse::g_Remote.Store(coop::horse::Pose {});
+            coop::horse::g_RemoteParked.Store(coop::horse::Parked {});
 #if defined(COOP_TEST_RUTA) && defined(COOP_REMOTE_PAD)
             coop::ruta_telemetry::g_Enabled.store(false, std::memory_order_relaxed);
 #endif
@@ -667,11 +672,18 @@ namespace coop::net_probe {
                     m.m_Frame = coop::vanish::g_GameFrame.load(std::memory_order_relaxed); /* date de reception (relecture Codex) */
                     coop::vanish::g_Incoming.Push(m);
                 }
+            } else if (std::strncmp(line, "TREE ", 5) == 0) {
+                /* Boom omgehakt bij de partner, of eerder in deze sessie (id 0) : HashId, valrichting (trees.hpp). */
+                coop::trees::Msg m;
+                if (std::sscanf(line, "TREE %d %x %f %f %f", &id, &m.m_Hash, &m.m_Dir[0], &m.m_Dir[1], &m.m_Dir[2]) == 5
+                    && std::isfinite(m.m_Dir[0]) && std::isfinite(m.m_Dir[1]) && std::isfinite(m.m_Dir[2]))
+                    coop::trees::g_Incoming.Push(m);
             } else if (std::strncmp(line, "TRCH ", 5) == 0 || std::strncmp(line, "TROF ", 5) == 0) {
                 /* Allumage TRCH ou extinction TROF d'une torche d'enigme : HashId. */
                 coop::torches::Msg m;
                 if (std::sscanf(line + 5, "%d %x", &id, &m.m_Hash) == 2 && m.m_Hash != 0) {
                     m.m_Lit = line[2] == 'C';
+                    m.m_Stored = id == 0;
                     m.m_Frame = coop::torches::g_GameFrame.load(std::memory_order_relaxed); /* date de reception */
                     coop::torches::g_Incoming.Push(m);
                 }
@@ -805,6 +817,17 @@ namespace coop::net_probe {
                     st.m_Alive = alive;
                     coop::ice::g_Remote[slot].Store(st);
                 }
+            } else if (std::strncmp(line, "CAMP ", 5) == 0) {
+                /* Zelfgelegd kampvuur van de partner (campfire.hpp). */
+                int slot = -1, end = 0;
+                coop::campfire::Fire f;
+                char sourceStage[64];
+                if (std::sscanf(line, "CAMP %d %d %u %u %f %f %f %63s %n", &id, &slot, &f.m_Serial, &f.m_State, &f.m_Pos[0],
+                        &f.m_Pos[1], &f.m_Pos[2], sourceStage, &end) == 8 && line[end] == '\0'
+                    && Live() && slot >= 0 && slot < coop::campfire::Slots && f.m_Serial != 0 && f.m_State <= coop::campfire::State_Burning
+                    && std::fabs(f.m_Pos[0]) <= 20000.0f && std::fabs(f.m_Pos[1]) <= 20000.0f && std::fabs(f.m_Pos[2]) <= 20000.0f
+                    && (f.m_Scope = ScopeFromPeer(id, sourceStage)).m_PeerTrack != 0)
+                    coop::campfire::g_Remote[slot].Store(f);
             } else if (std::strncmp(line, "FIRE ", 5) == 0) {
                 /* Depart de feu du partenaire (fire.hpp, NOTES 6.24) : type de projectile, position monde bornee comme BOMB. */
                 unsigned kind = 0;
@@ -820,6 +843,18 @@ namespace coop::net_probe {
                     e.m_Kind = kind;
                     coop::fire::g_Incoming.Push(e);
                 }
+            } else if (std::strncmp(line, "ESPN ", 5) == 0) {
+                /* Vijand zonder kaartnummer bij de partner (night_enemies.hpp) : nummer, naam, staat, leven, wereldmatrix. */
+                coop::night_enemies::Msg e;
+                float* o = e.m_Mtx;
+                char sourceStage[64];
+                int end = 0;
+                if (std::sscanf(line, "ESPN %d %x %47s %u %d %f %f %f %f %f %f %f %f %f %f %f %f %63s %n", &id, &e.m_Number, e.m_Name,
+                        &e.m_State, &e.m_Life, &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &o[6], &o[7], &o[8], &o[9], &o[10], &o[11],
+                        sourceStage, &end) == 18 && line[end] == '\0'
+                    && Live() && coop::night_rules::ValidMessage(id, e.m_Number, e.m_Name, e.m_State, e.m_Life) && SaneMtx(o, 20000.0f)
+                    && (e.m_Scope = ScopeFromPeer(id, sourceStage)).m_PeerTrack != 0)
+                    coop::night_enemies::g_Incoming.Push(e);
             } else if (std::strncmp(line, "WPN ", 4) == 0) {
                 /* Objet porte par le partenaire : emplacement, CRC32 du nom, matrice 3x4 dans son repere (weapons.hpp). */
                 int slot = -1;
@@ -867,6 +902,21 @@ namespace coop::net_probe {
                     if (coop::horse::Valid(p.m_Look) && (v[0] == 0 || SaneMtx(o, 10.0f)))
                         coop::horse::g_Remote.Store(p);
                 }
+            } else if (std::strncmp(line, "HPRK ", 5) == 0) {
+                /* Achtergelaten paard van de partner : uiterlijk, matrix 3x4 in de wereld, scene (horse.hpp). */
+                coop::horse::Parked p;
+                float* o = p.m_Mtx;
+                unsigned v[5] = {};
+                char sourceStage[64];
+                int end = 0;
+                if (std::sscanf(line, "HPRK %d %x %x %x %x %x %f %f %f %f %f %f %f %f %f %f %f %f %63s %n", &id, &v[0], &v[1], &v[2], &v[3], &v[4],
+                        &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &o[6], &o[7], &o[8], &o[9], &o[10], &o[11], sourceStage, &end) == 19
+                    && line[end] == '\0' && Live() && SaneMtx(o, 20000.0f)
+                    && coop::horse::Valid(p.m_Look = coop::horse::Look { v[0], v[1], v[2], v[3], v[4] })
+                    && (p.m_Scope = ScopeFromPeer(id, sourceStage)).m_PeerTrack != 0) {
+                    p.m_TimeMs = coop::clock::NowMs();
+                    coop::horse::g_RemoteParked.Store(p);
+                }
             } else if (std::sscanf(line, "STATEEND %d", &id) == 1) {
                 Logging.Log("[botw-coop] net: volledige status ontvangen van de server (%d vlaggen in zijn geheugen)", id);
             } else if (unsigned flagHash = 0, flagValue = 0; std::sscanf(line, "FLAG %d %x %u", &id, &flagHash, &flagValue) == 3
@@ -874,7 +924,7 @@ namespace coop::net_probe {
                 /* FLAGR : drapeau « lune de sang ». Sa mise a 1 s'applique comme les autres ;
                    sa remise a zero chez un autre joueur ne change rien ici (decision D6). */
                 if (flagValue == 1)
-                    coop::flags::g_Incoming.Push({ flagHash, coop::flags::Change_Set });
+                    coop::flags::g_Incoming.Push({ flagHash, coop::flags::Change_Set, id == 0 });
             } else if (coop::enemy_life::PosMsg pm; std::sscanf(line, "EMTX %d %x %f %f %f %f %f %f %f %f %f %f %f %f %f %n", &pm.m_FromId, &pm.m_Hash, &pm.m_Dist,
                            &pm.m_Mtx[0], &pm.m_Mtx[1], &pm.m_Mtx[2], &pm.m_Mtx[3], &pm.m_Mtx[4], &pm.m_Mtx[5], &pm.m_Mtx[6], &pm.m_Mtx[7],
                            &pm.m_Mtx[8], &pm.m_Mtx[9], &pm.m_Mtx[10], &pm.m_Mtx[11], &enemyStageAt) == 15) {
@@ -998,7 +1048,7 @@ namespace coop::net_probe {
             } else if (unsigned long padButtons = 0; std::sscanf(line, "PAD %d %lx %d %d %d", &id, &padButtons, &m_lx, &m_ly, &m_ms) == 5) {
                 /* Outil de test : commande de manette venant du pilote. */
                 const auto received = coop::clock::NowUs();
-                if (padButtons == (1ul << 50))
+                if (padButtons == (1ul << 50) && m_lx == 0 && m_ly == 0)  /* met een plek erbij : reis (input_inject.cpp) */
                     coop::vehicle::g_TestSpawn.fetch_add(1, std::memory_order_release);
                 else
                 coop::session::g_RemotePad.Write(padButtons, m_lx, m_ly,
@@ -1042,10 +1092,16 @@ namespace coop::net_probe {
                 }
             } else if (std::strcmp(line, "WELCOME") == 0) {
                 /* Mot de passe accepte (ou relais sans mot de passe) : on entre dans la session. */
+                coop::transfers::DropQuickOutgoing(); /* kan sinds de vorige ronde gevuld zijn */
                 s_Joined = true;
                 coop::rupees::OnConnected();
                 s_RefusedShown = false;
                 s_DeniedShown = false;
+                constexpr char wants[] = "CAP WANT 1\n"; /* wij melden wat gevolgde vijanden willen (EWNT) */
+                if (coop::config::g_EnemyAnim != 0 && !SendAll(s_Fd, wants, sizeof(wants) - 1)) {
+                    Disconnect("echec d'envoi");
+                    return;
+                }
                 if (coop::config::g_BeastEyes) {
                     constexpr char request[] = "CAP BEAST 1\n";
                     if (!SendAll(s_Fd, request, sizeof(request) - 1)) {
@@ -1109,6 +1165,7 @@ namespace coop::net_probe {
                 if (!SendAll(s_Fd, auth, 70))
                     Disconnect("echec d'envoi");
             } else if (std::sscanf(line, "BYE %d", &id) == 1) {
+                g_Byes[id & 15].fetch_add(1);
                 if (s_NicknameFrom == id)
                     SetNickname(0, nullptr);
                 if (id == coop::status::g_RemoteLifeFrom.load())
@@ -1118,6 +1175,7 @@ namespace coop::net_probe {
                     coop::vehicle::g_Remote.Store(coop::vehicle::Pose {});
                     coop::vehicle::g_RemoteParked.Store(coop::vehicle::Parked {});
                     coop::horse::g_Remote.Store(coop::horse::Pose {});
+                    coop::horse::g_RemoteParked.Store(coop::horse::Parked {});
                     coop::status::g_RemoteRevivedAt.store(0);
                     char msg[48];
                     std::snprintf(msg, sizeof(msg), Tr("%s is weg", "%s left"), Name(id).c);
@@ -1619,11 +1677,16 @@ namespace coop::net_probe {
                 /* Snel geven (GIVE, GIVR, GIVD, transfers.cpp) : ook zonder logboek. */
                 if (Live()) {
                     char give[176];
-                    while (coop::transfers::PopQuickOutgoing(give, sizeof(give)))
-                        if (!SendAll(s_Fd, give, std::strlen(give))) {
+                    while (coop::transfers::PopQuickOutgoing(give, sizeof(give))) {
+                        const bool ok = SendAll(s_Fd, give, std::strlen(give));
+                        coop::transfers::QuickSent(give, ok);
+                        if (!ok) {
                             Disconnect("echec d'envoi");
                             break;
                         }
+                    }
+                } else {
+                    coop::transfers::DropQuickOutgoing(); /* besluit van tijdens het verbreken : terug naar de gever */
                 }
 
                 /* Repas partages (status.hpp). */
@@ -1721,6 +1784,27 @@ namespace coop::net_probe {
                     }
                 }
 
+                /* Achtergelaten paard (horse.hpp) : net zo, maar een lopend paard hoogstens 5x per s. */
+                if (canSendSpatial && Live()) {
+                    static coop::horse::Parked s_SentHorse;
+                    coop::horse::Parked p;
+                    if (coop::horse::g_LocalParked.TryLoad(p) && p.m_Scope.m_StageRevision == spatialStage.m_Revision) {
+                        const coop::horse::Look& l = p.m_Look;
+                        const std::uint64_t since = coop::clock::NowMs() - s_SentHorse.m_TimeMs;
+                        if (l != s_SentHorse.m_Look
+                            || (l.m_Body != 0 && (since >= 1000 || (since >= 180 && MtxChanged(p.m_Mtx, s_SentHorse.m_Mtx))))) {
+                            char head[64], parked[320];
+                            std::snprintf(head, sizeof(head), "HPRK %x %x %x %x %x", static_cast<unsigned>(l.m_Body), static_cast<unsigned>(l.m_Coat),
+                                static_cast<unsigned>(l.m_Mane), static_cast<unsigned>(l.m_Saddle), static_cast<unsigned>(l.m_Reins));
+                            const int len = FormatParked(parked, sizeof(parked), head, p.m_Mtx, spatialStage.m_Key);
+                            if (len > 0 && len < static_cast<int>(sizeof(parked)) && !SendAll(s_Fd, parked, static_cast<std::size_t>(len)))
+                                Disconnect("echec d'envoi");
+                            p.m_TimeMs = coop::clock::NowMs();
+                            s_SentHorse = p;
+                        }
+                    }
+                }
+
                 MaybeFastStep(2);
 
                 /* Bombes de la tablette (bombs.hpp) : a chaque envoi quand il y en a une et pendant 2 s apres sa
@@ -1802,6 +1886,32 @@ namespace coop::net_probe {
                     }
                 }
 
+                /* Zelfgelegde kampvuren (campfire.hpp) : bij een verandering en elke seconde, "weg" nog ~2 s. */
+                if (canSendSpatial && Live()) {
+                    static std::uint32_t s_CampSerial[coop::campfire::Slots] = {}, s_CampState[coop::campfire::Slots] = {};
+                    static int s_CampGone[coop::campfire::Slots] = {};
+                    for (int k = 0; k < coop::campfire::Slots && Live(); k++) {
+                        coop::campfire::Fire f;
+                        if (!coop::campfire::g_Local[k].TryLoad(f) || f.m_Serial == 0 || f.m_Scope.m_StageRevision != spatialStage.m_Revision)
+                            continue;
+                        const bool changed = f.m_Serial != s_CampSerial[k] || f.m_State != s_CampState[k];
+                        s_CampSerial[k] = f.m_Serial;
+                        s_CampState[k] = f.m_State;
+                        if (f.m_State != coop::campfire::State_Gone || changed)
+                            s_CampGone[k] = 0;
+                        else
+                            s_CampGone[k]++;
+                        if (s_CampGone[k] > 20 || (!changed && tick % 10 != 3))
+                            continue;
+                        char camp[160];
+                        const int len = std::snprintf(camp, sizeof(camp), "CAMP %d %u %u %.3f %.3f %.3f %s\n", k,
+                            static_cast<unsigned>(f.m_Serial), static_cast<unsigned>(f.m_State), static_cast<double>(f.m_Pos[0]),
+                            static_cast<double>(f.m_Pos[1]), static_cast<double>(f.m_Pos[2]), spatialStage.m_Key);
+                        if (len > 0 && len < static_cast<int>(sizeof(camp)) && !SendAll(s_Fd, camp, static_cast<std::size_t>(len)))
+                            Disconnect("verzenden mislukt");
+                    }
+                }
+
                 /* Objets detruits (vanish.hpp, NOTES 6.28) : envoyes des qu'ils sont en file, jetes apres 3 s. */
                 {
                     coop::vanish::Msg vm;
@@ -1815,6 +1925,20 @@ namespace coop::net_probe {
                     }
                 }
 
+                /* Omgehakte bomen (trees.hpp). */
+                {
+                    coop::trees::Msg tm;
+                    while (Live() && coop::trees::g_Outgoing.Pop(tm)) {
+                        if (!inGame || coop::vanish::g_GameFrame.load(std::memory_order_relaxed) - tm.m_Frame > coop::vanish::MaxAgeFrames)
+                            continue;
+                        char tl[64];
+                        const int len = std::snprintf(tl, sizeof(tl), "TREE %08x %.3f %.3f %.3f\n", tm.m_Hash,
+                            static_cast<double>(tm.m_Dir[0]), static_cast<double>(tm.m_Dir[1]), static_cast<double>(tm.m_Dir[2]));
+                        if (len > 0 && len < static_cast<int>(sizeof(tl)) && !SendAll(s_Fd, tl, static_cast<std::size_t>(len)))
+                            Disconnect("verzenden mislukt");
+                    }
+                }
+
                 /* Etats des torches d'enigme : envoyes des qu'ils sont en file, jetes apres 3 s. */
                 {
                     coop::torches::Msg tm;
@@ -1822,7 +1946,8 @@ namespace coop::net_probe {
                         if (!inGame || coop::torches::g_GameFrame.load(std::memory_order_relaxed) - tm.m_Frame > coop::torches::MaxAgeFrames)
                             continue;
                         char tl[32];
-                        const int len = std::snprintf(tl, sizeof(tl), "%s %08x\n", tm.m_Lit ? "TRCH" : "TROF", tm.m_Hash);
+                        const int len = std::snprintf(tl, sizeof(tl), "%s %08x%s\n", tm.m_Lit ? "TRCH" : "TROF", tm.m_Hash,
+                            tm.m_Lit && tm.m_Fireplace ? " 1" : "");
                         if (len > 0 && len < static_cast<int>(sizeof(tl)) && !SendAll(s_Fd, tl, static_cast<std::size_t>(len)))
                             Disconnect("echec d'envoi");
                     }
@@ -1950,6 +2075,26 @@ namespace coop::net_probe {
                     }
                 }
 
+                /* Vijanden zonder kaartnummer (night_enemies.hpp). */
+                {
+                    coop::night_enemies::Msg ne;
+                    while (Live() && coop::night_enemies::g_Outgoing.Pop(ne)) {
+                        if (!canSendSpatial || ne.m_Scope.m_StageRevision != spatialStage.m_Revision
+                            || coop::clock::NowMs() - ne.m_TimeMs > coop::night_enemies::MaxAgeMs)
+                            continue;
+                        const float* m = ne.m_Mtx;
+                        char nl[384];
+                        const int len = std::snprintf(nl, sizeof(nl),
+                            "ESPN %08x %s %u %d %.4f %.4f %.4f %.3f %.4f %.4f %.4f %.3f %.4f %.4f %.4f %.3f %s\n", ne.m_Number, ne.m_Name,
+                            ne.m_State, ne.m_Life, static_cast<double>(m[0]), static_cast<double>(m[1]), static_cast<double>(m[2]),
+                            static_cast<double>(m[3]), static_cast<double>(m[4]), static_cast<double>(m[5]), static_cast<double>(m[6]),
+                            static_cast<double>(m[7]), static_cast<double>(m[8]), static_cast<double>(m[9]), static_cast<double>(m[10]),
+                            static_cast<double>(m[11]), spatialStage.m_Key);
+                        if (len > 0 && len < static_cast<int>(sizeof(nl)) && !SendAll(s_Fd, nl, static_cast<std::size_t>(len)))
+                            Disconnect("echec d'envoi");
+                    }
+                }
+
                 MaybeFastStep(4);
 
                 /* Etat du monde : une fois par seconde (heure, jours, meteo). */
@@ -2017,10 +2162,23 @@ namespace coop::net_probe {
                     if (used > 0 && !SendAll(s_Fd, flagBuf, used))
                         Disconnect("echec d'envoi");
                 }
+                static bool haltSent = false; /* de server begint bij elke verbinding met "bezig" */
                 if (!Live()) {
+                    haltSent = false;
                     /* Zonder verbinding niet bewaren : na het herverbinden kreeg de partner anders seconden oude plaatsen. */
                     coop::enemy_life::PosMsg stale;
                     for (int n = 0; n < 256 && coop::enemy_life::g_PosOutgoing.Pop(stale); n++) { }
+                    coop::enemy_life::SeqMsg staleSeq; /* de server zou een oude aanval als nieuw zien */
+                    for (int n = 0; n < 256 && coop::enemy_life::g_SeqOutgoing.Pop(staleSeq); n++) { }
+                }
+                if (Live()) {
+                    /* Menu, tussenfilm of game over : de server geeft onze vijanden aan een speler die wel bezig is. */
+                    if (const bool halted = coop::enemy_life::WorldStopped(); halted != haltSent) {
+                        if (SendAll(s_Fd, halted ? "EHLT 1\n" : "EHLT 0\n", 7))
+                            haltSent = halted;
+                        else
+                            Disconnect("echec d'envoi");
+                    }
                 }
                 if (Live()) {
                     /* Positions d'ennemis : au plus 12 par passe (~200 octets chacune). */
@@ -2047,8 +2205,9 @@ namespace coop::net_probe {
                     for (int n = 0; n < 8 && used + 80 < sizeof(posBuf) && coop::enemy_life::g_SeqOutgoing.Pop(sm); n++) {
                         if (!canSendSpatial || sm.m_StageRevision != spatialStage.m_Revision)
                             continue;
-                        used += static_cast<std::size_t>(std::snprintf(posBuf + used, sizeof(posBuf) - used,
-                            "EAS %08x %s %d\n", sm.m_Hash, sm.m_Name, sm.m_Slot));
+                        used += static_cast<std::size_t>(sm.m_Want
+                            ? std::snprintf(posBuf + used, sizeof(posBuf) - used, "EWNT %08x %s %d %d\n", sm.m_Hash, sm.m_Name, sm.m_Slot, sm.m_Boss)
+                            : std::snprintf(posBuf + used, sizeof(posBuf) - used, "EAS %08x %s %d\n", sm.m_Hash, sm.m_Name, sm.m_Slot));
                     }
                     /* Cinematiques demarrees chez nous (DEMO). */
                     coop::cutscene::Demo dm;

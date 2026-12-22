@@ -8,7 +8,7 @@
 #include "session.hpp"
 
 /*
- * Wanneer mag iets dat de partner liet staan (vehicle.cpp) hier te zien zijn ? Een Gate per voorwerp, alleen spelthread.
+ * Wanneer mag iets dat de partner liet staan (motor : vehicle.cpp, paard : horse.cpp) hier te zien zijn ? Een Gate per voorwerp, alleen spelthread.
  */
 namespace coop::parked {
 

@@ -47,6 +47,17 @@ namespace coop::game {
      */
     bool IsWorldReady();
 
+    /* Waarom het spel stilstaat, een bit per reden (main+0x1e1611c) ; 0 als het loopt. 1 en 2 : menuschermen ;
+       9 : de grond om Link is nog niet geladen (main+0xc43cbc vraagt dat aan main+0x10b7a40). Speldraad. */
+    constexpr std::uint32_t PauseMenu = (1u << 1) | (1u << 2);
+    constexpr std::uint32_t PauseGroundLoading = 1u << 9;
+    std::uint32_t PauseReasons();
+    /* Laat het spel de wereld rond `pos` laden in plaats van rond de camera. Elk beeld herhalen : na 8 beelden zonder
+       herhaling volgt de lader vanzelf weer de camera. Speldraad ; false als het nu niet kan. */
+    bool SteerWorldLoader(const float pos[3]);
+    /* De gewone bodem (terreintegels) rond `pos` is geladen en staat in de natuurkunde. Speldraad. */
+    bool IsTerrainReady(const float pos[3]);
+
     /* Scene chargee (MainField ou type/nom), lisible de tout fil. False et chaine
        vide si le monde n'est pas pret ou si la scene n'est pas encore stable. */
     bool ReadStageKey(char (&out)[64]);
@@ -164,6 +175,8 @@ namespace coop::game {
 
     /* BaseProc::mState (0 Init, 1 Calc, 2 Sleep, 3 Delete), -1 si inconnu. */
     int GetActorState(std::uintptr_t actor);
+    /* BaseProc::mId, een volgnummer per acteur ; 0 = onbekend. */
+    std::uint32_t GetActorId(std::uintptr_t actor);
 
     /* Acteur associe a la poignee une fois sa creation terminee, sinon 0. */
     std::uintptr_t GetReadyActor(const ActorHandle& handle);
@@ -229,6 +242,12 @@ namespace coop::game {
     bool SetOnOffSwitch(std::uintptr_t ai, int idx);
     /* Allumage ou extinction de la forme chimique d'une torche d'enigme, sur le fil du jeu. */
     bool SetSwitchTorchFire(std::uintptr_t actor, bool lit);
+    /* Brandt de chemische vorm van deze acteur (houtvuur, vuurstandaard) : 1 ja, 0 nee, <0 geen vorm of onleesbaar.
+       Alleen voor een actieve acteur (GetActorState 1). Fil du jeu. */
+    int GetActorBurning(std::uintptr_t actor);
+    /* Staat Link op een vlot ? Bit 1 van Player+0xc99, de waarde die het spel zelf voor "isOnRaft" gebruikt
+       (main+0xcc25e8). 1 ja, 0 nee, <0 onleesbaar. Fil du jeu. */
+    int IsPlayerOnRaft(std::uintptr_t player);
     /* Labyrinthe gyroscopique (acteur DungeonRotateTagGyro, NOTES 6.31) : action DungeonRotateGyro de l'acteur, 0 si
        introuvable ; *active = l'action est l'enfant courant (le joueur local tient le terminal). Fil du jeu. */
     std::uintptr_t FindGyroAction(std::uintptr_t actor, bool* active);
@@ -283,6 +302,10 @@ namespace coop::game {
     /* Ecrit cette meme valeur (meme pointeur rendu par getLife). value > 0. Fil du jeu. */
     bool SetActorLifeValue(std::uintptr_t actor, int value);
 
+    /* Laat een boom uit de kaart omvallen door de routine van het spel zelf (leven op 0), met stam en stronk. Spelthread,
+       alleen voor een actieve acteur. 1 = gevraagd, 0 = viel al, < 0 = kan niet. checkOnly : alleen kijken, niets wijzigen. */
+    int FellTree(std::uintptr_t actor, bool checkOnly = false);
+
     /* Bonus d'une arme (WeaponModifierInfo du jeu) : bits WeaponModifier, valeur. flags = 0 : aucun. */
     struct WeaponBonus {
         std::uint32_t m_Flags = 0;
@@ -315,6 +338,10 @@ namespace coop::game {
        apres chaque ajout. A appeler apres avoir modifie un objet de l'inventaire. Fil du jeu. */
     bool SavePouchToGameData();
 
+    /* Uitgeruste stapel (pijlen) met `count` verkleinen ; removeItem slaat die over. Er blijft er minstens een over,
+       anders onwaar en niets veranderd. Daarna SavePouchToGameData. Fil du jeu. */
+    bool ReduceEquippedStack(const char* name, int count);
+
     /* Retire un exemplaire de l'objet `name` de l'inventaire (PauseMenuDataMgr::removeItem : un de moins pour
        une pile, sinon l'objet). target != 0 (arme) : c'est cet objet-la qui part ; false s'il est equipe ou
        introuvable. before / after : nombre d'entrees de la liste. Fil du jeu. */
@@ -340,6 +367,10 @@ namespace coop::game {
 
     /* Etat de l'ecran de carte. Peut rester actif quand la simulation a repris. */
     bool IsMapScreenActive();
+
+    /* Kaart echt open : het scherm staat aan en het spel staat stil voor een menu. Na een reis kan het scherm op
+       "gaat dicht" blijven staan terwijl de speler gewoon speelt. */
+    bool IsMapScreenOpen();
 
     /* Actualise une tour (1 a 15) dans le gestionnaire de carte apres sa mise a jour GameData. */
     void RevealMapTower(int number);
@@ -376,6 +407,19 @@ namespace coop::game {
 
     /* Nom d'un acteur (BaseProc::mName), ou "" si le pointeur de chaine est invalide. */
     const char* GetActorName(std::uintptr_t actor);
+
+    /* Acteur achter een koppeling van het spel (BaseProcLink), 0 als er geen is. Alleen om te vergelijken. */
+    std::uintptr_t ReadLinkedActor(std::uintptr_t link);
+
+#ifdef COOP_TEST_HIT_TRACE
+    /* Meting : hoeveel klappen verwerkt deze acteur nu (hoogstens 8), waarmee en van wie (leeg : niet te vinden) ? */
+    struct HitSource {
+        char m_Name[48] = {}, m_OwnerName[48] = {};
+        std::uintptr_t m_Actor = 0, m_Owner = 0;
+    };
+    int CountHits(std::uintptr_t actor);
+    void ReadHitSource(std::uintptr_t actor, int index, HitSource& out);
+#endif
 
     /*
      * Demarre une sequence d'animation (nom de l'ASList de l'acteur) sur un creneau (0 par defaut), banque 0.

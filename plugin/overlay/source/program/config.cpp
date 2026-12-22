@@ -58,24 +58,36 @@ namespace coop::config {
             if (std::strncmp(line, "nickname_hex=", 13) == 0 && IsNicknameHex(line + 13))
                 std::strcpy(g_NicknameHex, line + 13);
             unsigned flag = 0;
+            if (std::sscanf(line, "partner_enemy_safe=%u", &flag) == 1)
+                g_PartnerEnemySafe = flag != 0;
             if (std::sscanf(line, "enemy_pos=%u", &flag) == 1)
                 g_EnemyPos = flag != 0;
             if (std::sscanf(line, "puzzle_pos=%u", &flag) == 1)
                 g_PuzzlePos = flag != 0;
             if (std::sscanf(line, "fire=%u", &flag) == 1)
                 g_FireSync = flag != 0;
+            if (std::sscanf(line, "fires_placed=%u", &flag) == 1)
+                g_PlacedFireSync = flag != 0;
             if (std::sscanf(line, "ice=%u", &flag) == 1)
                 g_IceSync = flag != 0;
             if (std::sscanf(line, "switch=%u", &flag) == 1)
                 g_SwitchSync = flag != 0;
             if (std::sscanf(line, "vanish=%u", &flag) == 1)
                 g_VanishSync = flag != 0;
+            if (std::sscanf(line, "trees=%u", &flag) == 1)
+                g_TreeSync = flag != 0;
+            if (std::sscanf(line, "tree_fall=%u", &flag) == 1)
+                g_TreeFall = flag != 0;
+            if (std::sscanf(line, "raft=%u", &flag) == 1)
+                g_RaftSync = flag != 0;
             if (std::sscanf(line, "torch=%u", &flag) == 1)
                 g_TorchSync = flag != 0;
             if (std::sscanf(line, "gyro=%u", &flag) == 1)
                 g_GyroSync = flag != 0;
             if (std::sscanf(line, "switch_ai=%u", &flag) == 1)
                 g_SwitchAiSync = flag != 0;
+            if (std::sscanf(line, "night_enemies=%u", &flag) == 1)
+                g_NightEnemies = flag != 0;
             if (std::sscanf(line, "enemy_anim=%u", &flag) == 1 && flag <= 2)
                 g_EnemyAnim = flag;
             if (std::sscanf(line, "cutscene=%u", &flag) == 1)
@@ -116,6 +128,8 @@ namespace coop::config {
                 g_ShareArmor = flag != 0;
             if (std::sscanf(line, "tp_consent=%u", &flag) == 1)
                 g_TpConsent = flag != 0;
+            if (std::sscanf(line, "far_jump=%u", &flag) == 1)
+                g_FarJump = flag != 0;
             if (std::sscanf(line, "share_rupees=%u", &flag) == 1)
                 coop::rupees::g_ShareRupees = flag != 0;
             if (std::sscanf(line, "partner_hud_ingame=%u", &flag) == 1)

@@ -12,6 +12,16 @@
   tpa hier|naar   vriend vraagt Link "kom je naar mij?" (hier) of "mag ik naar je toe?" (naar)
   tpa intrekken   vriend trekt zijn open teleportvraag in
   tpa antwoord ja|nee|stil   antwoord van de vriend op een teleportvraag van Link; standaard ja
+  nacht NAAM [D]  vijand zonder kaartnummer D m (standaard 8) voor Link melden, elke seconde (bv. Enemy_Bokoblin_Bone_Junior)
+  nacht weg|dood|stil   die vijand is weg / verslagen / wordt niet meer gemeld
+  park motor|paard [D]   geparkeerde motor of achtergelaten paard van de vriend, D m (standaard 5) voor Link
+  park motor|paard weg   weer weg
+  park schuif DX DZ      het paard elke seconde zoveel meter laten lopen (0 0 : stil)
+  vijand          vijanden tonen die Link leidt (naam-hash, plek, afstand tot de vriend)
+  vijand mee      vriend doet mee : zijn spel kent dezelfde vijanden (nodig voor de regels hieronder)
+  vijand sla      vriend raakt de vijand het dichtst bij Link (haalt niets van zijn leven af)
+  vijand gezien | gevecht | rustig   wat de vijanden in het spel van de vriend van hem weten
+  vijand los      vriend doet niet meer mee
   send LINE       ruwe regel sturen
   quit
 """
@@ -97,10 +107,15 @@ ys = []          # (tijd, hoogte van Link) van de laatste halve seconde
 ground = [None]  # geschatte grondhoogte bij de vriend
 pos = 0
 last_hp = 0
+parked = {}         # "park" : motor, paard -> plek, of None (een keer "weg" sturen)
+park_walk = (0.0, 0.0)
+last_park = 0
 tpa_answer = "ja"   # antwoord op TPQ van Link
 give_answer = "ja"  # antwoord op GIVE van Link
 tpa_open = None     # soort (1/2) van de open vraag van de vriend aan Link
 last_give = None
+night = None        # [nummer, naam, plek, tijd van laatste melding] van de gemelde nachtvijand
+night_serial = int(time.time()) & 0xFFFFFF
 bombs_done = set()  # (slot, serienummer) van bommen van Link die al ontploft zijn
 if CMD:
     open(CMD, "a").close()
@@ -129,6 +144,108 @@ def hurt(dmg, act, why):
             if act == 14:
                 down_until = time.time() + 2  # zware klap : ligt even, staat dan op (ACT 16)
     last_hp = 0
+
+
+def night_line(state, life):
+    """ESPN van de gemelde nachtvijand (plugin night_enemies.hpp)."""
+    known = enemies.known.get(f"{night[0]:08x}")
+    x, y, z = enemies.where(known) if known else night[2]  # hij loopt : laatste plek volgens wie hem leidt
+    return f"ESPN {night[0]:08x} {night[1]} {state} {life} 1 0 0 {x:.2f} 0 1 0 {y:.2f} 0 0 1 {z:.2f} {stage}"
+
+
+class Enemies:
+    """Vijanden in het "spel" van de vriend. Leidt hij er een, dan loopt die naar hem toe en slaat hij om de 3 s."""
+    NAMES = {"rustig": "Search", "gezien": "Notice", "gevecht": "BattleWait"}
+
+    def __init__(self):
+        self.on = False
+        self.mood = "rustig"
+        self.known = {}  # hash -> {mtx, at, owner, sent, attack, seq}
+
+    def line(self, p):
+        if p[0] == "EMTX" and len(p) >= 16:
+            e = self.known.setdefault(p[2], {"owner": None, "sent": 0, "attack": 0, "seq": None})
+            e["mtx"], e["at"] = [float(v) for v in p[4:16]], time.time()
+        elif p[0] == "EOWN" and len(p) >= 3 and p[2] in self.known:
+            e, owner = self.known[p[2]], int(p[1])
+            if e["owner"] != owner:
+                e["owner"] = owner
+                log(f"vijand {p[2]} is nu boos op {'DE VRIEND' if owner == conn.pid else 'LINK'}")
+                e["attack"], e["seq"], e["sent"] = time.time() + 3, None, 0
+
+    def where(self, e):
+        return e["mtx"][3], e["mtx"][7], e["mtx"][11]
+
+    def near_link(self):
+        live = [h for h, e in self.known.items() if time.time() - e["at"] < 5]
+        return min(live, key=lambda h: math.dist(self.where(self.known[h]), (mtx[3], mtx[7], mtx[11])), default=None) if mtx else None
+
+    def command(self, word):
+        if word in self.NAMES:
+            self.mood = word
+            for h in self.known if self.on else ():
+                conn.send(f"EWNT {h} {self.NAMES[word]} 0 0")
+        elif word in ("mee", "los"):
+            self.on = word == "mee"
+            for e in self.known.values():
+                e["sent"] = 0
+        elif word == "sla":
+            h = self.near_link()
+            if h is None or not self.on:
+                log("geen vijand bekend, of de vriend doet nog niet mee (vijand mee)")
+                return
+            conn.send(f"LIFE {h} 99999")  # hoger dan zijn leven : telt als klap, maar verandert niets
+            log("vriend raakt vijand", h)
+        else:
+            for h, e in self.known.items():
+                if time.time() - e["at"] < 5:
+                    far = f"{math.dist(self.where(e), fixed):.1f} m van de vriend" if fixed else "vriend is er niet"
+                    log(f"vijand {h} op {[round(v, 1) for v in self.where(e)]}, {far}")
+
+    def play(self, h, name):
+        e = self.known[h]
+        if e["seq"] != name:
+            e["seq"] = name
+            conn.send(f"EAS {h} {name} 0")
+
+    def step(self):
+        if not self.on or fixed is None or mode == "hide":
+            return
+        now = time.time()
+        for h, e in self.known.items():
+            if now - e["at"] > 5:
+                continue
+            x, y, z = self.where(e)
+            d = math.dist((x, y, z), fixed)
+            if d > 100:
+                continue
+            if e["owner"] != conn.pid:
+                if now - e["sent"] >= 1:
+                    first, e["sent"] = e["sent"] == 0, now
+                    conn.send(f"EDST {h} {d:.2f}")
+                    if first:
+                        conn.send(f"EWNT {h} {self.NAMES[self.mood]} 0 0")
+                continue
+            if now - e["sent"] < 0.2:
+                continue
+            e["sent"] = e["at"] = now
+            dx, dz = fixed[0] - x, fixed[2] - z
+            flat = math.hypot(dx, dz) or 1.0
+            ux, uz, go = dx / flat, dz / flat, min(0.6, max(0.0, flat - 2.0))  # 3 m/s, stopt op 2 m
+            e["mtx"] = [uz, 0, ux, x + ux * go, 0, 1, 0, y + max(-0.3, min(0.3, fixed[1] - y)), -ux, 0, uz, z + uz * go]
+            conn.send(f"EMTX {h} {d:.2f} " + " ".join(f"{v:.4f}" for v in e["mtx"]))
+            if go > 0:
+                self.play(h, "Run")
+            elif now >= e["attack"] + 1.5:
+                e["attack"] = now + 3
+                self.play(h, "BattleWait")
+            elif now >= e["attack"]:
+                self.play(h, "Attack")
+            else:
+                self.play(h, "BattleWait")
+
+
+enemies = Enemies()
 link_pid = None  # de speler die de testmaat volgt (de eerste die zijn positie stuurt)
 
 
@@ -150,6 +267,8 @@ while True:
                 stop("de server weigert het wachtwoord")
             if p and p[0] == "REFUSE":
                 stop("de server weigert deze versie")
+            if p and p[0] in ("EMTX", "EOWN"):
+                enemies.line(p)
             if p and p[0] == "MTX" and len(p) >= 14:
                 # Een tweede speler naast de testmaat : dan speelt er al een echte partner mee. De plugin kent maar
                 # een partner ; twee zouden de pop heen en weer laten springen (review 21-12-2026).
@@ -187,7 +306,7 @@ while True:
             elif p and p[0] == "GIVE" and len(p) >= 9:
                 # GIVE <van> <nr> <type> <naam> <aantal> ...
                 if give_answer == "stil":
-                    log(f"krijgt {p[4]} x{p[5]} van speler {p[1]}: geen antwoord (stil, gever krijgt het na 60 s terug)")
+                    log(f"krijgt {p[4]} x{p[5]} van speler {p[1]}: geen antwoord (stil, aanbod vervalt na 60 s)")
                     continue
                 log(f"krijgt {p[4]} x{p[5]} van speler {p[1]}: {give_answer}")
                 conn.send(f"GIVR {p[1]} {p[2]} {1 if give_answer == 'ja' else 0}")
@@ -197,6 +316,11 @@ while True:
                 log(f"speler {p[1]} zegt {'ja' if ok else 'nee'} op gift {p[3]}")
                 if ok:
                     conn.send(f"GIVD {p[3]} {p[1]} 1")
+            elif p and p[0] == "ESPN" and len(p) >= 6:
+                log("ontvangen:", l)
+                if night and p[2] == f"{night[0]:08x}" and p[4] == "2":
+                    night = None
+                    log("nachtvijand door Link verslagen, niet meer gemeld")
             elif p and p[0] == "GIVD":
                 log("gift afgerond:", l)
             elif p and p[0] == "PVP" and len(p) >= 4:
@@ -230,6 +354,8 @@ while True:
             float(a[1]) if a[0] in ("at", "move") else None
             if a[0] == "at":
                 float(a[2]); float(a[3])
+            if a[0] == "nacht" and len(a) > 2:
+                float(a[2])
         except (ValueError, IndexError):
             log("ongeldig commando:", c.strip())
             continue
@@ -280,6 +406,28 @@ while True:
             elif a[1] == "antwoord" and len(a) >= 3 and a[2] in ("ja", "nee", "stil"):
                 tpa_answer = a[2]
                 log("vriend antwoordt voortaan:", tpa_answer)
+        elif a[0] == "nacht" and len(a) >= 2 and conn is not None:
+            if a[1] in ("weg", "dood", "stil"):
+                if night and a[1] != "stil":
+                    conn.send(night_line(0 if a[1] == "weg" else 2, 0))
+                night = None
+            elif mtx is not None:
+                far = float(a[2]) if len(a) > 2 else 8.0
+                night_serial = night_serial % 0xFFFFFF + 1
+                night = [conn.pid << 24 | night_serial, a[1], (mtx[3] + mtx[2] * far, mtx[7], mtx[11] + mtx[10] * far), 0]
+                log(f"nachtvijand {night[0]:08x} {a[1]} op", night[2])
+        elif a[0] == "park" and len(a) >= 4 and a[1] == "schuif":
+            park_walk = (float(a[2]), float(a[3]))
+        elif a[0] == "park" and len(a) >= 2 and a[1] in ("motor", "paard") and mtx is not None:
+            if len(a) > 2 and a[2] == "weg":
+                parked[a[1]] = None
+            else:
+                d = float(a[2]) if len(a) > 2 else 5.0
+                parked[a[1]] = (mtx[3] + mtx[2] * d, mtx[7], mtx[11] + mtx[10] * d)
+            last_park = 0
+            log("geparkeerd:", parked)
+        elif a[0] == "vijand" and conn is not None:
+            enemies.command(a[1] if len(a) > 1 else "")
         elif a[0] == "send" and conn is not None:
             conn.send(c.strip()[5:])
         elif a[0] == "pos":
@@ -303,6 +451,23 @@ while True:
             conn.send(f"HP {hp[0]} {hp[1]}")
             conn.send(f"GEAR {GEAR}")
             last_hp = now
+        if night and now - night[3] >= 1.0:
+            conn.send(night_line(1, 1000))  # hoog : de kopie houdt haar eigen leven
+            night[3] = now
+        if now - last_park > 1.0:
+            last_park = now
+            if parked.get("paard"):
+                hx, hy, hz = parked["paard"]
+                parked["paard"] = (hx + park_walk[0], hy, hz + park_walk[1])
+            for kind, line in (("motor", "VPRK {}"), ("paard", "HPRK {} 0 1 1 1")):
+                if kind in parked:
+                    spot = parked[kind]
+                    px, py, pz = spot or (0, 0, 0)
+                    one = 1 if spot else 0
+                    head = line.format(one) if spot or kind == "motor" else "HPRK 0 0 0 0 0"
+                    conn.send(f"{head} {one} 0 0 {px:.2f} 0 {one} 0 {py:.2f} 0 0 {one} {pz:.2f} {stage}")
+                    if spot is None:
+                        del parked[kind]
         if mode in ("spawn", "follow", "at"):
             x, y, z = mtx[3], mtx[7], mtx[11]
             fx, fz = mtx[2], mtx[10]
@@ -332,4 +497,5 @@ while True:
                 a = math.radians(globals()["turn"])
                 ux, uz = ux * math.cos(a) + uz * math.sin(a), -ux * math.sin(a) + uz * math.cos(a)
             conn.send(f"MTX {uz:.4f} 0 {ux:.4f} {px:.2f} 0 1 0 {py:.2f} {-ux:.4f} 0 {uz:.4f} {pz:.2f} 0 {stage}")
+        enemies.step()
     time.sleep(0.05)

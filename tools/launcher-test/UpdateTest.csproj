@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Test van het bijwerken (SelfUpdate.cs) met een nep-release op 127.0.0.1. Zie UpdateTest.cs voor het gebruik.
+       UPDATE_TEST zet de testhaak in SelfUpdate.cs aan; de launcher zelf wordt zonder dat symbool gebouwd. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0</Version>
+    <DefineConstants>$(DefineConstants);UPDATE_TEST</DefineConstants>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)..\launcher\nuget.config</RestoreConfigFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\launcher\*.cs" Exclude="..\launcher\Program.cs" LinkBase="launcher" />
+    <PackageReference Include="Ryujinx.LibHac" Version="0.21.0-alpha.133" />
+  </ItemGroup>
+
+</Project>

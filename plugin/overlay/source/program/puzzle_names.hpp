@@ -28,6 +28,11 @@ namespace coop::puzzle_names {
             || std::strcmp(name, "TBox_Field_Iron") == 0;
     }
 
+    /* Romp van een vlot ; het zeil (Obj_RaftWoodSail_*) is een eigen acteur die aan de romp vastzit. */
+    inline bool IsRaft(const char* name) {
+        return std::strcmp(name, "Obj_RaftWood_A_S_02") == 0;
+    }
+
     /* Objets mobiles dont la position est partagee comme celle des DgnObj_ / FldObj_ a corps dynamique. */
     inline bool IsExtraMovable(const char* name) {
         static constexpr const char* Names[] = {

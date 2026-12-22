@@ -29,6 +29,8 @@ static class SelfUpdate
         public string ModVersion = "";
         public Version LauncherVersion;
         public string ZipUrl, ExeUrl, ZipSha, ExeSha;
+        /// <summary>Eerste regels van de releasetekst, als platte tekst (<see cref="PlainNotes"/>); leeg = geen tekst.</summary>
+        public string Notes = "";
         public bool NewerMod, NewerLauncher;
         /// <summary>De SHA-256 uit update.json en de digest van GitHub spreken elkaar tegen: niets downloaden.</summary>
         public bool Refused;
@@ -75,8 +77,50 @@ static class SelfUpdate
         return !string.Equals(online, local, StringComparison.OrdinalIgnoreCase);
     }
 
-    static bool FromRepo(string url) =>
-        url != null && url.StartsWith($"https://github.com/{Repo}/releases/download/", StringComparison.Ordinal);
+#if UPDATE_TEST
+    // Alleen in tools/launcher-test (nep-release op 127.0.0.1); de gewone build kent deze velden niet.
+    public static string ApiUrl, DownloadPrefix, OwnExe;
+    public static TimeSpan StallLimit = TimeSpan.FromSeconds(60);
+#else
+    const string ApiUrl = $"https://api.github.com/repos/{Repo}/releases/latest";
+    const string DownloadPrefix = $"https://github.com/{Repo}/releases/download/";
+    static string OwnExe => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, ExeAsset);
+    /// <summary>Zo lang mag een download stilstaan; daarna een fout (anders blijft de launcher eindeloos bezig).</summary>
+    static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(60);
+#endif
+
+    static bool FromRepo(string url) => url != null && url.StartsWith(DownloadPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Releasetekst (Markdown) als korte platte tekst voor het vraagvenster: geen opmaak, links of HTML, hoogstens
+    /// 6 regels van 90 tekens; "…" als er iets is weggelaten.
+    /// </summary>
+    public static string PlainNotes(string body)
+    {
+        const int maxLines = 6, maxLength = 90;
+        var text = body ?? "";
+        if (text.Length > 4000)
+            text = text[..4000];
+        text = Regex.Replace(text, @"<!--.*?-->|</?[A-Za-z][^<>\n]*>", "", RegexOptions.Singleline);
+        text = Regex.Replace(text, @"!?\[([^\[\]]*)\]\([^()]*\)", "$1");
+        text = text.Replace("**", "").Replace("__", "").Replace("`", "");
+        var lines = new List<string>();
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = Regex.Replace(raw, @"[\p{C}\s]+", " ").Trim();
+            line = Regex.Replace(line, @"^(#+|>)\s*", "");
+            line = Regex.Replace(line, @"^[-*+]\s+", "• ");
+            if (line.Trim('-', '*', '_', '=', ' ', '•').Length == 0)
+                continue;   // leeg of alleen een streep
+            if (lines.Count == maxLines)
+            {
+                lines.Add("…");
+                break;
+            }
+            lines.Add(line.Length > maxLength ? line[..(maxLength - 1)].TrimEnd() + "…" : line);
+        }
+        return string.Join("\n", lines);
+    }
 
     /// <summary>Nieuwste release, of null (geen release, privé depot, offline, fout).</summary>
     public static async Task<Info> CheckAsync(string localModVersion)
@@ -84,7 +128,7 @@ static class SelfUpdate
         try
         {
             using var http = NewHttp(TimeSpan.FromSeconds(8));
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repo}/releases/latest");
+            using var req = new HttpRequestMessage(HttpMethod.Get, ApiUrl);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
             using var resp = await http.SendAsync(req).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
@@ -92,6 +136,8 @@ static class SelfUpdate
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
             var root = doc.RootElement;
             var info = new Info { Tag = root.GetProperty("tag_name").GetString() ?? "" };
+            if (root.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
+                info.Notes = PlainNotes(body.GetString());
             string infoUrl = null, infoDigest = null, zipDigest = null, exeDigest = null;
             foreach (var a in root.GetProperty("assets").EnumerateArray())
             {
@@ -136,9 +182,6 @@ static class SelfUpdate
             return null;
         }
     }
-
-    /// <summary>Zo lang mag een download stilstaan; daarna een fout (anders blijft de launcher eindeloos bezig).</summary>
-    static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(60);
 
     public static string FileSha256(string path)
     {
@@ -210,7 +253,7 @@ static class SelfUpdate
     /// </summary>
     public static async Task<string> UpdateLauncherAsync(Info info, Action<int> progress)
     {
-        var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, ExeAsset);
+        var exe = OwnExe;
         var tmp = exe + ".download";
         await DownloadAsync(info.ExeUrl, info.ExeSha, tmp, progress).ConfigureAwait(false);
         var old = exe + ".oud";
@@ -232,7 +275,7 @@ static class SelfUpdate
     /// <summary>Halve downloads van een eerdere keer opruimen.</summary>
     public static void CleanLeftovers(string localZip)
     {
-        foreach (var f in new[] { localZip + ".download", (Environment.ProcessPath ?? "") + ".download" })
+        foreach (var f in new[] { localZip + ".download", OwnExe + ".download" })
         {
             try { if (File.Exists(f)) File.Delete(f); } catch (Exception) { }
         }

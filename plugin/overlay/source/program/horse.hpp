@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "seqvalue.hpp"
+#include "spatial_scope.hpp"
 
 /*
  * Paard onder de partner-pop : lijf, manen, zadel en teugels (losse acteurs, zoals in het spel).
@@ -15,6 +16,11 @@
  *   matrix. De gang volgt uit de reeks van de ruiter (remote_actor.cpp) : er wordt maar op een plek gekozen.
  *
  * Een oudere plugin of relay negeert HORS, en zonder de gemaakte acteurs is er alleen geen paard te zien.
+ *
+ * Afgestapt (nl.7.9) : het laatst bereden paard wordt onthouden (acteur en procesnummer). Zolang dat acteur bestaat :
+ *   HPRK <lijf> <vacht> <manen> <zadel> <teugels> <12 waarden : wereldmatrix> <scene>, 1 keer per seconde en tot 5 keer
+ *   per seconde als het loopt ; lijf 0 = weg. De ander ziet een los model zonder botsing en zonder knoppen : opstappen
+ *   kan niet, en zijn eigen paard (GameRomHorse*) blijft onaangeraakt.
  */
 namespace coop::horse {
 
@@ -44,6 +50,18 @@ namespace coop::horse {
         return l.m_Body < BodyCount && l.m_Coat < CoatCount && l.m_Mane < ManeCount && l.m_Saddle < SaddleCount && l.m_Reins < ReinsCount;
     }
 
+    struct Parked {
+        coop::session::SpatialScope m_Scope;   /* lokaal : alleen de scene ; van de partner : ook zijn bezoek */
+        std::uint64_t m_TimeMs = 0;            /* ontvangst */
+        Look m_Look;
+        float m_Mtx[12] = {};                  /* matrix 3x4 (rijen) in de wereld */
+    };
+
+    /* Geschreven door de spelthread, gelezen door de netwerkthread. */
+    inline SeqValue<Parked> g_LocalParked;
+    /* Geschreven door de netwerkthread (HPRK van de partner), gelezen door de spelthread. */
+    inline SeqValue<Parked> g_RemoteParked;
+
     /* Geschreven door de spelthread, gelezen door de netwerkthread. */
     inline SeqValue<Pose> g_Local;
     /* Geschreven door de netwerkthread (HORS van de partner), gelezen door de spelthread. */
@@ -58,6 +76,9 @@ namespace coop::horse {
     /* Spelthread, elk beeld dat de pop geplaatst is. riderSequence : reeks van de ruiter ; restart : die begon dit beeld
        (opnieuw). true : er kwam een onderdeel bij, laat ruiter en paard samen opnieuw beginnen. */
     bool OnFramePuppet(const float puppetMtx[12], const char* riderSequence, bool restart);
+
+    /* Spelthread, elk beeld : het achtergelaten paard van de partner, ook als de pop er niet is. */
+    void OnFrameParked();
 
     /* Pop weg : onderdelen ook weg, of vergeten als de wereld ze al heeft gewist. */
     void RemoveAll(bool deleteActors);

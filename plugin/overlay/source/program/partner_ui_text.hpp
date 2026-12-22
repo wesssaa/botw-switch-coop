@@ -48,7 +48,7 @@ namespace coop::partner_ui_text {
         return len;
     }
 
-    /* Afstand en richting onder de klok : "120 m NO", "1,4 km ZW" (Engels "1.4 km SW"), zonder richting "3 m".
+    /* Afstand en richting onder de minimap : "120 m NO", "1,4 km ZW" (Engels "1.4 km SW"), zonder richting "3 m".
        Schrijft UTF-8 (ASCII) in out ; geeft de lengte terug. */
     constexpr int Distance(int meters, int direction, bool english, char* out, int cap) {
         if (cap < 1)

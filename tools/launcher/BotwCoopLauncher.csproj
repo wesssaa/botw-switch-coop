@@ -12,7 +12,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BotwCoopLauncher</AssemblyName>
     <RootNamespace>BotwCoopLauncher</RootNamespace>
-    <Version>0.98.0</Version>
+    <Version>0.99.0</Version>
     <AssemblyTitle>BOTW Coop</AssemblyTitle>
     <Product>BOTW Coop</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

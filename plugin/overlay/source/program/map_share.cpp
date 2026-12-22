@@ -371,10 +371,9 @@ namespace coop::map_share {
             s_Settle++;
             return;
         }
-        /* Rien n'est change pendant que la carte est ouverte : les recus attendent (10 s au plus, l'etat « carte
-           ouverte » peut rester apres sa fermeture). */
+        /* Rien n'est change pendant que la carte est ouverte : les recus attendent (10 s au plus). */
         static int s_Deferred = 0;
-        if (!coop::game::IsMapScreenActive() || ++s_Deferred > 20) {
+        if (!coop::game::IsMapScreenOpen() || ++s_Deferred > 20) {
             if (s_Deferred > 20)
                 Logging.Log("[botw-coop] gedeelde kaart : kaart nog steeds open na 10 s, toch toegepast");
             s_Deferred = 0;

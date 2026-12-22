@@ -1,6 +1,7 @@
 #include "bombs.hpp"
 
 #include "game.hpp"
+#include "leftovers.hpp"
 #include "remote_actor.hpp"
 #include "session.hpp"
 
@@ -31,6 +32,8 @@ namespace coop::bombs {
             std::uint32_t  m_Serial = 0;
             CopyState      m_State = CopyState::None;
             std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Id = 0;       /* leftovers.hpp */
+            int            m_Missing = 0;
             std::uint64_t  m_Since = 0;
             int            m_Failures = 0;
         };
@@ -193,6 +196,8 @@ namespace coop::bombs {
         }
 
         bool IsCopyActor(std::uintptr_t actor) {
+            if (coop::leftovers::Has(actor))
+                return true;
             for (const Dying& d : s_Dying)
                 if (d.m_Actor != 0 && d.m_Actor == actor)
                     return true;
@@ -353,12 +358,15 @@ namespace coop::bombs {
         }
 
         void RemoveCopy(Copy& c, const char* why) {
-            if (c.m_Actor != 0 && coop::game::IsActorListed(c.m_Actor)) {
+            if (c.m_Actor == 0)
+                return;
+            if (coop::leftovers::Check(c.m_Actor, c.m_Id, c.m_Missing, Names[c.m_Kind]) == coop::leftovers::Seen::Here) {
                 coop::game::DeleteActor(c.m_Actor);
                 MarkDying(c.m_Actor);
                 if (Log())
                     Logging.Log("[botw-coop] bom van de partner : %s verwijderd (%s)", Names[c.m_Kind], why);
-            }
+            } else
+                coop::leftovers::Add(c.m_Actor, c.m_Id, Names[c.m_Kind]);
             c.m_Actor = 0;
         }
 
@@ -383,10 +391,11 @@ namespace coop::bombs {
             /* Explosion annoncee de la bombe qu'on montrait (meme numero) : l'acteur Explode a sa derniere place,
                une seule fois par bombe, si elle est assez pres de nous. */
             /* Aussi pendant la creation de la copie : sinon l'explosion etait perdue (relecture Codex). */
+            /* Zo ook een kopie die even niet in de lijst staat (m_Missing). */
             /* Copie encore en creation : l'explosion attend qu'elle soit prete (l'emetteur la renvoie 10 fois par seconde
                tant que sa bombe existe ; relecture Codex : elle etait marquee montree sans l'etre). */
             if (!stale && want.m_Exploded != 0 && c.m_Kind != 0 && want.m_Serial == c.m_Serial && want.m_Serial != s_ShownExplosion[s]
-                && c.m_State != CopyState::Requested) {
+                && c.m_State != CopyState::Requested && c.m_Missing == 0) {
                 s_ShownExplosion[s] = want.m_Serial;
                 const float at[3] = { want.m_Mtx[3], want.m_Mtx[7], want.m_Mtx[11] };
                 const float dx = at[0] - player[0], dy = at[1] - player[1], dz = at[2] - player[2];
@@ -437,7 +446,10 @@ namespace coop::bombs {
                 const int status = coop::game::GetHandleStatus(s_Handles[s]);
                 const std::uintptr_t actor = status == 2 ? coop::game::ReleaseAndWakeActor(s_Handles[s]) : 0;
                 if (actor != 0) {
+                    coop::leftovers::Forget(actor);
                     c.m_Actor = actor;
+                    c.m_Id = 0;
+                    c.m_Missing = 0;
                     c.m_State = CopyState::Alive;
                     BlockGrab(s);
                     if (Log())
@@ -491,13 +503,18 @@ namespace coop::bombs {
                     break;
                 }
 
-                case CopyState::Alive:
-                    if (!coop::game::IsActorListed(c.m_Actor)) {
+                case CopyState::Alive: {
+                    const auto seen = coop::leftovers::Check(c.m_Actor, c.m_Id, c.m_Missing, Names[c.m_Kind]);
+                    if (seen == coop::leftovers::Seen::Wait)
+                        break;
+                    if (seen == coop::leftovers::Seen::Gone) {
+                        coop::leftovers::Add(c.m_Actor, c.m_Id, Names[c.m_Kind]);
                         /* Detruite chez nous (prise dans une explosion...) : pas recreee avant la prochaine bombe du
                            partenaire (numero suivant). */
                         if (Log())
                             Logging.Log("[botw-coop] bom van de partner : %s nr.%u vernietigd door het spel, niet opnieuw gemaakt", Names[c.m_Kind], c.m_Serial);
                         c.m_Actor = 0;
+                        c.m_Missing = 0;
                         c.m_State = CopyState::Lost;
                         break;
                     }
@@ -505,6 +522,7 @@ namespace coop::bombs {
                     if (coop::game::SetActorBodyTransform(c.m_Actor, want.m_Mtx) != 0)
                         coop::game::SetActorMtx(c.m_Actor, want.m_Mtx);
                     break;
+                }
             }
         }
     }

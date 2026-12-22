@@ -45,6 +45,7 @@ namespace coop::dialogue {
         constexpr int SpectatorRangeM = 50;
         unsigned s_Conversation = 0;
         char s_Flow[48] = {};
+        char s_Npc[48] = {};
         Line s_Local;
         Spectator s_Spectator;
         coop::session::SpatialScope s_SpectatorScope;
@@ -171,6 +172,7 @@ namespace coop::dialogue {
         if (s_Conversation == 0)
             s_Conversation = static_cast<unsigned>(now);
         s_Local.m_Conversation = ++s_Conversation;
+        NpcLabel(flow, entry, s_Npc);
         std::snprintf(s_Flow, sizeof(s_Flow), "%s", flow);
         if (Repeated(s_Sent, 0, flow, entry, RepeatMs, now))
             return;
@@ -190,12 +192,12 @@ namespace coop::dialogue {
             std::strncmp(file, Prefix, sizeof(Prefix) - 1) != 0)
             return false;
         const char* bank = file + sizeof(Prefix) - 1;
-        if (std::strcmp(bank, s_Flow) != 0 || !MessageToken(bank) || !MessageToken(label) ||
+        if (!MatchesDialogueBank(s_Flow, s_Npc, bank) || !MessageToken(bank) || !MessageToken(label) ||
             std::strlen(label) >= sizeof(s_Local.m_Label) || std::strncmp(label, "Near", 4) == 0)
             return false;
         /* Une nouvelle résolution de la même réplique peut fournir un nouveau panneau natif.
            La conserver sans changer la page ni remettre le curseur à zéro. */
-        if (std::strcmp(label, s_Local.m_Label) == 0)
+        if (std::strcmp(bank, s_Local.m_Bank) == 0 && std::strcmp(label, s_Local.m_Label) == 0)
             return true;
         std::snprintf(s_Local.m_Bank, sizeof(s_Local.m_Bank), "%s", bank);
         std::snprintf(s_Local.m_Label, sizeof(s_Local.m_Label), "%s", label);
@@ -209,10 +211,10 @@ namespace coop::dialogue {
         const auto now = coop::clock::NowMs();
         const auto stage = coop::game::ReadLoadedStage();
         const bool busy = coop::cutscene::IsEventActive();
-        if (s_Local.m_Label[0] != '\0') {
-            if (!busy || s_Local.m_Stage != stage.m_Revision)
-                CloseLocal(now);
-            else if (now - s_Local.m_SeenAt >= 150) {
+        if (s_Flow[0] != '\0' && (!busy || s_Local.m_Stage != stage.m_Revision))
+            CloseLocal(now);
+        else if (s_Local.m_Label[0] != '\0') {
+            if (now - s_Local.m_SeenAt >= 150) {
                 const int reveal = s_Local.m_Reveal < RevealScale
                     ? coop::notify::DialogueReveal() : RevealUnknown;
                 if (reveal > s_Local.m_Reveal) {

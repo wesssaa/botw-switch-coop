@@ -178,6 +178,11 @@ namespace coop::player_damage {
             s_LastCalcMs.store(coop::clock::NowMs(), std::memory_order_release);
             if (!s_HookSeen.exchange(true, std::memory_order_relaxed))
                 Logging.Log("[botw-coop] geraakt-reactie : haak op de schade van de speler werkt (main+0x%lx)", static_cast<unsigned long>(PlayerDmgCalc));
+#ifdef COOP_TEST_KIT
+            /* Voor Inject : alleen klappen die het spel zelf verzamelde, niet die van de partner. */
+            if (const int damage = Field<int>(dm, Dm_Damage); damage > 0)
+                g_KitDamage.store(damage, std::memory_order_release);
+#endif
             Guard g;
             RunCheck(dm);
             Inject(dm);
@@ -187,6 +192,38 @@ namespace coop::player_damage {
             static void Callback(std::uintptr_t dm) {
                 Orig(dm);
                 AfterCalc(dm);
+            }
+        };
+
+        /*
+         * bool (DamageManager*, BaseProcLink*), vtable-plek 51 van de speler : "moet ik deze aanvaller negeren ?". Het
+         * spel vraagt het voor elke klap van deze beurt twee keer (main+0xb8a810 en main+0xb8a8c0) : voor +0xd8 en voor
+         * +0xe8 van de klap (het voorwerp of schot, en van wie het is). Bij true telt die klap helemaal niet : geen
+         * schade en geen reactie ; de volgende klap van dezelfde beurt telt gewoon.
+         */
+        constexpr std::uintptr_t PlayerIgnoreAttacker = 0xcc51dc;
+
+        HOOK_DEFINE_TRAMPOLINE(PlayerIgnoreAttackerHook) {
+            static bool Callback(std::uintptr_t dm, std::uintptr_t link) {
+                if (Orig(dm, link))
+                    return true;
+                if (link == 0 || g_Harmless[0].load(std::memory_order_acquire) == 0)
+                    return false;
+                const auto attacker = coop::game::ReadLinkedActor(link);
+                if (attacker == 0)
+                    return false;
+                for (const auto& harmless : g_Harmless)
+                    if (harmless.load(std::memory_order_relaxed) == attacker) {
+                        static std::atomic<std::uint64_t> s_LogMs { 0 };
+                        static std::atomic<std::uint32_t> s_IgnoreLogs { 0 };
+                        const auto now = coop::clock::NowMs();
+                        if (now - s_LogMs.load(std::memory_order_relaxed) > 500 && s_IgnoreLogs.fetch_add(1, std::memory_order_relaxed) < 200) {
+                            s_LogMs.store(now, std::memory_order_relaxed);
+                            Logging.Log("[botw-coop] vijandklap : %s raakt ons niet, hij is alleen boos op de partner", coop::game::GetActorName(attacker));
+                        }
+                        return true;
+                    }
+                return false;
             }
         };
 
@@ -204,6 +241,7 @@ namespace coop::player_damage {
 
     void Install() {
         PlayerDmgCalcHook::InstallAtOffset(PlayerDmgCalc);
+        PlayerIgnoreAttackerHook::InstallAtOffset(PlayerIgnoreAttacker);
         s_Installed.store(true, std::memory_order_release);
     }
 

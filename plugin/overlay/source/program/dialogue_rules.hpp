@@ -51,6 +51,25 @@ namespace coop::dialogue {
         return n >= m && std::strcmp(text + n - m, suffix) == 0;
     }
 
+    // IsPlayed_DemoNNN_N est une condition sur le PNJ, pas une demande
+    // de lecture de la scène. N'accepter que la forme observée dans Fire_Relic.
+    inline bool IsTalkAfterDemo(const char* entry, const char* demo) {
+        const char* npc = std::strstr(entry, "Npc_");
+        if (!npc || (npc != entry && npc[-1] != '_'))
+            return false;
+        const char* condition = std::strchr(npc + 4, '_');
+        constexpr char prefix[] = "_IsPlayed_";
+        if (!condition || condition == npc + 4 || condition >= demo ||
+            static_cast<std::size_t>(demo - condition) != sizeof(prefix) - 1 ||
+            std::strncmp(condition, prefix, sizeof(prefix) - 1) != 0)
+            return false;
+        const char* digits = demo + 4;
+        if (std::strspn(digits, "0123456789") != 3 || digits[3] != '_')
+            return false;
+        const char* part = digits + 4;
+        return *part >= '0' && *part <= '9' && std::strcmp(part + 1, "_Talk") == 0;
+    }
+
     /*
      * Vrai pour une conversation engagée avec un PNJ. Points d'entrée relevés dans les 497 flowcharts
      * Event/Npc_*.sbeventpack de la RomFS 1.9.0 (flowchart du même nom que le paquet) :
@@ -64,10 +83,12 @@ namespace coop::dialogue {
     inline bool IsConversation(const char* flow, const char* entry) {
         if (flow == nullptr || entry == nullptr || flow[0] == '\0' || entry[0] == '\0')
             return false;
-        if (std::strncmp(flow, "Demo", 4) == 0 || std::strstr(entry, "Demo") != nullptr)
+        if (std::strncmp(flow, "Demo", 4) == 0)
             return false;   /* cinématiques et souvenirs : cutscene.cpp */
         if (std::strstr(entry, "Near") != nullptr)
             return false;   /* remarque en passant */
+        if (const char* demo = std::strstr(entry, "Demo"))
+            return IsTalkAfterDemo(entry, demo);
         return std::strstr(entry, "Talk") != nullptr || std::strncmp(entry, "MSG_", 4) == 0 ||
             std::strncmp(entry, "RetMSG_", 7) == 0 || std::strcmp(entry, "hello") == 0 ||
             std::strcmp(entry, "ClerkAsk") == 0;
@@ -95,6 +116,12 @@ namespace coop::dialogue {
             len = N - 1;
         std::memcpy(out, flow, len);
         out[len] = '\0';
+    }
+
+    // Bludo utilise Npc_Goron006 dans le flow de quête Fire_Relic.
+    inline bool MatchesDialogueBank(const char* flow, const char* npc, const char* bank) {
+        return *flow && (std::strcmp(flow, bank) == 0 ||
+            (std::strncmp(npc, "Npc_", 4) == 0 && npc[4] && std::strcmp(npc, bank) == 0));
     }
 
     /* Réglage dialogue= de botw-coop.txt (écrit par le lanceur). */

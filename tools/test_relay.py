@@ -7,8 +7,11 @@ outil de pilotage hors numerotation, memoire relue apres redemarrage.
 
 Usage : python tools/test_relay.py      (code de sortie 0 si tout passe)
 """
+import atexit
 import json
 import os
+import random
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,6 +19,15 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# De relay draait uit een eigen kopie : een git-merge of virusscan die relay.py tijdens de test even weghaalt of
+# vasthoudt, gaf "arrete au demarrage (code 2)" (Python kan het bestand dan niet openen ; een bezette poort geeft code 1).
+_COPY = tempfile.mkdtemp(prefix="botw-relaytest-")
+atexit.register(shutil.rmtree, _COPY, ignore_errors=True)
+RUN = os.path.join(_COPY, "tools")
+os.mkdir(RUN)
+for _script in os.listdir(HERE):
+    if _script.endswith(".py"):  # ook relay_ruta.py : zonder dat bestand kent de relay --ruta-telemetry niet (ook code 2)
+        shutil.copy(os.path.join(HERE, _script), RUN)
 
 
 def read_versions():
@@ -128,17 +140,20 @@ def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_s
                       "        return super().accept()\n"
                       "socket.socket = FlakySocket\n")
         command += ["-c", setup + "ns['main']()"]
-    command += [os.path.join(HERE, "relay.py"), "--port", str(port)]
+    command += [os.path.join(RUN, "relay.py"), "--port", str(port)]
     if state is not None:
         command += ["--state", state]
     command.extend(extra)
     env = dict(os.environ, BOTW_COOP_SHUTDOWN_STDIN="1") if shutdown_stdin else None
+    errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE if shutdown_stdin else None,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    deadline = time.monotonic() + 8.0
+                            stdout=subprocess.DEVNULL, stderr=errors)
+    deadline = time.monotonic() + 20.0  # alleen wachten op de start ; een drukke pc doet daar lang over
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"le relais s'est arrete au demarrage (code {proc.returncode})")
+            errors.seek(0)
+            why = errors.read()[-300:].decode("utf-8", "replace")
+            raise RuntimeError(f"le relais s'est arrete au demarrage (code {proc.returncode}) : {why}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2) as probe:
                 # Le port ecoute avant la lecture de l'etat et l'ouverture SQLite.
@@ -158,11 +173,18 @@ def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_s
 
 
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    """Vrije poort onder het bereik (49152+) waaruit Windows zelf poorten uitdeelt : anders kan een andere verbinding
+    hem nog pakken voordat de relay start."""
+    while True:
+        port = random.randrange(30000, 49000)
+        with socket.socket() as s:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
 
 
 MTX_MATRIX = "MTX 1 0 0 10 0 1 0 20 0 0 1 30"
@@ -178,6 +200,123 @@ def rejected(port):
             return False
         except ConnectionResetError:
             return True
+
+
+def night_enemy_tests(check):
+    """ESPN : vijand zonder kaartnummer (plugin night_enemies.hpp)."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(MTX)
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        stal, spot = "Enemy_Bokoblin_Bone_Junior", "1 0 0 -1130.25 0 1 0 238.5 0 0 1 1890.75"
+        mine, theirs = f"{a.pid:02x}00002a", f"{b.pid:02x}00002a"
+
+        def refused(name, *lines):
+            for line in lines:
+                a.send(line)
+            a.send("SAVED 21")
+            b.expect("SAVED")
+            got = b.take("ESPN")
+            check(name, not got, str(got))
+
+        def passed(name, line, scene="MainField"):
+            a.send(line)
+            got = b.expect("ESPN")
+            check(name, got == f"ESPN {a.pid} " + line[5:], got)
+
+        passed("nachtvijand doorgegeven met afzender en scene", f"ESPN {mine} {stal} 1 1 {spot} MainField")
+        a.pump(0.2)
+        check("... niet terug naar de afzender", not a.take("ESPN"), str(a.lines))
+        passed("nachtvijand weg (staat 0) doorgegeven", f"ESPN {mine} {stal} 0 1 {spot} MainField")
+        passed("wie hem versloeg mag dat melden, ook als hij van de ander is", f"ESPN {theirs} {stal} 2 0 {spot} MainField")
+        passed("grootste leven en verste plek nog goed",
+               f"ESPN {mine} {stal} 1 1000000 1 0 0 20000 0 1 0 -20000 0 0 1 20000 MainField")
+
+        refused("ESPN met ongeldige naam niet doorgegeven", *(f"ESPN {mine} {name} 1 1 {spot} MainField" for name in (
+            "Weapon_Sword_001", "enemy_bokoblin", "Npc_Kakariko003", "Enemy-Bokoblin", "Enemy_%n%s", "../Enemy_Ganon",
+            "Enemy_" + "A" * 42)), f"ESPN {mine} 1 1 {spot} MainField")
+        refused("ESPN met ongeldig nummer niet doorgegeven", *(f"ESPN {number} {stal} 1 1 {spot} MainField" for number in (
+            "0", "00000000", "0000002a", f"{a.pid:02x}000000", f"{a.pid:x}00002a", f"0x{a.pid:x}0002a", "-100002a", "+100002a",
+            f"0{mine}", "zz00002a", f"{a.pid:02x}00_02a", f"{a.pid:02x}00002A")))
+        refused("ESPN met nummer van een ander, terwijl hij niet verslagen is, niet doorgegeven",
+                f"ESPN {theirs} {stal} 1 1 {spot} MainField", f"ESPN {theirs} {stal} 0 0 {spot} MainField",
+                f"ESPN ff00002a {stal} 1 1 {spot} MainField")
+        refused("ESPN met ongeldige staat of leven niet doorgegeven",
+                *(f"ESPN {mine} {stal} {state} 1 {spot} MainField" for state in ("3", "-1", "01", "+1", "1.0", "x")),
+                *(f"ESPN {mine} {stal} 1 {life} {spot} MainField" for life in ("-1", "1000001", "+5", "1_0", "1.5", "nan")))
+        short = " ".join(spot.split()[:11])
+        refused("ESPN met ongeldige matrix, lengte of scene niet doorgegeven",
+                *(f"ESPN {mine} {stal} 1 1 {short} {last} MainField" for last in ("nan", "inf", "20001", "-20001", "1e30", "x")),
+                f"ESPN {mine} {stal} 1 1 11 {short} MainField", f"ESPN {mine} {stal} 1 1 {short} MainField",
+                f"ESPN {mine} {stal} 1 1 {spot} 0 MainField", f"ESPN {mine} {stal} 1 1 {spot}", "ESPN",
+                f"ESPN {mine} {stal} 1 1 {spot} CDungeon//Dungeon036", f"ESPN {mine} {stal} 1 1 {spot} CDungeon/Dungeon036")
+
+        # Leven onder het kunstnummer (enemy_life.cpp) : gewoon LIFE, en vergeten zodra de vijand weg of verslagen is.
+        for state, word in (("0", "weg"), ("2", "verslagen")):
+            a.send(f"LIFE {mine} 5")
+            check("leven onder een kunstnummer doorgegeven", b.expect("LIFE") == f"LIFE {a.pid} {mine} 5 MainField")
+            b.send("STATE")
+            b.expect("STATEEND")
+            check("... en bewaard zolang hij er is", b.take("LIFE") == [f"LIFE 0 {mine} 5 MainField"], str(b.lines))
+            a.send(f"ESPN {mine} {stal} {state} 0 {spot} MainField")
+            b.expect("ESPN")
+            b.send("STATE")
+            b.expect("STATEEND")
+            check(f"... en vergeten als hij {word} is", not b.take("LIFE"), str(b.lines))
+
+        # Doelwitregels (EWNT, LIFE) en leiding werken ook met een kunstnummer ; na "verslagen" vergeet de server hem.
+        near = "1 0 0 12 0 1 0 20 0 0 1 30"  # 2 m van beide spelers (MTX) : de server rekent de afstand zelf uit
+
+        def leader(seconds, *lines):
+            for line in lines:
+                (b if line.startswith(("EDST", "EWNT", "LIFE")) else a).send(line)
+            owners, end = [], time.monotonic() + seconds
+            while time.monotonic() < end:
+                a.send(f"{MTX}\nEMTX {mine} 4.0 {near}")
+                b.send(f"{MTX}\nEDST {mine} 8.0")
+                b.pump(0.1)
+                a.pump(0.01)
+                owners += [int(line.split()[1]) for line in b.take("EOWN ") if line.split()[2] == mine]
+            return owners
+
+        # Eerst een verse pose : anders geldt A na de stille tests hierboven als stilstaand.
+        b.send(MTX)
+        first = leader(1.0, MTX, f"ESPN {mine} {stal} 1 9 {near} MainField", f"EMTX {mine} 4.0 {near}", f"EWNT {mine} None 0 0")
+        check("kunstnummer : wie hem als eerste meldt leidt", first and first[-1] == a.pid, str(first))
+        second = leader(4.5, f"EAS {mine} BattleWait 0", f"LIFE {mine} 5")
+        check("kunstnummer : boos op wie hem sloeg", second and second[-1] == b.pid, str(second))
+        b.take("ESPN")
+        a.send(f"ESPN {mine} {stal} 2 0 {spot} MainField")
+        b.expect("ESPN")
+        b.take("EOWN ")
+        b.pump(1.5)
+        check("kunstnummer : na verslagen geen leiding meer", not b.take("EOWN "), str(b.lines))
+        for peer in (a, b):
+            peer.lines.clear()
+
+        # Andere scene, en weer terug.
+        b.send(f"{MTX_MATRIX} 0 CDungeon/Dungeon036")
+        a.expect(f"MTX {b.pid} ")
+        refused("ESPN niet naar een speler in een andere scene", f"ESPN {mine} {stal} 1 1 {spot} MainField")
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        passed("... en weer wel als hij terug is", f"ESPN {mine} {stal} 1 1 {spot} MainField")
+        c = Fake(port)
+        peers.append(c)
+        c.send(MTX + "\nSTATE")
+        c.expect("STATEEND")
+        check("ESPN wordt niet bewaard voor wie later komt", not c.take("ESPN"), str(c.lines))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
 
 
 def robustness_tests(tmp, check):
@@ -449,7 +588,7 @@ def relay_survival_tests(tmp, check):
 
     # Launcher weg : niemand leest de uitvoer nog.
     port = free_port()
-    relay = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "relay.py"), "--port", str(port)],
+    relay = subprocess.Popen([sys.executable, "-u", os.path.join(RUN, "relay.py"), "--port", str(port)],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     peers = []
     try:
@@ -594,6 +733,279 @@ def beast_angle_tests(check):
         relay.wait()
 
 
+def lease_stop_tests(check):
+    """De leider van een vijand opent een menu, laadt, gaat dood of valt weg : de ander neemt het vlot over."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    enemy = "EMTX cafe0071 5.0 1 0 0 0 0 1 0 0 0 0 1 0"
+
+    def pose(x, scene="MainField"):
+        return f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 {scene}"
+
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+
+        def play(seconds, a_poses=True, a_halted=False, leader=None):
+            """Beide spelers zenden ; A staat op 5 m, B op 40 m. Geeft elke wissel terug als (speler, na hoeveel s)."""
+            start, changes = time.monotonic(), []
+            while time.monotonic() - start < seconds:
+                if a_poses:
+                    a.send(pose(5))
+                    a.send(enemy if leader in (None, a.pid) else "EDST cafe0071 5.0")
+                b.send(pose(40))
+                b.send("EDST cafe0071 40.0")
+                b.pump(0.1)
+                a.pump(0.01)
+                a.lines.clear()
+                for line in b.take("EOWN "):
+                    pid = int(line.split()[1])
+                    if pid != leader:
+                        leader = pid
+                        changes.append((pid, time.monotonic() - start))
+                b.lines.clear()
+            return changes, leader
+
+        changes, leader = play(1.0)
+        # Komt B toevallig het eerst aan, dan verbetert de relay die eerste keuze meteen (LEASE_FIRST).
+        check("leiding : de dichtstbijzijnde speler leidt, binnen een halve seconde na de eerste keuze",
+              leader == a.pid and len(changes) <= 2 and changes[-1][1] - changes[0][1] < 0.5, str(changes))
+        a.send("EHLT 1")
+        changes, leader = play(2.5, leader=leader)
+        check("leiding : menu open, binnen een halve seconde naar de ander en niet heen en weer",
+              len(changes) == 1 and changes[0][0] == b.pid and changes[0][1] < 0.5, str(changes))
+        a.send("EHLT 0")
+        changes, leader = play(2.5, leader=leader)
+        check("leiding : menu dicht, een keer terug naar de dichtstbijzijnde", [p for p, _ in changes] == [a.pid], str(changes))
+        a.send("HP 0 16")
+        changes, leader = play(1.0, leader=leader)
+        check("leiding : leider dood, de ander neemt over", [p for p, _ in changes] == [b.pid], str(changes))
+        a.send("HP 12 16")
+        changes, leader = play(2.5, leader=leader)
+        check("leiding : weer levend, een keer terug", [p for p, _ in changes] == [a.pid], str(changes))
+        changes, leader = play(2.6, a_poses=False, leader=leader)
+        check("leiding : leider laadt (geen pose), over binnen 1,6 s in plaats van 3 tot 4 s",
+              len(changes) == 1 and changes[0][0] == b.pid and changes[0][1] < 1.6, str(changes))
+        changes, leader = play(2.5, leader=leader)
+        check("leiding : klaar met laden, een keer terug", [p for p, _ in changes] == [a.pid], str(changes))
+        a.send("EHLT 1")
+        b.send("EHLT 1")
+        time.sleep(0.2)
+        changes, leader = play(2.0, leader=leader)
+        # A en B zenden na elkaar : hoogstens een wissel, daarna rust.
+        check("leiding : allebei in een menu, geen heen en weer", len(changes) <= 1, str(changes))
+        a.send("EHLT 0")
+        b.send("EHLT 0")
+        changes, leader = play(2.5, leader=leader)
+        check("leiding : allebei weer bezig, de dichtstbijzijnde leidt", leader == a.pid, str(changes))
+        a.close()
+        line = b.expect(f"EOWN {b.pid} cafe0071 ", 1.0)
+        check("leiding : leider valt weg, meteen naar de ander", bool(line), line)
+        b.send("EHLT 2")
+        b.pump(0.3)
+        check("EHLT met een onbekende waarde genegeerd, relay leeft nog", relay.poll() is None)
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def aggro_tests(check):
+    """Op wie is een vijand boos ? De regels zelf staan in test_aggro.py ; hier de berichten en de timing in de echte relay."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"AGGRO_FIGHT": (1.0, 4.0), "LEASE_HOLD": 0.5, "AGGRO_ATTACK_MAX": 0.8})
+    peers = []
+    matrix = "1 0 0 0 0 1 0 0 0 0 1 0"
+
+    def pose(x):
+        return f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 MainField"
+
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send("CAP WANT 1")
+        b.send("CAP WANT 1")
+        where = {a.pid: 3, b.pid: 10}
+        wants = []
+
+        def play(seconds, enemy, leader, until=None):
+            """Beiden zenden zoals de plugin. Geeft de leider na afloop en na hoeveel s de eerste wissel kwam."""
+            start, first = time.monotonic(), None
+            while time.monotonic() - start < seconds:
+                for peer in (a, b):
+                    x = where[peer.pid]
+                    peer.send(pose(x))
+                    peer.send(f"EMTX {enemy} {x}.0 {matrix}" if leader in (None, peer.pid) else f"EDST {enemy} {x}.0")
+                b.pump(0.08)
+                a.pump(0.01)
+                wants.extend(a.take("EWNT") + b.take("EWNT"))
+                a.lines.clear()
+                for line in b.take("EOWN "):
+                    if line.split()[2] == enemy and int(line.split()[1]) != leader:
+                        leader = int(line.split()[1])
+                        first = first or time.monotonic() - start
+                b.lines.clear()
+                if until is not None and until == leader:
+                    break
+            return leader, first
+
+        one = "cafe0081"
+        leader, _ = play(0.8, one, None)
+        check("boos : zonder nieuws leidt de dichtstbijzijnde", leader == a.pid, str(leader))
+        a.send(f"EAS {one} BattleWait 0")
+        b.send(f"LIFE {one} 50")
+        leader, _ = play(2.0, one, leader)
+        check("boos : alleen B sloeg hem, dus B is het doelwit, ook al staat A dichterbij", leader == b.pid, str(leader))
+        a.send(f"LIFE {one} 40")
+        b.send(f"EAS {one} DownSwingAttackStart 0")
+        leader, _ = play(2.0, one, leader)
+        check("boos : allebei geslagen, niet wisselen midden in een aanval", leader == b.pid, str(leader))
+        b.send(f"EAS {one} BattleWait 0")
+        leader, first = play(3.0, one, leader, until=a.pid)
+        check("boos : na de aanval is de ander aan de beurt, niet binnen de combopauze",
+              leader == a.pid and first is not None and first > 0.5, f"{leader} {first}")
+        leader, _ = play(2.0, one, leader)
+        check("boos : zonder nieuwe aanval blijft hij bij A", leader == a.pid, str(leader))
+        a.send(f"EAS {one} GrabAndShoot 0")
+        play(0.3, one, leader)
+        a.send(f"EAS {one} BattleWait 0")
+        leader, _ = play(3.0, one, leader, until=b.pid)
+        check("boos : na de aanval op A weer naar B", leader == b.pid, str(leader))
+
+        two = "cafe0082"
+        where.update({a.pid: 12, b.pid: 14})
+        leader, _ = play(0.8, two, None)
+        a.send(f"EAS {two} BattleWait 0")
+        b.send(f"EWNT {two} None 0 0")
+        where[b.pid] = 2
+        leader, _ = play(2.5, two, leader)
+        check("boos : B sluipt dichterbij, het gevecht met A gaat door", leader == a.pid, str(leader))
+        b.send(f"EWNT {two} Notice 0 0")
+        a.send(f"EAS {two} DoubleAttack 0")
+        play(0.3, two, leader)
+        a.send(f"EAS {two} BattleWait 0")
+        leader, _ = play(3.0, two, leader, until=b.pid)
+        check("boos : B is gezien, na de aanval is B aan de beurt", leader == b.pid, str(leader))
+        # A sluipt vlakbij, zijn vijand reageerde nog nergens op ; B staat verder weg maar is gezien.
+        three = "cafe0083"
+        where.update({a.pid: 3, b.pid: 15})
+        leader, _ = play(0.8, three, None)
+        a.send(f"EAS {three} Turn 0")
+        b.send(f"EWNT {three} Notice 0 0")
+        first_leader = leader
+        leader, _ = play(2.5, three, leader, until=b.pid)
+        check("boos : B is gezien, A leidt zonder gezien te zijn, dus B is het doelwit",
+              (first_leader, leader) == (a.pid, b.pid), f"{first_leader} {leader}")
+        a.send(f"EWNT {three} None 0 0")
+        leader, _ = play(2.5, three, leader)
+        check("boos : en hij blijft bij B zolang A niet gezien is", leader == b.pid, str(leader))
+
+        # Een lange aanval (Plaag van het Vuur) houdt de leiding langer vast dan AGGRO_ATTACK_MAX.
+        four = "cafe0084"
+        leader, _ = play(0.8, four, None)
+        a.send(f"EAS {four} Attack_Tornado 0")
+        play(0.2, four, leader)
+        b.send(f"LIFE {four} 50")
+        leader, _ = play(2.5, four, leader)
+        check("boos : niet wisselen midden in Attack_Tornado", leader == a.pid, str(leader))
+        a.send(f"EAS {four} Wait 0")
+        leader, _ = play(3.0, four, leader, until=b.pid)
+        check("boos : na Attack_Tornado naar wie hem sloeg", leader == b.pid, str(leader))
+
+        # Zes vijanden zijn tegelijk klaar met A : ze mogen niet allemaal naar B.
+        group = [f"cafe009{i}" for i in range(6)]
+        where.update({a.pid: 5, b.pid: 5})
+        owners = dict.fromkeys(group)
+
+        def play_group(seconds):
+            start = time.monotonic()
+            while time.monotonic() - start < seconds:
+                for peer in (a, b):
+                    lines = [pose(5)]
+                    for enemy in group:
+                        lines.append(f"EMTX {enemy} 5.0 {matrix}" if owners[enemy] in (None, peer.pid) else f"EDST {enemy} 5.0")
+                    peer.send("\n".join(lines))
+                b.pump(0.08)
+                a.pump(0.01)
+                a.lines.clear()
+                for line in b.take("EOWN "):
+                    if line.split()[2] in owners:
+                        owners[line.split()[2]] = int(line.split()[1])
+                b.lines.clear()
+
+        a.send("\n".join([pose(5)] + [f"EMTX {enemy} 5.0 {matrix}" for enemy in group]))
+        play_group(0.6)
+        began = set(owners.values())
+        a.send("\n".join(f"EAS {enemy} DownSwingAttackStart 0" for enemy in group))
+        play_group(0.2)
+        b.send("\n".join(f"EWNT {enemy} BattleWait 0 0" for enemy in group))
+        play_group(0.2)
+        a.send("\n".join(f"EAS {enemy} BattleWait 0" for enemy in group))
+        play_group(1.6)
+        with_b = sum(owner == b.pid for owner in owners.values())
+        check("boos : een groep verdeelt zich en springt niet in een keer naar B", began == {a.pid} and 1 <= with_b <= 4, f"{began} {with_b}")
+
+        # Oudere plugin (geen CAP WANT, geen EWNT) : zijn oude "rustig" telt niet meer zodra hij volgt.
+        c = Fake(port)
+        peers.append(c)
+        c.send(pose(5))
+        c.send(f"EMTX cafe0085 5.0 {matrix}")
+        c.send("EAS cafe0085 Search 0")
+        c.pump(0.1)
+        b.close()
+        where[c.pid] = 5
+        b, where[a.pid] = c, 1
+        leader, _ = play(2.5, "cafe0085", c.pid, until=a.pid)
+        a.send("EAS cafe0085 BattleWait 0")
+        play(0.3, "cafe0085", leader)
+        where.update({a.pid: 45, c.pid: 1})
+        back, _ = play(3.0, "cafe0085", leader, until=c.pid)
+        check("boos : speler met een oudere plugin krijgt de vijand weer op afstand", (leader, back) == (a.pid, c.pid), f"{leader} {back}")
+        where[a.pid] = 20
+        a.send("EAS cafe0085 BattleWait 0")
+        stay, _ = play(3.0, "cafe0085", back, until=a.pid)
+        check("boos : en die springt daarna niet heen en weer", stay == c.pid, str(stay))
+
+        b.send("EWNT zzz Notice 0 0\nEWNT cafe0082 a-b 0 0\nEWNT cafe0082\nEWNT cafe0099 Notice 0 1")
+        play(0.4, two, leader)
+        check("boos : EWNT wordt niet doorgegeven en foute regels storen niet", not wants and relay.poll() is None, str(wants))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def lease_first_tests(check):
+    """Beide spelers zien een vijand tegelijk, maar het bericht van de verste komt het eerst aan."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(MTX)
+        b.send(MTX)
+        b.expect(f"MTX {a.pid} ")
+        a.expect(f"MTX {b.pid} ")
+        b.send(MTX + "\nEDST cafe0091 40.0")
+        a.expect(f"EOWN {b.pid} cafe0091 ")
+        a.send(MTX + "\nEDST cafe0091 5.0")
+        line = b.expect(f"EOWN {a.pid} cafe0091 ", 0.8)
+        check("leiding : tegelijk gezien, de dichtstbijzijnde leidt meteen en niet pas na 1,5 s", bool(line), line)
+        b.take("EOWN ")  # de eerste toewijzing aan B zelf
+        b.send(MTX + "\nEDST cafe0091 1.0")
+        b.pump(0.5)
+        check("leiding : daarna geldt de gewone houdtijd", not b.take(f"EOWN {b.pid} cafe0091 "), str(b.lines))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def life_scene_tests(check):
     port = free_port()
     relay = start_relay(port, None)
@@ -662,6 +1074,121 @@ def life_scene_tests(check):
         c.send(f"{MTX}\nSTATE")
         c.expect("STATEEND")
         check("un joueur arrivant apres le combat ne recoit pas ses PV ni sa mort", not c.take("LIFE "))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def world_event_tests(check):
+    """Omgehakte bomen (TREE) en aangestoken vuren (TRCH ... 1) : een keer door, nooit terug, onthouden voor wie later komt."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"MAX_FELLED": 3, "MAX_FIRES": 2, "FELLED_LIFETIME": 4.0, "FIRE_LIFETIME": 4.0})
+    peers = []
+
+    def join():
+        peers.append(Fake(port))
+        return peers[-1]
+
+    def stored(peer):
+        """Wat de relay in STATE teruggeeft aan bomen en vuren."""
+        peer.pump(0.2)
+        peer.take("TREE"), peer.take("TRCH")
+        peer.send("STATE")
+        peer.expect("STATEEND")
+        return peer.take("TREE") + peer.take("TRCH")
+
+    try:
+        a, b = join(), join()
+        a.send("TREE 11223344 0.5 0 -0.8\nTRCH 55667788 1\nTRCH 99aabbcc\nODEL 5e6f7a8b\nSAVED 1")
+        b.expect("SAVED")
+        got = b.take("TREE") + b.take("TRCH")
+        check("boom en vuur : precies een keer bij de ander",
+              got == [f"TREE {a.pid} 11223344 0.5 0 -0.8", f"TRCH {a.pid} 55667788 1", f"TRCH {a.pid} 99aabbcc"], str(got))
+        b.send("SAVED 2")
+        a.expect("SAVED")
+        check("boom en vuur : niet terug naar de afzender", not a.take("TREE") and not a.take("TRCH"), str(a.lines))
+
+        c = join()
+        got = stored(c)
+        check("later aankomen : krijgt de boom en het houtvuur, niet de raadselfakkel",
+              got == ["TREE 0 11223344 0.5 0 -0.8", "TRCH 0 55667788 1"] and not c.take("ODEL"), str(got))
+        a.send("TROF 55667788\nSAVED 3")
+        c.expect("SAVED")
+        got = stored(c)
+        check("later aankomen : een gedoofd vuur wordt vergeten", got == ["TREE 0 11223344 0.5 0 -0.8"], str(got))
+
+        # Grens : de oudste gaat eruit, opnieuw melden maakt hem weer de nieuwste.
+        a.send("TREE a1 0 0 0\nTREE a2 0 0 0\nTREE 11223344 1 0 0\nTREE a3 0 0 0\nTRCH b1 1\nTRCH b2 1\nTRCH b3 1\nSAVED 4")
+        c.expect("SAVED")
+        got = stored(c)
+        check("later aankomen : vol, dan gaat de oudste eruit",
+              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "TRCH 0 b2 1", "TRCH 0 b3 1"], str(got))
+
+        for bad in ("TREE a4", "TREE a4 0 0", "TREE a4 nan 0 0", "TREE a4 1e9 0 0", "TREE 0 0 0 0", "TREE -1 0 0 0",
+                    "TREE zz 0 0 0", "TREE a4 0 0 0 0", "TRCH b4 2", "TRCH b4 x", "TROF b3 1"):
+            a.send(bad)
+        a.send("SAVED 5")
+        c.take("TROF")   # het doven van hierboven
+        c.expect("SAVED")
+        got = c.take("TREE") + c.take("TRCH") + c.take("TROF")
+        check("boom en vuur : ongeldige regels niet doorgegeven", not got, str(got))
+        check("boom en vuur : ongeldige regels niet onthouden", len(stored(c)) == 5, "")
+
+        # Bloedmaan : alles groeit weer aan.
+        a.send("TIME 10.0 5 0 2500.0\nTIME 11.0 5 0 1.0\nSAVED 6")
+        c.expect("SAVED")
+        got = stored(c)
+        check("later aankomen : na een bloedmaan is alles vergeten", not got, str(got))
+        a.send("TREE c1 0 0 0\nTRCH c2 1\nSAVED 7")
+        c.expect("SAVED")
+        check("later aankomen : na de bloedmaan wordt weer onthouden", len(stored(c)) == 2, "")
+        a.send("FLAGR bb000001 0\nSAVED 8")
+        c.expect("SAVED")
+        check("later aankomen : teruggezette bloedmaanvlag vergeet ook alles", not stored(c), "")
+
+        a.send("TREE d1 0 0 0\nTRCH d2 1\nSAVED 9")
+        c.expect("SAVED")
+        before = len(stored(c))
+        time.sleep(4.2)
+        got = stored(c)
+        check("later aankomen : verlopen bomen en vuren niet meer gegeven", before == 2 and not got, f"{before} {got}")
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def campfire_tests(check):
+    """Zelfgelegd kampvuur (CAMP) : alleen naar wie in dezelfde scene is, nooit terug, ongeldige regels geweigerd."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b, c = Fake(port), Fake(port), Fake(port)
+        peers.extend((a, b, c))
+        home = f"{MTX_MATRIX} 0 MainField"
+        a.send(home)
+        b.send(home)
+        c.send(f"{MTX_MATRIX} 0 CDungeon/Dungeon036")
+        for peer in peers:
+            peer.pump(0.3)
+        a.send("CAMP 0 1 1 833.5 133 185 MainField\nCAMP 0 1 2 833.5 133 185 MainField\nCAMP 0 1 0 833.5 133 185 MainField\nSAVED 1")
+        b.expect("SAVED")
+        c.expect("SAVED")
+        got = b.take("CAMP")
+        check("kampvuur : ligt, brandt en weg komen in volgorde bij de ander",
+              got == [f"CAMP {a.pid} 0 1 {state} 833.5 133 185 MainField" for state in (1, 2, 0)], str(got))
+        check("kampvuur : niet naar een andere scene", not c.take("CAMP"), str(c.lines))
+        for bad in ("8 1 1 0 0 0", "-1 1 1 0 0 0", "0 0 1 0 0 0", "0 -1 1 0 0 0", "0 4294967296 1 0 0 0", "0 1 3 0 0 0",
+                    "0 1 1 nan 0 0", "0 1 1 20001 0 0", "0 1 1 0 0", "0 1 1 0 0 0 0"):
+            a.send(f"CAMP {bad} MainField")
+        a.send("CAMP 0 1 1 0 0 0 CDungeon/Dungeon036\nSAVED 2")
+        b.expect("SAVED")
+        got = b.take("CAMP") + a.take("CAMP")
+        check("kampvuur : ongeldige regels en een verkeerde scene geweigerd, niets terug", not got, str(got))
     finally:
         for peer in peers:
             peer.close()
@@ -793,6 +1320,48 @@ def ruta_release_tests(tmp, check):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)  # drukke laptop
         check("le relais distribue refuse l'option de telemetrie Ruta",
               result.returncode == 2 and b"--ruta-telemetry" in result.stderr)
+
+
+def mod_version_tests(tmp, check):
+    # Zoals de launcher de mod neerlegt : VERSION in de map, relay.py in scripts.
+    with tempfile.TemporaryDirectory(dir=tmp) as mod:
+        scripts = os.path.join(mod, "scripts")
+        os.mkdir(scripts)
+        with open(os.path.join(HERE, "relay.py"), "rb") as source, open(os.path.join(scripts, "relay.py"), "wb") as target:
+            target.write(source.read())
+        for text, expected in (("v1.0.0-rc.5-nl.7.9\n", "v1.0.0-rc.5-nl.7.9"), ("met spatie", "-")):
+            with open(os.path.join(mod, "VERSION"), "w", encoding="utf-8") as f:
+                f.write(text)
+            port, log = free_port(), os.path.join(mod, "relais.log")
+            relay = subprocess.Popen([sys.executable, "-u", os.path.join(scripts, "relay.py"), "--port", str(port),
+                                      "--password", "geheim", "--log", log], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 20
+                while True:
+                    try:
+                        launcher = Fake(port, version=None)
+                        break
+                    except OSError:
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.1)
+                check(f"HELLO noemt de modversie ({expected})", launcher.hello.split()[4:] == [expected], launcher.hello)
+                launcher.send("MOD v1.0.0-rc.5-nl.7.8")
+                launcher.send("MOD v9")
+                launcher.send("MOD <raar>")
+                launcher.pump()
+                check("MOD voor het wachtwoord wordt niet geweigerd", not any(l.startswith(("DENY", "REFUSE")) for l in launcher.lines))
+                launcher.sock.close()
+                player = Fake(port, password="geheim")
+                check("... en een speler komt daarna gewoon binnen", player.expect("WELCOME") == "WELCOME")
+                player.sock.close()
+            finally:
+                relay.kill()
+                relay.wait()
+            with open(log, encoding="utf-8") as f:
+                found = [l.split()[1:] for l in f if "MODVERSION" in l]
+            check("een MODVERSION per verbinding in het logboek", found == [["MODVERSION", "v1.0.0-rc.5-nl.7.8"]], str(found))
+            os.remove(log)
 
 
 def nickname_tests(check):
@@ -1707,7 +2276,7 @@ def main():
         check("meme version du protocole dans relay.py et protocol.hpp", relay_v == plugin_v, f"{relay_v} / {plugin_v}")
         hp = a.hello.split()
         check("HELLO donne la version du relais et un defi de 16 caracteres hexadecimaux",
-              hp[:3] == ["HELLO", "1", str(VERSION)] and len(hp) == 4 and len(hp[3]) == 16 and all(ch in "0123456789abcdef" for ch in hp[3]),
+              hp[:3] == ["HELLO", "1", str(VERSION)] and len(hp) == 5 and len(hp[3]) == 16 and all(ch in "0123456789abcdef" for ch in hp[3]),
               a.hello)
         check("... un defi neuf a chaque connexion", a.challenge != b.challenge, f"{a.challenge} / {b.challenge}")
         a.send("AUTH 0000")
@@ -1860,6 +2429,22 @@ def main():
         a.expect("MTX 2 ")
         a.send(parked)
         check("... en weer wel als hij terug is", b.expect("VPRK") == "VPRK 1 " + parked[5:], str(b.lines))
+        # Achtergelaten paard : uiterlijk binnen de grenzen van de plugin, verder als de motor.
+        mare = f"HPRK 1 3d b a 9 {spot} MainField"
+        a.send(mare)
+        got = b.expect("HPRK")
+        check("achtergelaten paard doorgegeven met afzender en scene", got == "HPRK 1 " + mare[5:], got)
+        a.send("HPRK 0 0 0 0 0 " + " ".join(["0.000"] * 12) + " MainField")
+        check("achtergelaten paard weg (lijf 0) doorgegeven", b.expect("HPRK").startswith("HPRK 1 0 "), str(b.lines))
+        for bad in (f"HPRK 6 0 0 0 0 {spot} MainField", f"HPRK 1 3e 0 0 0 {spot} MainField", f"HPRK 1 0 c 0 0 {spot} MainField",
+                    f"HPRK 1 0 0 b 0 {spot} MainField", f"HPRK 1 0 0 0 a {spot} MainField", f"HPRK -1 0 0 0 0 {spot} MainField",
+                    f"HPRK 1 0 0 0 {spot} MainField", f"HPRK 1 0 0 0 0 nan {short} MainField", f"HPRK 1 0 0 0 0 {short} MainField",
+                    f"HPRK 1 0 0 0 0 {short} 20001 MainField", f"HPRK 1 0 0 0 0 {spot}", "HPRK",
+                    f"HPRK 1 0 0 0 0 {spot} CDungeon/Dungeon_A-036"):
+            a.send(bad)
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        check("HPRK met verkeerd uiterlijk, plek, lengte of scene niet doorgegeven", not b.take("HPRK"), str(b.lines))
         a.send("ZZZZ 1 2 3")
         a.send("SAVED 14")
         check("een bericht dat de relay niet kent wordt genegeerd, de verbinding blijft",
@@ -2262,33 +2847,35 @@ def main():
                 b.send(MTX)
                 time.sleep(min(0.4, max(0.0, end - time.monotonic())))
         rest(0.1)
+        # Elke afstand met een verse pose ervoor, zoals een echt spel (10 per seconde). Zonder pose telde een speler op een
+        # drukke pc na LEASE_SILENT (1 s) als stilstaand en kwam de verwachte wissel nooit.
         # Numeros de bail : un compteur commun du serveur (un autre ennemi a deja pu en prendre).
-        a.send("EDST cafe0001 20.0")
+        a.send(MTX + "\nEDST cafe0001 20.0")
         line = b.expect("EOWN 1 cafe0001")
         n1 = int(line.split()[3])
         check("arbitre : un seul joueur annonce l'ennemi, il fait foi", line.startswith("EOWN 1 cafe0001 "), line)
         b.take("EOWN")
         check("arbitre : le bail est aussi envoye a celui qui le recoit", a.expect("EOWN 1 cafe0001") == line)
-        b.send("EDST cafe0001 19.0")
+        b.send(MTX + "\nEDST cafe0001 19.0")
         b.pump(0.4)
         check("arbitre : l'autre plus pres de 1 m seulement ne prend pas la main", not b.take("EOWN 2 cafe0001"), str(b.lines))
-        b.send("EDST cafe0001 10.0")
+        b.send(MTX + "\nEDST cafe0001 10.0")
         b.pump(0.4)
         check("arbitre : bail garde 1,5 s par son proprietaire a jour (NOTES 6.10), meme si l'autre est bien plus pres",
               not b.take("EOWN 2 cafe0001"), str(b.lines))
         rest(1.3)
-        a.send("EDST cafe0001 20.0")  # le proprietaire reste a jour
-        b.send("EDST cafe0001 10.0")
+        a.send(MTX + "\nEDST cafe0001 20.0")  # le proprietaire reste a jour
+        b.send(MTX + "\nEDST cafe0001 10.0")
         line = b.expect("EOWN 2 cafe0001")
         n2 = int(line.split()[3])
         check("arbitre : apres ce delai, l'autre plus pres de 10 m prend la main (numero plus grand)", n2 > n1, line)
-        a.send("EDST cafe0001 9.0")
+        a.send(MTX + "\nEDST cafe0001 9.0")
         b.pump(0.4)
         check("arbitre : retour seulement au-dela de la marge (9 m contre 10 m : rien de nouveau)",
               not [l for l in b.take("EOWN 1 cafe0001") if int(l.split()[3]) > n2], str(b.lines))
         rest(1.3)
-        b.send("EDST cafe0001 10.0")
-        a.send("EDST cafe0001 5.0")
+        b.send(MTX + "\nEDST cafe0001 10.0")
+        a.send(MTX + "\nEDST cafe0001 5.0")
         line = b.expect("EOWN 1 cafe0001 ")
         n3 = int(line.split()[3])
         check("arbitre : 5 m contre 10 m, la main revient", n3 > n2 and line.endswith(" MainField"), line)
@@ -2299,20 +2886,23 @@ def main():
         # Essai aim2 : pas de passage de main pendant une teleportation du proprietaire (Fleau reste invisible).
         a.send("EAS cafe0001 Warp_Disappear 0")
         rest(1.6)
-        a.send("EDST cafe0001 20.0")
-        b.send("EDST cafe0001 5.0")
+        a.send(MTX + "\nEDST cafe0001 20.0")
+        b.send(MTX + "\nEDST cafe0001 5.0")
         b.pump(0.4)
         check("arbitre : main gardee pendant « Warp_Disappear » du proprietaire, meme 15 m plus loin",
               not [l for l in b.take("EOWN 2 cafe0001")], str(b.lines))
         a.send("EAS cafe0001 Warp_Appear 0")
         b.pump(0.2)
-        a.send("EDST cafe0001 20.0")
-        b.send("EDST cafe0001 5.0")
+        # Verse poses : na LEASE_SILENT (1 s) zonder pose geldt een speler als stilstaand en wisselt de leiding niet.
+        a.send(MTX)
+        b.send(MTX)
+        a.send(MTX + "\nEDST cafe0001 20.0")
+        b.send(MTX + "\nEDST cafe0001 5.0")
         line = b.expect("EOWN 2 cafe0001 ")
         check("arbitre : apres la reapparition, le plus proche prend la main", int(line.split()[3]) > n3, line)
         rest(1.6)
-        a.send("EDST cafe0001 5.0")
-        b.send("EDST cafe0001 20.0")
+        a.send(MTX + "\nEDST cafe0001 5.0")
+        b.send(MTX + "\nEDST cafe0001 20.0")
         b.expect("EOWN 1 cafe0001 ")
         a.take("EOWN")
         b.take("EOWN")
@@ -2656,11 +3246,18 @@ def main():
     robustness_tests(tmp, check)
     relay_survival_tests(tmp, check)
     resume_tests(tmp, check)
+    night_enemy_tests(check)
     beast_angle_tests(check)
     life_scene_tests(check)
+    world_event_tests(check)
+    campfire_tests(check)
+    lease_stop_tests(check)
+    lease_first_tests(check)
+    aggro_tests(check)
     endurance_tests(check)
     ruta_telemetry_tests(check)
     ruta_release_tests(tmp, check)
+    mod_version_tests(tmp, check)
     ledger_tests(tmp, check)
     ledger_locked_tests(tmp, check)
     nickname_tests(check)

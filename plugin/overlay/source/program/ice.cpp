@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "game.hpp"
+#include "leftovers.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -20,7 +21,6 @@ namespace coop::ice {
         constexpr std::uint64_t StaleFrames = 90;      /* ~3 s sans message ICE : pilier tenu pour parti */
         constexpr std::uint64_t PlaceEvery = 30;       /* copie remise a sa place toutes les 30 images */
         constexpr std::uint64_t RequestTimeout = 600; /* images avant d'abandonner une creation (comme bombs.cpp) */
-        constexpr std::uint64_t WakeGraceFrames = 6;  /* laisse le relevé d'acteurs voir le réveil */
 
         // BOTW 1.9.0. IceMakerMgr reçoit les deux mots de l'identité de processus.
         constexpr std::uintptr_t IceMakerMgr = 0x1e0cd10;
@@ -95,8 +95,9 @@ namespace coop::ice {
             std::uint32_t  m_Serial = 0;
             CopyState      m_State = CopyState::None;
             std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Id = 0;       /* leftovers.hpp */
+            int            m_Missing = 0;
             std::uint64_t  m_Since = 0;
-            std::uint64_t  m_AwakeAt = 0;
             std::uint64_t  m_Placed = 0;
             std::uint64_t  m_BreakAt = 0;
         };
@@ -159,6 +160,8 @@ namespace coop::ice {
         }
 
         bool IsCopy(std::uintptr_t actor) {
+            if (coop::leftovers::Has(actor))
+                return true;
             for (const std::uintptr_t d : s_Dying)
                 if (d != 0 && d == actor)
                     return true;
@@ -247,11 +250,13 @@ namespace coop::ice {
             s_WatchedIds[s].store(0, std::memory_order_release);
             if (c.m_BreakAt != 0)
                 g_ShatterOutgoing[s].Store({});
-            if (c.m_Actor != 0 && coop::game::IsActorListed(c.m_Actor)) {
+            const auto seen = c.m_Actor != 0 ? coop::leftovers::Check(c.m_Actor, c.m_Id, c.m_Missing, BlockActor) : coop::leftovers::Seen::Gone;
+            if (seen == coop::leftovers::Seen::Here) {
                 coop::game::DeleteActor(c.m_Actor);
                 s_Dying[s_NextDying] = c.m_Actor;
                 s_NextDying = (s_NextDying + 1) % 8;
-            }
+            } else
+                coop::leftovers::Add(c.m_Actor, c.m_Id, BlockActor);
             if (c.m_State != CopyState::None && Log())
                 Logging.Log("[botw-coop] ijs : pilaar nr.%u van de partner verwijderd (%s)", c.m_Serial, why);
             if (c.m_State == CopyState::Requested)
@@ -286,7 +291,9 @@ namespace coop::ice {
                     }
                     c.m_Actor = coop::game::ReleaseAndWakeIceBlock(s_Handles[s], want.m_Mtx);
                     c.m_State = c.m_Actor != 0 ? CopyState::Alive : CopyState::None;
-                    c.m_AwakeAt = s_Frames;
+                    c.m_Id = 0;
+                    c.m_Missing = 0;
+                    coop::leftovers::Forget(c.m_Actor);
                     c.m_Placed = s_Frames;
                     if (c.m_State == CopyState::Alive && Log())
                         Logging.Log("[botw-coop] ijs : pilaar nr.%u van de partner GEMAAKT na %lu frames", c.m_Serial, s_Frames - c.m_Since);
@@ -333,13 +340,15 @@ namespace coop::ice {
                     g_ShatterOutgoing[s].Store({});
                 }
             }
-            if (c.m_State == CopyState::Alive && !coop::game::IsActorListed(c.m_Actor)) {
-                if (s_Frames - c.m_AwakeAt <= WakeGraceFrames)
-                    return;
+            const auto seen = c.m_State == CopyState::Alive ? coop::leftovers::Check(c.m_Actor, c.m_Id, c.m_Missing, BlockActor) : coop::leftovers::Seen::Here;
+            if (seen == coop::leftovers::Seen::Wait)
+                return;      /* het relevé ziet het ontwaken soms pas later */
+            if (seen == coop::leftovers::Seen::Gone) {
 #ifdef COOP_TEST_RUTA
                 if (Log())
-                    Logging.Log("[botw-coop] ijs : pilaar nr.%u afwezig na %lu frames", c.m_Serial, s_Frames - c.m_AwakeAt);
+                    Logging.Log("[botw-coop] ijs : pilaar nr.%u afwezig na %lu frames", c.m_Serial, s_Frames - c.m_Since);
 #endif
+                coop::leftovers::Add(c.m_Actor, c.m_Id, BlockActor);
                 s_WatchedIds[s].store(0, std::memory_order_release);
                 c = Copy {}; /* acteur sorti du relevé : le partenaire peut encore avoir son pilier */
                 return;

@@ -4,10 +4,11 @@
 2. Deux textes du partenaire (plugin partner_ui.cpp, reglage partner_hud_ingame=) :
    - PauseMenuInfo_00.bflyt : tekstvak T_CoopPartner_00 (tekst-ID @T_CoopP_00, 64 tekens), onderaan links in
      het pauzemenu (kind van N_TitleBarDown_00, op (-600, -318), links uitgelijnd) : « Naam · online » ;
-   - PaTime_00.bflyt (de klok naast de minimap) : tekstvak T_CoopDist_00 (tekst-ID @T_CDst_00, 24 tekens),
-     gecentreerd onder de minimap (kind van N_All_00, zie TEXTS) : « 120 m NO ».
-   Kopie van een tekstvak van het spel in hetzelfde bestand (T_Rupee_00, T_Time_01 : lettertype NormalS_00,
-   witte tekst) met een eigen materiaal (kopie, nieuwe naam) en een eigen tekst-ID. De plugin vindt ze via
+   - AppMap_00.bflyt en AppMapDungeon_00.bflyt (de kaart, die ook de minimap is) : tekstvak T_CoopDist_00
+     (tekst-ID @T_CDst_00, 24 tekens), gecentreerd onder de minimap (zie TEXTS) : « 120 m NO ». De plugin maakt
+     het leeg op de grote kaart.
+   Kopie van een tekstvak van het spel (T_Rupee_00 uit hetzelfde bestand, T_Time_01 uit PaTime_00 : lettertype
+   NormalS_00, witte tekst) met een eigen materiaal (kopie, nieuwe naam) en een eigen tekst-ID. De plugin vindt ze via
    de functie van het spel die tekst op « @<id> » zet (main+0xe849a0) ; zonder dit bestand doet hij niets.
    De levensbalk boven de partner gebruikt PaEnemyGauge_00 zoals het is (niets te veranderen).
 
@@ -479,16 +480,26 @@ def verify(old, new, expect, mono):
 # 0x70 taille de police (2 flottants), 0x80 decalage du tekst-ID. Octet 0x09 : origine du panneau (memes bits).
 PANE_KINDS = (b"pan1", b"pic1", b"txt1", b"wnd1", b"prt1", b"bnd1", b"scr1", b"ali1")
 
+# Afstand onder de minimap. Letter 24 x 30 (eigen maat van NormalS_00) in een paneel van 2/3 : 1 op 1 op 1080p, 16 x 20
+# op 720p. Het spel rondt de halve tekstbreedte af in eenheden van het paneel : zo begint de tekst op 1080p op een hele
+# pixel. Materiaal van de plaatsnamen op de kaart (donkere rand), met witte letters en een zwarte rand.
+MINIMAP_TEXT = dict(
+    src="T_Time_01", src_file="blyt/PaTime_00.bflyt", new="T_CoopDist_00", size=(240.0, 36.0), scale=(2 / 3, 2 / 3),
+    font=(24.0, 30.0), chars=24, text_id="@T_CDst_00", left=False,
+    mat=("blyt/PaMapLocationName_00.bflyt", "T_Name_00", (0, 0, 0, 255), (255, 255, 255, 255)))
+
 TEXTS = [
     # Pauzemenu : onderaan links, naast de knoppen van het spel (Pa_Guide_* staan rechts, x > -110).
     dict(file="blyt/PauseMenuInfo_00.bflyt", src="T_Rupee_00", new="T_CoopPartner_00", parent="N_TitleBarDown_00",
          pos=(-600.0, -318.0), size=(480.0, 27.0), font=(18.0, 22.0), chars=64, text_id="@T_CoopP_00", left=True),
-    # Onder de minimap, gecentreerd. Pa_Time_00 staat in MainScreen_00 op (342, -279) ; de minimap heeft zijn
-    # midden op ~(508, -237) met straal ~79 (gemeten in het spel, 1280x720). Onder de tijd (oude plek, 24 lager)
-    # viel de tekst over het weer-icoon (Nt_WeatherNow_00 op (335.5, -290), 32x32 ; melding 21-12-2026). Hele
-    # pixels en een iets grotere letter dan de klok (14.4 x 19.5) : scherper op 720p.
-    dict(file="blyt/PaTime_00.bflyt", src="T_Time_01", new="T_CoopDist_00", parent="N_All_00",
-         pos=(166.0, -55.0), size=(160.0, 24.0), font=(16.0, 21.6), chars=24, text_id="@T_CDst_00", left=False),
+    # Onder de minimap, gecentreerd. Niet meer in PaTime_00 (de klok) : die toont het spel pas na FindDungeon_Activated,
+    # en MainScreen_00 schaalt hem met 0,85 (tekst wazig en links van het midden). De animatie « MiniMap » zet N_Cut_01
+    # (met de icoontjes) op (510, -240), uitsnede 210 x 328. N_MiniMapLine_00 is alleen als minimap zichtbaar, maar zijn
+    # noordpijl is op geen schermbeeld te zien : daar hangt de tekst dus niet aan.
+    dict(MINIMAP_TEXT, file="blyt/AppMap_00.bflyt", parent="N_Cut_01", pos=(0.0, -96.0)),
+    # Titanen, kasteel van Hyrule en laatste proef : daar is de minimap het 3D-model rond (410, -216), 512 x 288. Eronder
+    # is geen ruimte, dus onderin dat vak ; N_MiniMapPos_00 schuift per Titaan mee.
+    dict(MINIMAP_TEXT, file="blyt/AppMapDungeon_00.bflyt", parent="N_MiniMapPos_00", pos=(410.0, -336.0)),
 ]
 
 
@@ -537,20 +548,63 @@ def left_edge(x, width, origin):
     return x - width / 2 if h == 0 else x if h == 1 else x - width
 
 
-def add_textbox(b, src, new, parent, size, chars, text_id, left, pos=None, below=None, font=None, file=None):
-    """Copie le tekstvak src sous un nouveau nom, avec un materiau a lui, et le met en dernier enfant de parent."""
+def material_of(secs, box):
+    """Bytes van het materiaal van tekstvak `box`."""
+    mat = next(s for s in secs if s[:4] == b"mat1")
+    mi, = struct.unpack_from("<H", secs[find_pane(secs, box, (b"txt1",))], 0x58)
+    n, offs = materials(mat)
+    if mi >= n:
+        raise SystemExit(f"{box} : materiau {mi} hors limites")
+    return mat[offs[mi]:offs[mi + 1] if mi + 1 < n else len(mat)]
+
+
+def font_names(secs):
+    """Lettertypen van het bestand (fnl1), in volgorde."""
+    fnl = next((s for s in secs if s[:4] == b"fnl1"), None)
+    if fnl is None:
+        return []
+    n, offs = materials(fnl)  # zelfde kop als mat1, maar de plaatsen tellen vanaf 12
+    return [fnl[12 + o:fnl.index(b"\0", 12 + o)].decode("ascii") for o in offs]
+
+
+def font_index(secs, name):
+    """Nummer van dit lettertype in secs ; staat het er niet bij, dan komt het achteraan (de andere houden hun nummer)."""
+    names = font_names(secs)
+    if name in names:
+        return names.index(name)
+    names.append(name)
+    offs, blob = [], b""
+    for x in names:
+        offs.append(4 * len(names) + len(blob))
+        blob += x.encode() + b"\0"
+    body = struct.pack(f"<HH{len(names)}I", len(names), 0, *offs) + blob
+    body += b"\0" * (-len(body) % 4)
+    fnl = b"fnl1" + struct.pack("<I", 8 + len(body)) + body
+    if len(names) > 1:
+        secs[next(i for i, s in enumerate(secs) if s[:4] == b"fnl1")] = fnl
+    else:
+        secs.insert(next(i for i, s in enumerate(secs) if s[:4] == b"mat1"), fnl)
+    return len(names) - 1
+
+
+def add_textbox(b, src, new, parent, size, chars, text_id, left, pos=None, below=None, font=None, scale=None,
+                donor=None, material=None):
+    """
+    Copie le tekstvak src sous un nouveau nom, avec un materiau a lui, et le met en dernier enfant de parent.
+    donor : ander .bflyt waar src in staat (het lettertype komt zo nodig in de lijst van b).
+    material : bytes van een ander materiaal dan dat van src.
+    """
     hdr, secs = sections(b)
+    dsecs = sections(donor)[1] if donor else secs
     if any(s[:4] in PANE_KINDS and pane_name(s) == new for s in secs):
         raise SystemExit(f"{new} existe deja (Bootup.pack deja modifie ?)")
+    tsrc = dsecs[find_pane(dsecs, src, (b"txt1",))]
+    font_name = font_names(dsecs)[struct.unpack_from("<H", tsrc, 0x5A)[0]]
+    font_no = font_index(secs, font_name)
     mi_sec = next(i for i, s in enumerate(secs) if s[:4] == b"mat1")
     mat = secs[mi_sec]
-    tsrc = secs[find_pane(secs, src, (b"txt1",))]
     n, offs = materials(mat)
-    mi, = struct.unpack_from("<H", tsrc, 0x58)
-    if mi >= n:
-        raise SystemExit(f"{src} : materiau {mi} hors limites")
-    end = offs[mi + 1] if mi + 1 < n else len(mat)
-    m = bytearray(mat[offs[mi]:end])
+    m = bytearray(material or material_of(dsecs, src))
     if len(new) > 27:
         raise SystemExit(f"{new} : nom trop long pour un materiau")
     m[0:28] = new.encode().ljust(28, b"\0")
@@ -569,16 +623,20 @@ def add_textbox(b, src, new, parent, size, chars, text_id, left, pos=None, below
     if left:
         t[9] = (origin & ~3) | 1
         t[0x5C] = (t[0x5C] & ~3) | 1
+    else:
+        t[0x5C] &= ~3  # gecentreerd (T_Time_01 zelf is links uitgelijnd)
     if pos is None:  # meme bord gauche que la source, `below` plus bas
         x = left_edge(sx, sw, origin)
         x = x if t[9] & 3 == 1 else x + size[0] / 2 if t[9] & 3 == 0 else x + size[0]
         pos = (x, sy - below)
     struct.pack_into("<fff", t, 0x2C, pos[0], pos[1], 0.0)
     struct.pack_into("<ff", t, 0x4C, size[0], size[1])
+    if scale is not None:
+        struct.pack_into("<ff", t, 0x44, scale[0], scale[1])
     if font is not None:
         struct.pack_into("<ff", t, 0x70, font[0], font[1])
     struct.pack_into("<HH", t, 0x54, 2 * chars, 2)  # tampon ; chaine initiale vide (juste le 0)
-    struct.pack_into("<H", t, 0x58, n)              # le nouveau materiau (dernier)
+    struct.pack_into("<HH", t, 0x58, n, font_no)    # le nouveau materiau (dernier), la police
     toff, = struct.unpack_from("<I", t, 0x64)
     if toff:
         struct.pack_into("<H", t, toff, 0)
@@ -613,7 +671,7 @@ def add_textbox(b, src, new, parent, size, chars, text_id, left, pos=None, below
     out = bytearray(hdr) + b"".join(out_secs)
     struct.pack_into("<I", out, 0xC, len(out))
     struct.pack_into("<H", out, 0x10, len(out_secs))
-    return bytes(out), dict(pos=pos, material=n)
+    return bytes(out), dict(pos=pos, material=n, material_bytes=bytes(m), font_name=font_name)
 
 
 def tree(b):
@@ -633,18 +691,22 @@ def tree(b):
 
 
 def verify_textbox(old, new, spec, info):
-    """Relit le .bflyt : memes sections qu'avant (sauf mat1), le nouveau tekstvak au bon endroit."""
+    """Relit le .bflyt : memes sections qu'avant (mat1 et fnl1 : seulement un ajout a la fin), le nouveau tekstvak au bon endroit."""
     _, s0 = sections(old)
     _, s1 = sections(new)
     added = [s for s in s1 if s[:4] == b"txt1" and pane_name(s) == spec["new"]]
+    f0, f1 = font_names(s0), font_names(s1)
+    s0, s1 = ([s for s in x if s[:4] != b"fnl1"] for x in (s0, s1))
     if len(added) != 1 or len(s1) != len(s0) + 1:
         raise SystemExit(f"{spec['file']} : nouveau tekstvak absent ou en double")
+    if f1 not in (f0, f0 + [info["font_name"]]):
+        raise SystemExit(f"{spec['file']} : lijst met lettertypen onjuist")
     rest = [s for s in s1 if s is not added[0]]
     for a, c in zip(s0, rest):
         if a[:4] == b"mat1":
             n0, _ = materials(a)
             n1, offs = materials(c)
-            if n1 != n0 + 1 or c[offs[-1]:offs[-1] + 28].split(b"\0")[0].decode() != spec["new"]:
+            if n1 != n0 + 1 or c[offs[-1]:] != info["material_bytes"] or c[12 + 4 * n1:offs[-1]] != a[12 + 4 * n0:]:
                 raise SystemExit(f"{spec['file']} : materiau ajoute incorrect")
         elif a != c:
             raise SystemExit(f"{spec['file']} : section {a[:4]!r} changee")
@@ -652,9 +714,17 @@ def verify_textbox(old, new, spec, info):
     if panes.get(spec["new"]) != (b"txt1", spec["parent"]):
         raise SystemExit(f"{spec['file']} : {spec['new']} n'est pas sous {spec['parent']}")
     t = added[0]
-    bufb, strb, mi = struct.unpack_from("<HHH", t, 0x54)
-    if (bufb, strb, mi) != (2 * spec["chars"], 2, info["material"]) or text_id(t) != spec["text_id"]:
+    bufb, strb, mi, fi = struct.unpack_from("<HHHH", t, 0x54)
+    if ((bufb, strb, mi) != (2 * spec["chars"], 2, info["material"]) or f1[fi] != info["font_name"]
+            or text_id(t) != spec["text_id"]):
         raise SystemExit(f"{spec['file']} : champs de {spec['new']} incorrects")
+    want = (*info["pos"], *spec.get("scale", struct.unpack_from("<ff", t, 0x44)), *spec["size"], *spec["font"])
+    got = struct.unpack_from("<ff", t, 0x2C) + struct.unpack_from("<4f", t, 0x44) + struct.unpack_from("<ff", t, 0x70)
+    if any(abs(a - c) > 1e-4 for a, c in zip(want, got)) or t[0x5C] & 3 != (1 if spec["left"] else 0):
+        raise SystemExit(f"{spec['file']} : plek, maat of uitlijning van {spec['new']} onjuist")
+    kinds = [s[:4] for s in sections(new)[1]]
+    if kinds.index(b"fnl1") > kinds.index(b"mat1"):
+        raise SystemExit(f"{spec['file']} : lijst met lettertypen staat achter de materialen")
     return dict(pos=struct.unpack_from("<ff", t, 0x2C), size=struct.unpack_from("<ff", t, 0x4C),
                 origin=t[9], textpos=t[0x5C], font=struct.unpack_from("<ff", t, 0x70))
 
@@ -666,7 +736,14 @@ def build_texts(blarc_bytes):
     for spec in TEXTS:
         arc = oead.Sarc(out)
         old = bytes(arc.get_file(spec["file"]).data)
-        args = {k: v for k, v in spec.items() if k != "file"}
+        args = {k: v for k, v in spec.items() if k not in ("file", "src_file", "mat")}
+        if "src_file" in spec:
+            args["donor"] = bytes(arc.get_file(spec["src_file"]).data)
+        if "mat" in spec:
+            file, box, black, white = spec["mat"]
+            m = bytearray(material_of(sections(bytes(arc.get_file(file).data))[1], box))
+            m[36:44] = bytes(black + white)  # kleuren op dezelfde plek als in recolor_stamp_material
+            args["material"] = bytes(m)
         new, info = add_textbox(old, **args)
         detail = verify_textbox(old, new, spec, info)
         out = replace_in_sarc(out, spec["file"], new, step=0x1000)

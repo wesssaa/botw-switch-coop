@@ -23,6 +23,17 @@ namespace coop::flags {
      */
     int Query(std::uint32_t hash);
 
+    /* CRC32 van een vlagnaam : zo staan de vlaggen in het spel. */
+    constexpr std::uint32_t Crc32(const char* s) {
+        std::uint32_t crc = 0xffffffffu;
+        for (; *s; ++s) {
+            crc ^= static_cast<std::uint8_t>(*s);
+            for (int k = 0; k < 8; k++)
+                crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        return ~crc;
+    }
+
     /*
      * Met un drapeau booleen local a 0 ou 1 (fil du jeu), sans l'envoyer. Pour les drapeaux d'etat non
      * sauvegardes recopies d'un autre module (inclinaison des Creatures divines, beast_rotate.cpp).
@@ -66,6 +77,7 @@ namespace coop::flags {
     struct Change {
         std::uint32_t m_Hash;
         std::uint32_t m_Value; /* Change_* */
+        bool m_Saved = false;  /* ontvangen uit de opgeslagen stand van de server (afzender 0) */
     };
 
     /* Valeurs de Change::m_Value. */

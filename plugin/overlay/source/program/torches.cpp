@@ -15,6 +15,7 @@ namespace coop::torches {
         constexpr float         Radius = 60.0f;       /* torches suivies, et allumage annonce, a moins de 60 m */
         constexpr int           ScanEvery = 2;
         constexpr std::uint64_t PendingFrames = 150;  /* demande du partenaire : tentee pendant ~5 s */
+        constexpr std::uint64_t StoredFrames = 9000;  /* eerder in de sessie aangestoken (relay) : ~5 min */
         constexpr std::uint64_t RetryEvery = 45;
         constexpr int           MaxTries = 3;
         constexpr std::uint64_t EchoFrames = 300;    /* delai laisse a la chimie avant d'oublier l'application distante */
@@ -39,6 +40,18 @@ namespace coop::torches {
                 || IsBlueTorch(name);
         }
 
+        /*
+         * Houtvuren en vuurstandaards uit de kaart (namen uit ActorInfo.product.sbyml). Alleen het aansteken wordt
+         * gedeeld, nooit het doven : regen, wind en opgebrand hout verschillen per wereld, en dan zouden de twee
+         * werelden elkaars vuur blijven aan- en uitzetten. Om dezelfde reden geen herhaling elke 5 s en hoogstens een
+         * melding per FireplaceEvery. Niet SignalFireWood (opdracht) ; hout uit een bundel heeft geen kaartnummer.
+         */
+        constexpr std::uint64_t FireplaceEvery = 300;
+
+        bool IsFireplace(const char* name) {
+            return std::strcmp(name, "FireWood") == 0 || std::strstr(name, "TorchStand") != nullptr;
+        }
+
         struct Tracked {
             std::uintptr_t m_Actor = 0;
             std::uint32_t  m_Hash = 0;
@@ -50,15 +63,18 @@ namespace coop::torches {
             std::uint64_t  m_IgnoreIgnitionUntil = 0;
             bool           m_Seen = false;
             bool           m_Blue = false;
+            bool           m_Fireplace = false;    /* houtvuur of vuurstandaard, zie IsFireplace */
+            std::uint64_t  m_AnnouncedAt = 0;
             bool           m_AnnouncePending = false;
             bool           m_LocalLit = false; /* allumee ici par le joueur local (annoncee), toujours allumee */
         };
-        constexpr int MaxTracked = 32;
+        constexpr int MaxTracked = 96;
         Tracked s_Tracked[MaxTracked];
 
         struct Pending {
             std::uint32_t m_Hash = 0;
             bool          m_Lit = true;
+            bool          m_Stored = false;
             std::uint64_t m_Frame = 0;   /* reception */
             std::uint64_t m_LastTry = 0;
             int           m_Tries = 0;
@@ -82,6 +98,7 @@ namespace coop::torches {
             Msg m;
             m.m_Hash = t.m_Hash;
             m.m_Lit = t.m_Lit == 1;
+            m.m_Fireplace = t.m_Fireplace;
             m.m_Frame = s_Frames;
             const bool queued = g_Outgoing.Push(m);
             if (queued && !resend && Log())
@@ -94,7 +111,8 @@ namespace coop::torches {
         void Update(Tracked& t, const coop::game::ActorInfo& info) {
             std::memcpy(t.m_Pos, info.m_Pos, sizeof(t.m_Pos));
             t.m_Seen = true;
-            const int lit = coop::game::GetSwitchTorchLit(info.m_Actor);
+            const int lit = !t.m_Fireplace ? coop::game::GetSwitchTorchLit(info.m_Actor)
+                : coop::game::GetActorState(info.m_Actor) == 1 ? coop::game::GetActorBurning(info.m_Actor) : -1;
             if (lit < 0)
                 return; /* etat illisible cette image (gelee, en creation...) : rien ne change */
             if (t.m_Lit >= 0 && t.m_Lit != lit && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius) {
@@ -106,8 +124,9 @@ namespace coop::torches {
                         Logging.Log("[botw-coop] fakkel : %08x %s voor de partner (niet teruggestuurd)", t.m_Hash,
                             lit == 1 ? "aan" : "uit");
                 } else if (s_Frames - t.m_Since >= SettleFrames) {
-                    t.m_AnnouncePending = true;
-                    t.m_LocalLit = lit == 1;
+                    t.m_AnnouncePending = !t.m_Fireplace
+                        || (lit == 1 && (t.m_AnnouncedAt == 0 || s_Frames - t.m_AnnouncedAt >= FireplaceEvery));
+                    t.m_LocalLit = lit == 1 && !t.m_Fireplace;
                     if (lit == 0)
                         t.m_IgnoreIgnitionUntil = s_Frames + OffGrace;
                 }
@@ -115,12 +134,15 @@ namespace coop::torches {
             if (lit == 0)
                 t.m_LocalLit = false;
             t.m_Lit = lit;
-            if (t.m_AnnouncePending && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius && Announce(t))
+            if (t.m_AnnouncePending && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius && Announce(t)) {
                 t.m_AnnouncePending = false;
+                t.m_AnnouncedAt = s_Frames;
+            }
         }
 
         bool OnScan(const coop::game::ActorInfo& info, void*) {
-            if (info.m_Name == nullptr || info.m_HashId == 0 || !IsTorch(info.m_Name))
+            if (info.m_Name == nullptr || info.m_HashId == 0
+                || !(IsTorch(info.m_Name) || (coop::config::g_FireSync && IsFireplace(info.m_Name))))
                 return false;
             Tracked* freeSlot = nullptr;
             for (Tracked& t : s_Tracked) {
@@ -145,6 +167,7 @@ namespace coop::torches {
             freeSlot->m_Actor = info.m_Actor;
             freeSlot->m_Hash = info.m_HashId;
             freeSlot->m_Blue = IsBlueTorch(info.m_Name);
+            freeSlot->m_Fireplace = IsFireplace(info.m_Name);
             freeSlot->m_Since = s_Frames;
             /* Premier releve : etat de depart, jamais annonce (deja allumee au chargement, ou eteinte). */
             Update(*freeSlot, info);
@@ -175,6 +198,10 @@ namespace coop::torches {
                 Tracked* t = FindTracked(p.m_Hash);
                 if (t == nullptr || t->m_Lit < 0)
                     continue;
+                if (t->m_Fireplace && !p.m_Lit) {
+                    p = Pending {};
+                    continue;
+                }
                 if (p.m_Lit && p.m_Frame < t->m_IgnoreIgnitionUntil) {
                     p = Pending {};
                     continue;
@@ -229,7 +256,7 @@ namespace coop::torches {
         g_GameFrame.store(s_Frames, std::memory_order_relaxed);
         /* Demandes du partenaire, datees a leur reception par le fil reseau, perimees apres PendingFrames. */
         for (Pending& p : s_Pending)
-            if (p.m_Hash != 0 && s_Frames - p.m_Frame > PendingFrames) {
+            if (p.m_Hash != 0 && s_Frames - p.m_Frame > (p.m_Stored ? StoredFrames : PendingFrames)) {
                 if (p.m_Tries > 0 && Log())
                     Logging.Log("[botw-coop] fakkel : %08x externe status niet bereikt na %d pogingen", p.m_Hash, p.m_Tries);
                 p = Pending {};
@@ -246,11 +273,12 @@ namespace coop::torches {
                 } else if (p.m_Hash == 0 && slot == nullptr) {
                     slot = &p;
                 }
-            if (slot == nullptr || (slot->m_Hash == in.m_Hash && slot->m_Lit == in.m_Lit))
+            if (slot == nullptr || (slot->m_Hash == in.m_Hash && slot->m_Lit == in.m_Lit && (in.m_Stored || !slot->m_Stored)))
                 continue;
             *slot = Pending {};
             slot->m_Hash = in.m_Hash;
             slot->m_Lit = in.m_Lit;
+            slot->m_Stored = in.m_Stored;
             slot->m_Frame = in.m_Frame;
         }
         if (!coop::game::IsWorldReady()) {

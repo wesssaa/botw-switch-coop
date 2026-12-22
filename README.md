@@ -37,6 +37,8 @@ and a number of extra co-op features.
   animations on both screens.
 - **Loot**: tough enemies (silver and gold ones, Lynels, Hinoxes, Taluses and Moldugas) drop loot for both of you when
   you are both nearby. Normal enemies drop it once.
+- **Enemy aggro**: an enemy picks one of you as its target, and one that is only angry at your friend does not hurt
+  you.
 - **Shared rewards**: when your friend finishes a shrine you also get the Spirit Orb; when they free a Divine Beast
   you also get the Champion's ability.
 - **Go in together**: when your friend enters a shrine or Divine Beast you get a prompt to follow them.
@@ -55,7 +57,8 @@ and a number of extra co-op features.
 **Teleport and travel**
 
 - **Teleport to your partner** by holding the left stick for 1.5 seconds. Up to 250 m you land next to them; further
-  away you travel to the shrine or tower closest to them, also from inside a shrine.
+  away you jump there directly, or travel to a nearby shrine or tower first and continue by yourself. If it cannot
+  happen right now (loading, cutscene, friend in mid-air) the request waits.
 - Optional "ask first" mode: your friend has to say yes before you teleport.
 
 **Combat between players (optional)**
@@ -70,6 +73,10 @@ and a number of extra co-op features.
   back.
 - Optional **shared wallet**: one rupee balance for both players.
 - Optional: new clothing found by one player is given to the other too.
+
+**Experimental** (each has its own checkbox in the launcher; new and not yet tested in real play)
+
+- Falling trees, campfires you make, rafts, long-distance teleport, and night enemies and Yiga (off by default).
 
 **Launcher**
 

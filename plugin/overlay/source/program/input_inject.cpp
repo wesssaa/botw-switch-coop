@@ -10,10 +10,13 @@
 #include "weapons.hpp"
 #include "transfers.hpp"
 #include "bombs.hpp"
+#include "campfire.hpp"
 #include "fire.hpp"
 #include "ice.hpp"
 #include "switches.hpp"
+#include "trees.hpp"
 #include "vanish.hpp"
+#include "world_probe.hpp"
 #include "torches.hpp"
 #include "gyro.hpp"
 #include "switch_ai.hpp"
@@ -25,6 +28,7 @@
 #include "dialogue.hpp"
 #include "dynsym.hpp"
 #include "enemy_life.hpp"
+#include "night_enemies.hpp"
 #include "flags.hpp"
 #include "objects.hpp"
 #include "map_marker.hpp"
@@ -270,12 +274,15 @@ namespace coop::input_inject {
                 coop::bombs::OnFrame();
                 COOP_PART(Bombs);
                 coop::fire::OnFrame();
+                coop::campfire::OnFrame();
                 COOP_PART(Fire);
                 coop::ice::OnFrame();
                 COOP_PART(Ice);
                 coop::switches::OnFrame();
                 COOP_PART(Switches);
+                coop::trees::OnFrame();
                 coop::vanish::OnFrame();
+                coop::world_probe::OnFrame();
                 COOP_PART(Vanish);
                 coop::torches::OnFrame();
                 COOP_PART(Torches);
@@ -285,12 +292,14 @@ namespace coop::input_inject {
                 COOP_PART(SwitchAI);
                 coop::remote_actor::OnFrame();
                 coop::vehicle::OnFrameParked();
+                coop::horse::OnFrameParked();
                 coop::partner_ui::OnFrame();
                 COOP_PART(Remote);
                 coop::world_sync::OnFrame();
                 COOP_PART(World);
                 coop::flags::OnFrame();
                 COOP_PART(Flags);
+                coop::night_enemies::OnFrame();
                 coop::enemy_life::OnFrame();
                 COOP_PART(Enemies);
                 coop::cutscene::OnFrame();
@@ -598,6 +607,16 @@ namespace coop::input_inject {
                     {
                         static float s_DebugY = 0.0f;
                         static std::uint64_t s_LastY = 0, s_LastPlace = 0;
+                        /* Bits 48 en 49 samen : verre meetsprong naar (x, z), op de hoogte van het vorige bericht met bit 49. */
+                        if (((buttons >> 48) & 3) == 3) {
+                            if (cmd != s_LastPlace) {
+                                s_LastPlace = cmd;
+                                coop::warp::DebugFarJump(static_cast<float>(x), s_DebugY, static_cast<float>(y));
+                            }
+                            buttons &= ~(3ull << 48);
+                            x = 0;
+                            y = 0;
+                        }
                         if ((buttons >> 49) & 1) {
                             if (cmd != s_LastY) {
                                 s_LastY = cmd;

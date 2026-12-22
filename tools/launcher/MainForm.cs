@@ -20,6 +20,9 @@ public sealed class MainForm : Form
     Process _game2;            // venster van speler 2 (met z'n tweeën op deze pc)
     bool _busy;                // installeren, bijwerken of starten bezig (zie Busy)
     bool _closeWhenDone;       // sluiten gevraagd tijdens _busy: daarna vanzelf dicht
+    bool _updateWanted;        // bij « Spelen » bleek de host een nieuwere mod te hebben en de speler wil bijwerken
+    string _partnerNote = "";  // host: de vriend heeft een andere mod (statusregel)
+    long _relayLogAt;          // tot hier is relais.log gelezen (modversie van de vriend)
     bool _closeAsking;         // de vraag over dat sluiten staat open
     string _relayKey;          // instellingen waarmee de server gestart is (alleen in het geheugen)
     // Testmaat: nep-tweede-speler op de eigen server (scripts/testmaat.py).
@@ -97,6 +100,7 @@ public sealed class MainForm : Form
     bool _loadingForm;
     readonly FlatButton _partnerHud = new() { Text = L.T("Samenspel…", "Co-op options…") };
     readonly FlatButton _performance = new() { Text = L.T("Prestaties…", "Performance…") };
+    readonly FlatButton _experiments = new() { Text = L.T("Proeffuncties…", "Experimental…") };
     readonly FlatButton _controlsGuide = new() { Text = L.T("Besturing…", "Controls…") };
     // Ontwikkelaarsmodus: de code verbergt de testopties voor de vriend; geen geheim.
     const string DeveloperCode = "1010";
@@ -170,7 +174,7 @@ public sealed class MainForm : Form
         _busyButtons.AddRange(new Control[]
         {
             _play, _openRyujinx, _install, _uninstall, _rollback, _back, _langNl, _langEn, _hostBtn, _guestBtn, _duoBtn, _testBtn,
-            _durability, _profile, _partnerHud, _performance, _packLogs, _devBtn,
+            _durability, _profile, _partnerHud, _experiments, _performance, _packLogs, _devBtn,
         });
 
         // Profiel van een eerdere co-op-sessie nog niet teruggezet (launcher was dicht): nu doen.
@@ -184,8 +188,8 @@ public sealed class MainForm : Form
         _langEn.Click += (_, _) => SwitchLanguage(L.English);
         _packLogs.Click += (_, _) => PackLogs();
         _install.Click += async (_, _) => await Busy(InstallAsync);
-        _play.Click += async (_, _) => await Busy(PlayAsync);
-        _openRyujinx.Click += async (_, _) => await Busy(() => PlayAsync(openGui: true));
+        _play.Click += async (_, _) => { await Busy(PlayAsync); await UpdateIfWanted(); };
+        _openRyujinx.Click += async (_, _) => { await Busy(() => PlayAsync(openGui: true)); await UpdateIfWanted(); };
         _uninstall.Click += (_, _) => Uninstall();
         _rollback.Click += async (_, _) => { await Busy(RollbackAsync); RefreshStatus(); };
         _settingsBtn.Click += (_, _) => { var open = _settingsPage.Visible; LeaveSettings(); ShowPage(open ? _mainPage : _settingsPage); };
@@ -234,7 +238,7 @@ public sealed class MainForm : Form
         FormClosed += (_, _) => saveTimer.Dispose();
         // Testmaat: stoppen als de server of het spel stopt, en de knop bijwerken.
         var testmaatTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        testmaatTimer.Tick += (_, _) => WatchTestmaat();
+        testmaatTimer.Tick += (_, _) => { WatchTestmaat(); WatchPartnerMod(); };
         testmaatTimer.Start();
         FormClosed += (_, _) => testmaatTimer.Dispose();
 
@@ -379,6 +383,10 @@ public sealed class MainForm : Form
         _devBtn.Click += (_, _) => ConfigureDeveloperMode();
         UpdateDevButton();
         card.Controls.Add(_devBtn);
+        // Proeffuncties: ernaast, want de rijen eronder zijn vol.
+        _experiments.SetBounds(S(cardW - 22 - 200 - 12 - 180), S(14), S(180), S(30));
+        _experiments.Click += (_, _) => { ReadForm(); Experiments.Show(this, _s, S); };
+        card.Controls.Add(_experiments);
         var hint = new Label
         {
             Text = L.T("Je bestanden blijven op deze pc: de mod wordt gemaakt uit je eigen kopie van het spel. De emulator (Ryujinx of Eden) moet je sleutels (prod.keys) al hebben.",
@@ -1152,7 +1160,12 @@ public sealed class MainForm : Form
     {
         _zipVersion = Setup.ZipVersion(_localZip);
         var installed = _s.InstalledVersion;
-        if (string.IsNullOrEmpty(installed))
+        if (_partnerNote.Length > 0)
+        {
+            _status.Dot = Theme.Warn;
+            _status.Text = _partnerNote;
+        }
+        else if (string.IsNullOrEmpty(installed))
         {
             _status.Dot = Theme.Muted;
             _status.Text = !IsConfigured() ? L.T("Nog instellen: kies je bestanden bij Instellingen", "Not set up yet: choose your files in Settings")
@@ -1226,27 +1239,57 @@ public sealed class MainForm : Form
     /// Staat er op GitHub een nieuwere mod of launcher, dan vraagt de launcher of hij die mag binnenhalen. "Nee" wordt
     /// per release onthouden. Geeft true als de launcher zichzelf vervangt en herstart.
     /// </summary>
-    async Task<bool> OfferGitHubUpdate()
+    /// <param name="wanted">De speler heeft al « bijwerken » gekozen: niet nog eens vragen en altijd de uitkomst melden.</param>
+    async Task<bool> OfferGitHubUpdate(bool wanted = false)
     {
+        void Say(string text)
+        {
+            Log(text);
+            if (wanted)
+                MessageBox.Show(this, text, "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
         // Op de achtergrond: ook het aanmaken van de verbinding houdt het venster dan niet op.
         var local = _zipVersion;
-        var info = await Task.Run(() => SelfUpdate.CheckAsync(local));
-        if (info == null || IsDisposed)
+        SelfUpdate.Info info = null;
+        if (wanted)
+        {
+            Log(L.T("GitHub controleren…", "Checking GitHub…"));
+            await Busy(async () => info = await Task.Run(() => SelfUpdate.CheckAsync(local)));
+            if (_closeWhenDone)
+                return true;   // het venster gaat dicht
+        }
+        else
+        {
+            info = await Task.Run(() => SelfUpdate.CheckAsync(local));
+        }
+        if (IsDisposed)
             return false;
+        if (info == null)
+        {
+            if (wanted)
+                Say(L.T($"Kon GitHub niet controleren. Probeer het later opnieuw, of vraag de host om het bestand {Setup.LocalModZipName} en zet het naast je launcher.",
+                    $"Could not check GitHub. Try again later, or ask the host for the file {Setup.LocalModZipName} and put it next to your launcher."));
+            return false;
+        }
         if (info.Refused)
         {
-            Log(L.T($"Versie {info.Tag} op GitHub geweigerd: de controlesommen (SHA-256) kloppen niet met elkaar.",
+            Say(L.T($"Versie {info.Tag} op GitHub geweigerd: de controlesommen (SHA-256) kloppen niet met elkaar.",
                 $"Version {info.Tag} on GitHub refused: its checksums (SHA-256) do not match each other."));
             return false;
         }
         if (!info.NewerMod && !info.NewerLauncher)
+        {
+            if (wanted)
+                Say(L.T($"Op GitHub staat geen nieuwere versie. Vraag de host om het bestand {Setup.LocalModZipName} en zet het naast je launcher.",
+                    $"There is no newer version on GitHub. Ask the host for the file {Setup.LocalModZipName} and put it next to your launcher."));
             return false;
-        if (string.Equals(_s.UpdateDeclined, info.Tag, StringComparison.OrdinalIgnoreCase))
+        }
+        if (!wanted && string.Equals(_s.UpdateDeclined, info.Tag, StringComparison.OrdinalIgnoreCase))
             return false;
         // Intussen al op « Spelen » of « Installeren » geklikt: niet eronder bijwerken, de volgende start vraagt het weer.
         if (_busy || GameRunning() || OwnRelayRunning)
         {
-            Log(L.T($"Nieuwe versie op GitHub: {info.Tag}. Start de launcher opnieuw om bij te werken.",
+            Say(L.T($"Nieuwe versie op GitHub: {info.Tag}. Start de launcher opnieuw om bij te werken.",
                 $"New version on GitHub: {info.Tag}. Restart the launcher to update."));
             return false;
         }
@@ -1256,9 +1299,10 @@ public sealed class MainForm : Form
         if (info.NewerLauncher)
             what.Add(L.T($"- launcher {info.LauncherVersion} (jij hebt {Setup.LauncherVersion})", $"- launcher {info.LauncherVersion} (you have {Setup.LauncherVersion})"));
         Log(L.T($"Nieuwe versie op GitHub: {info.Tag}", $"New version on GitHub: {info.Tag}"));
-        var answer = MessageBox.Show(this,
-            L.T($"Er is een nieuwe versie van BOTW Coop:\n{string.Join("\n", what)}\n\nNu downloaden en bijwerken?\n(Jullie moeten allebei dezelfde versie hebben.)",
-                $"A new version of BOTW Coop is available:\n{string.Join("\n", what)}\n\nDownload and update now?\n(Both players need the same version.)"),
+        var news = info.Notes.Length == 0 ? "" : L.T("\n\nWat is er nieuw:\n", "\n\nWhat's new:\n") + info.Notes;
+        var answer = wanted ? DialogResult.Yes : MessageBox.Show(this,
+            L.T($"Er is een nieuwe versie van BOTW Coop:\n{string.Join("\n", what)}{news}\n\nNu downloaden en bijwerken?\n(Jullie moeten allebei dezelfde versie hebben.)",
+                $"A new version of BOTW Coop is available:\n{string.Join("\n", what)}{news}\n\nDownload and update now?\n(Both players need the same version.)"),
             L.T("BOTW Coop - nieuwe versie", "BOTW Coop - new version"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
         if (answer != DialogResult.Yes)
         {
@@ -1300,7 +1344,11 @@ public sealed class MainForm : Form
         if (_closeWhenDone || IsDisposed)
             return true;   // het venster gaat dicht
         if (exe == null)
+        {
+            if (wanted && info.NewerMod && Setup.ZipVersion(_localZip) == info.ModVersion)
+                Say(L.T("Bijgewerkt. Klik opnieuw op « Spelen ».", "Updated. Click « Play » again."));
             return false;
+        }
         Log(L.T("Launcher bijgewerkt, hij start opnieuw.", "Launcher updated, restarting."));
         // Eerst dicht (bewaart de instellingen), dan pas de nieuwe: die leest ze meteen.
         Close();
@@ -1603,12 +1651,17 @@ public sealed class MainForm : Form
             MessageBox.Show(this, L.T("« Ryujinx openen » werkt alleen met Ryujinx.", "« Open Ryujinx » only works with Ryujinx."), "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        if (openGui && RyujinxProfiles.RyujinxRunning())
+        if (!Eden.IsEdenExe(_s.RyujinxExe))
         {
-            MessageBox.Show(this, L.T("Ryujinx is al open. Sluit Ryujinx eerst en klik dan opnieuw op « Ryujinx openen ».",
-                    "Ryujinx is already open. Close Ryujinx first, then click « Open Ryujinx » again."),
-                "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            // Net gesloten: Ryujinx heeft soms nog een paar tellen nodig. Daarna weigeren, nooit zelf sluiten.
+            for (int i = 0; i < 8 && RyujinxProfiles.RyujinxRunning(_s.RyujinxExe); i++)
+                await Task.Delay(500);
+            if (RyujinxProfiles.RyujinxRunning(_s.RyujinxExe))
+            {
+                Log(L.T("Niet gestart: Ryujinx staat al open.", "Not started: Ryujinx is already open."));
+                MessageBox.Show(this, RyujinxProfiles.AlreadyOpenMessage, "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
         }
         // Eden heeft de update al in zijn eigen geheugen: na het installeren is dat bestand niet meer nodig.
         if (!Eden.IsEdenExe(_s.RyujinxExe) || _s.LocalDuo || string.IsNullOrEmpty(_s.InstalledVersion)
@@ -1645,9 +1698,11 @@ public sealed class MainForm : Form
         var relayKey = $"{_s.Password}|{_s.LocalDuo}|{_s.UseVpn}|{(_s.UseVpn ? Setup.VpnAddress() : null)}|{Setup.LanAddress()}";
         if (_relay != null && (!_s.Host || relayKey != _relayKey))
             StopRelay();
-        if (_s.Host && (_relay == null || _relay.HasExited))
+        var newRelay = _s.Host && (_relay == null || _relay.HasExited);
+        if (newRelay)
         {
             _relayKey = relayKey;
+            _relayLogAt = File.Exists(Setup.RelayLogPath) ? new FileInfo(Setup.RelayLogPath).Length : 0;
             var setup = NewSetup();
             _relay = setup.StartRelay(_s);
             _relayIp = setup.RelayIp;
@@ -1658,24 +1713,114 @@ public sealed class MainForm : Form
         else if (!_s.Host)
         {
             // Invite : on previent tout de suite si l'hote ne repond pas (le jeu reessaierait en silence).
-            var (ok, message) = await Setup.TestRelayAsync(Setup.RelayFor(_s));
+            var server = await Setup.TestRelayAsync(Setup.RelayFor(_s), _s.InstalledVersion);
+            var (ok, message) = server;
             Log((ok ? L.T("Verbinding: ", "Connection: ") : L.T("Verbinding: MISLUKT — ", "Connection: FAILED — ")) + message);
             if (!ok && MessageBox.Show(this, Privacy.Mask(message) + L.T("\n\nToch het spel starten? (het probeert elke 3 s opnieuw te verbinden)",
                     "\n\nStart the game anyway? (it retries the connection every 3 s)"),
                     "BOTW Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
+            if (ok && !ConfirmHostMod(server))
+                return;
         }
         if (_closeWhenDone)
             return;
         _game2 = null;
-        if (openGui)
-            _game = NewSetup().StartGame(_s, _dataDirOverride, openGui: true);
-        else if (_s.LocalDuo)
-            _game2 = (await NewSetup().StartLocalDuoAsync(_s, _dataDirOverride, first => _game = first))[1];
-        else
-            _game = NewSetup().StartGame(_s, _dataDirOverride);
+        try
+        {
+            if (openGui)
+                _game = NewSetup().StartGame(_s, _dataDirOverride, openGui: true);
+            else if (_s.LocalDuo)
+                _game2 = (await NewSetup().StartLocalDuoAsync(_s, _dataDirOverride, first => _game = first))[1];
+            else
+                _game = NewSetup().StartGame(_s, _dataDirOverride);
+        }
+        catch (Exception)
+        {
+            // Spel niet gestart: de server die hiervoor aanging ook weer uit.
+            if (newRelay && !GameRunning())
+                StopRelay();
+            throw;
+        }
         WatchProfile(_game);
         Progress(0);
+    }
+
+    /// <summary>
+    /// Gast, voor het starten: heeft de host een andere mod, dan meteen zeggen wie er moet bijwerken. Waar = toch spelen.
+    /// Met een ander protocol weigert de server het spel, dus dan is er geen « toch spelen ».
+    /// </summary>
+    bool ConfirmHostMod(ServerInfo server)
+    {
+        var own = PartnerMod.Own();
+        var diff = PartnerMod.Compare(_s.InstalledVersion, server, own);
+        if (diff == PartnerMod.Diff.Same)
+            return true;
+        var text = PartnerMod.GuestText(diff, _s.InstalledVersion, server.Mod);
+        Log(text);
+        var canPlay = own.Protocol == 0 || server.Protocol == own.Protocol;
+        if (diff == PartnerMod.Diff.MineOlder)
+        {
+            var update = MessageBox.Show(this, text + "\n\n" + (canPlay
+                    ? L.T("Ja = nu bijwerken\nNee = toch spelen (er kan iets misgaan)\nAnnuleren = niet starten",
+                        "Yes = update now\nNo = play anyway (things may go wrong)\nCancel = do not start")
+                    : L.T("Met deze versies kunnen jullie niet verbinden. Nu bijwerken?", "These versions cannot connect. Update now?")),
+                "BOTW Coop", canPlay ? MessageBoxButtons.YesNoCancel : MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            _updateWanted = update == DialogResult.Yes;
+            return canPlay && update == DialogResult.No;
+        }
+        if (canPlay)
+            return MessageBox.Show(this, text + L.T("\n\nToch spelen? Er kan iets misgaan.", "\n\nPlay anyway? Things may go wrong."),
+                "BOTW Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        MessageBox.Show(this, text + L.T("\n\nMet deze versies kunnen jullie niet verbinden.", "\n\nThese versions cannot connect."),
+            "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return false;
+    }
+
+    /// <summary>Na « Spelen »: bijwerken als de speler daar in <see cref="ConfirmHostMod"/> voor koos.</summary>
+    async Task UpdateIfWanted()
+    {
+        if (!_updateWanted || IsDisposed)
+            return;
+        _updateWanted = false;
+        if (_s.HoldVersion)
+        {
+            // Ooit teruggezet naar een oude versie: anders installeert « Spelen » de nieuwe niet.
+            _s.HoldVersion = false;
+            _s.Save();
+        }
+        await OfferGitHubUpdate(wanted: true);
+    }
+
+    /// <summary>Host, elke seconde: noemt de launcher van de vriend een andere modversie, dan staat dat in de statusregel.</summary>
+    void WatchPartnerMod()
+    {
+        if (!OwnRelayRunning || _s.LocalDuo)
+        {
+            if (_partnerNote.Length > 0)
+            {
+                _partnerNote = "";
+                RefreshStatus();
+            }
+            return;
+        }
+        var guest = PartnerMod.ReadGuest(Setup.RelayLogPath, ref _relayLogAt);
+        if (guest == null)
+            return;
+        var diff = PartnerMod.Compare(_s.InstalledVersion, guest);
+        var note = PartnerMod.HostText(diff, _s.InstalledVersion, guest);
+        if (note == _partnerNote)
+            return;
+        _partnerNote = note;
+        if (note.Length > 0)
+            Log(note);
+        if (diff == PartnerMod.Diff.MineOlder && _s.UpdateDeclined.Length > 0)
+        {
+            // Eerder « Nee » gezegd tegen die update: bij de volgende start toch weer vragen.
+            _s.UpdateDeclined = "";
+            try { _s.Save(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        RefreshStatus();
     }
 
     bool _profileDialogOpen;
@@ -1792,12 +1937,24 @@ public sealed class MainForm : Form
     {
         _testBtn.Enabled = false;
         _lastLine.Text = L.T("Verbinding testen…", "Testing connection…");
-        var (ok, message) = await Setup.TestRelayAsync(_relayAddr.Text);
+        var installed = _s.InstalledVersion;
+        var server = await Setup.TestRelayAsync(_relayAddr.Text, string.IsNullOrEmpty(installed) ? null : installed);
+        var (ok, message) = server;
         if (IsDisposed)
             return;   // venster intussen gesloten (bv. taal gewisseld)
         _testBtn.Enabled = !_busy;
         Log((ok ? L.T("Verbinding: ", "Connection: ") : L.T("Verbinding: MISLUKT — ", "Connection: FAILED — ")) + message);
         _lastLine.Text = Privacy.Mask(message);
+        var difference = ok && !string.IsNullOrEmpty(installed)
+            ? PartnerMod.GuestText(PartnerMod.Compare(installed, server, PartnerMod.Own()), installed, server.Mod) : "";
+        if (difference.Length > 0)
+        {
+            // Dit venster heeft geen knop om bij te werken: zeg waar die wel zit.
+            if (PartnerMod.Compare(installed, server, PartnerMod.Own()) == PartnerMod.Diff.MineOlder)
+                difference += L.T(" Klik daarvoor op « Spelen » en kies « Ja ».", " To do that, click « Play » and choose « Yes ».");
+            Log(difference);
+            MessageBox.Show(this, difference, "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         if (!ok)
             MessageBox.Show(this, Privacy.Mask(message), "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
@@ -1968,6 +2125,7 @@ public sealed class MainForm : Form
         StopTestmaat(_testmaat == null ? null : L.T("Testmaat weggehaald: de server stopt.", "Test buddy removed: the server is stopping."));
         using var relay = _relay;
         _relay = null;
+        _partnerNote = "";
         if (relay == null)
             return;
         try

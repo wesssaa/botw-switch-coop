@@ -17,7 +17,11 @@
  *   ice=0                        coupe le partage des piliers de glace de Cryonis (actif par defaut)
  *   switch=0                     coupe le partage des interrupteurs au sol (actif par defaut)
  *   vanish=0                     coupe le partage des objets detruits (actif par defaut)
+ *   trees=0                      omgehakte bomen niet delen (standaard aan)
+ *   raft=0|1                     vlotten delen (standaard uit, in de testbouw aan)
+ *   partner_enemy_safe=0         een vijand die alleen boos is op de partner mag onze Link hier toch raken (standaard niet)
  *   enemy_anim=0|1|2             animations des ennemis (voir g_EnemyAnim)
+ *   night_enemies=1              skeletten en Yiga zonder kaartnummer delen (standaard uit, nog niet getest)
  *   cutscene=0                   coupe les cinematiques partagees ; cutscene_range=<metres> (50 par defaut)
  *   dialogue=0|1|2               conversations de PNJ : individuelles, invitation, partagees (2 par defaut)
  *   beast_rotate=0               coupe le partage de l'inclinaison des Creatures divines
@@ -30,6 +34,7 @@
  *   revive=0                     coupe le sauvetage par le partenaire (actif par defaut)
  *   revive_delay=120             secondes entre deux sauvetages par le partenaire
  *   revive_range=150             distance maximale du partenaire, en metres
+ *   far_jump=0                   geen sprong naar een partner op 250 tot 1100 m, alleen reizen (warp.cpp ; standaard 1)
  *   meal=0                       coupe les repas partages (actifs par defaut)
  *   partner_hud_ingame=0         de partner niet in het spel tonen (pauzemenu, minimap, levensbalk ; standaard 1)
  *   password=texte               mot de passe de la session, le meme que relay.py --password
@@ -45,23 +50,45 @@ namespace coop::config {
 
     /* Partage de la position des ennemis (NOTES 5.25) : non essaye en combat reel, d'ou l'interrupteur. */
     inline bool g_EnemyPos = true;
+    /* Vijand die alleen boos is op de partner : zijn kopie hier raakt en beschiet onze Link niet (enemy_life.cpp). */
+    inline bool g_PartnerEnemySafe = true;
     /* NOTES 6.23 : position des objets mobiles des sanctuaires et Creatures divines (DgnObj_/FldObj_ a corps dynamique),
        par le meme partage que les ennemis (puzzle_pos=0 pour le couper). */
     inline bool g_PuzzlePos = true;
     /* NOTES 6.24 : departs de feu partages (projectiles de feu -> champ de feu chez l'autre ; fire=0 pour le couper). */
     inline bool g_FireSync = true;
+    /* Zelfgelegde kampvuren gedeeld (campfire.hpp ; fires_placed=1 zet het aan). Nog niet in het spel gezien : uit. */
+    inline bool g_PlacedFireSync = false;
     /* NOTES 6.25 : piliers de glace de Cryonis partages (ice=0 pour le couper). */
     inline bool g_IceSync = true;
     /* NOTES 6.27 : interrupteurs au sol partages (switch=0 pour le couper). */
     inline bool g_SwitchSync = true;
     /* NOTES 6.28 : objets de carte detruits partages (vanish=0 pour le couper). */
     inline bool g_VanishSync = true;
+    /* Omgehakte bomen gedeeld (trees.hpp ; trees=0 zet het uit). */
+    inline bool g_TreeSync = true;
+    /* De boom van de ander valt hier om, met stam en stronk (tree_fall=1), in plaats van te verdwijnen. Nog niet in het
+       spel gezien : alleen in de testbouw standaard aan. */
+#ifdef COOP_TEST_KIT
+    inline bool g_TreeFall = true;
+#else
+    inline bool g_TreeFall = false;
+#endif
+    /* Vlotten gedeeld (enemy_life.cpp, UpdateRaft). Het bijsturen van een vlot met zeil is nog niet in het spel gezien :
+       alleen in de testbouw standaard aan, anders raft=1. */
+#ifdef COOP_TEST_KIT
+    inline bool g_RaftSync = true;
+#else
+    inline bool g_RaftSync = false;
+#endif
     /* NOTES 6.29 : torches d'enigme allumees partagees (torch=0 pour le couper). */
     inline bool g_TorchSync = true;
     /* NOTES 6.31 : labyrinthes gyroscopiques partages (gyro=0 pour le couper). */
     inline bool g_GyroSync = true;
     /* NOTES 6.35 : interrupteurs a IA On/Off partages, cristaux, cibles, minuteries (switch_ai=0 pour le couper). */
     inline bool g_SwitchAiSync = true;
+    /* Vijanden zonder kaartnummer gedeeld (night_enemies.hpp). Uit tot de proef in het spel goed is. */
+    inline bool g_NightEnemies = false;
 
     /*
      * Animations des ennemis (message EAS, NOTES 5.56) : 0 = rien ; 1 = celui qui fait foi annonce
@@ -137,6 +164,9 @@ namespace coop::config {
     inline bool g_ShareArmor = true;
     /* tp_consent=0 : linker stick lang ingedrukt teleporteert meteen, zonder de ander te vragen (tpa.hpp). Standaard 1. */
     inline bool g_TpConsent = true;
+    /* Partner op 250 tot 1100 m -> een sprong recht naar hem toe, met Link vastgehouden tot de grond geladen is
+       (warp.cpp). Nog niet gemeten in het spel ; far_jump=0 zet hem uit. */
+    inline bool g_FarJump = true;
     /* partner_hud_ingame=0 : de partner niet in het spel zelf tonen (pauzemenu, minimap, levensbalk boven zijn Link ;
        partner_ui.hpp). Standaard aan. Geschreven door de netwerkdraad bij het lezen, gelezen door de schermen. */
     inline std::atomic<bool> g_PartnerHudInGame { true };

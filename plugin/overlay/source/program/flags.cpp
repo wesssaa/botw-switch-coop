@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "enemy_life.hpp"
+#include "trees.hpp"
 #include "objects.hpp"
 #include "saves.hpp"
 #ifdef COOP_TEST_SETLOCAL
@@ -81,16 +82,6 @@ namespace coop::flags {
         int s_ScanPos = 0;
         int s_PassChanged = 0;
         std::uint64_t s_Sent = 0, s_Applied = 0, s_Dropped = 0;
-
-        constexpr std::uint32_t Crc32(const char* s) {
-            std::uint32_t crc = 0xffffffffu;
-            for (; *s; ++s) {
-                crc ^= static_cast<std::uint8_t>(*s);
-                for (int k = 0; k < 8; k++)
-                    crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-            }
-            return ~crc;
-        }
 
         /* Le téléchargement natif donne l'application sur la tablette de chaque joueur. */
         struct BeastMap {
@@ -1439,7 +1430,7 @@ namespace coop::flags {
                     continue;
                 }
                 s_LastBool[idx] = 1; /* pas de renvoi */
-                coop::objects::OnRemoteFlagSet(in.m_Hash); /* objet de carte deja charge ? */
+                coop::objects::OnRemoteFlagSet(in.m_Hash, in.m_Saved); /* objet de carte deja charge ? */
                 UnlockSharedTower(in.m_Hash, deferTravelPoint);
                 GiveReward(bools, in.m_Hash);
                 s_Applied++;
@@ -1506,8 +1497,10 @@ namespace coop::flags {
                 const bool moon = IsBloodMoonFlag(flag);
                 bool unset = false;
                 if (s_LastBool[i] == 1 && value == 0) {
-                    if (moon)
+                    if (moon) {
                         coop::enemy_life::OnBloodMoon();
+                        coop::trees::OnBloodMoon();
+                    }
                     if (moon && Shareable(flag, i, hash)) {
                         unset = g_Outgoing.Push({ hash, Change_MoonReset });
                         s_Dropped += !unset;

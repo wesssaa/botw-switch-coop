@@ -1,6 +1,21 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+
 namespace coop::player_damage {
+
+#ifdef COOP_TEST_KIT
+    /* Proef (enemy_life.cpp) : schade in kwarten hart die het spel zelf net aan onze speler gaf, 0 = niets nieuws. */
+    inline std::atomic<int> g_KitDamage { 0 };
+#endif
+
+    /*
+     * Vijanden (en hun schoten) die nu alleen boos zijn op de partner : hun klappen tellen niet voor onze speler.
+     * Elk beeld opnieuw gevuld door enemy_life.cpp ; 0 = leeg.
+     */
+    inline constexpr int MaxHarmless = 48;
+    inline std::atomic<std::uintptr_t> g_Harmless[MaxHarmless] {};
 
     /* Haak op de PlayerDamageManager-calc (1.9.0). Alleen aanroepen als game::IsSupported(). */
     void Install();

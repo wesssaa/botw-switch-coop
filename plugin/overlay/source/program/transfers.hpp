@@ -42,6 +42,12 @@ namespace coop::transfers {
     /* Fil reseau : volgende regel van snel geven (GIVE, GIVR, GIVD), ook zonder logboek te verzenden. */
     bool PopQuickOutgoing(char* out, std::size_t cap);
 
+    /* Fil reseau : uitslag van het verzenden van die regel ; mislukt = een besluit gaat terug naar de gever. */
+    void QuickSent(const char* line, bool ok);
+
+    /* Fil reseau, net voor de sessie begint : wat het spel nog tijdens het verbreken in de wachtrij zette, is verlopen. */
+    void DropQuickOutgoing();
+
     /* Fil reseau : la liaison est coupee (les reclamations en cours seront relancees par le relais a PROF). */
     void OnDisconnect();
 

@@ -1,6 +1,5 @@
 #include "tpa.hpp"
 
-#include "anim_state.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "net_probe.hpp"
@@ -100,20 +99,17 @@ namespace coop::tpa {
 
     }
 
+    bool HasIncoming() {
+        return s_In.m_Kind != 0 && coop::clock::NowMs() < s_In.m_Until && s_In.m_From == coop::session::g_Remote.Id();
+    }
+
     bool OnHoldLeft(bool invite) {
-        const std::uint64_t now = coop::clock::NowMs();
-        if (s_In.m_Kind != 0 && now < s_In.m_Until && s_In.m_From == coop::session::g_Remote.Id()) {
+        if (HasIncoming()) {
             const int kind = s_In.m_Kind;
             const int from = s_In.m_From;
-            if (const std::uint8_t ride = coop::anim_state::Local(); kind == Here && (ride == coop::anim_state::Horse
-                || ride == coop::anim_state::Bike || ride == coop::anim_state::Wheelie)) {
-                /* Rijdend weigert warp.cpp : nog geen ja sturen, de vraag blijft open tot na het afstappen. */
-                coop::notify::Post(Tr("Teleport: stap eerst af", "Teleport: dismount first"));
-                return true;
-            }
             Answer(true);
             if (kind == Here)
-                return false;  /* de partner vroeg ons te komen : gewone teleport */
+                return false;  /* de partner vroeg ons te komen : gewone teleport (rijdend wacht warp.cpp tot we afstappen) */
             Say(Tr("Ja gezegd: %s komt naar je toe", "Said yes: %s is coming to you"), from);
             return true;
         }

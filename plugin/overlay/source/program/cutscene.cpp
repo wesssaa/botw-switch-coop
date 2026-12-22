@@ -306,6 +306,10 @@ namespace coop::cutscene {
                 p.m_QueuedMs = p.m_DueMs - ReplayDelayMs;
             const std::uint64_t queuedMs = p.m_QueuedMs;
             const bool joining = p.m_JoinUntilMs != 0;
+            if (ready && coop::warp::IsMovingLink()) {
+                p.m_DueMs = now + 500;  /* Link hangt misschien boven grond die nog laadt */
+                continue;
+            }
             p.m_DueMs = 0;
             if (!ready && !joining) {
                 p = Pending {};
@@ -339,7 +343,7 @@ namespace coop::cutscene {
                 if (!joining) {
                     p.m_JoinUntilMs = now + JoinWaitMs;
                     p.m_DueMs = now + 1000;
-                    coop::warp::RequestJoinPartner();
+                    coop::warp::RequestJoinPartner(JoinWaitMs);
                     Logging.Log("[botw-coop] cutscene van J%d : %s, partner op %d m : we gaan naar hem toe voor we hem spelen", d.m_From, d.m_Event, dist);
                     std::snprintf(msg, sizeof(msg), Tr("Filmpje van %s: je reist erheen", "Cutscene of %s: traveling there"), coop::net_probe::Name(d.m_From).c);
                     coop::notify::Post(msg);
@@ -359,7 +363,7 @@ namespace coop::cutscene {
                     Logging.Log("[botw-coop] cutscene van J%d : %s, partner nog steeds op %d m na 60 s : opgegeven", d.m_From, d.m_Event, dist);
                 }
             }
-            if (near && joining && coop::warp::IsBusy()) {
+            if (near && joining && now < p.m_JoinUntilMs + 30000 && coop::warp::IsBusy()) {
                 p.m_DueMs = now + 500; /* arrivee de la teleportation pas encore finie */
                 continue;
             }

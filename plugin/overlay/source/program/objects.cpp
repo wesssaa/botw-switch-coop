@@ -18,6 +18,7 @@ namespace coop::objects {
         constexpr int MaxPending = 512;
         std::uint32_t s_Pending[MaxPending];
         std::uint64_t s_Expiry[MaxPending];
+        bool s_Saved[MaxPending]; /* uit de opgeslagen stand : geen wachttijd voor buit */
         int s_NumPending = 0;
         std::uint64_t s_Frames = 0;
         bool s_WalkNow = false;
@@ -164,7 +165,7 @@ namespace coop::objects {
                 if (crc == 0)
                     continue;
                 /* Buit voor allebei : onze kopie sterft eerst zelf. De vlag blijft in de wacht tot dat klaar is. */
-                if (coop::enemy_life::KeepForLoot(info, s_Frames + KeepFrames - s_Expiry[i])) {
+                if (coop::enemy_life::KeepForLoot(info, s_Saved[i] ? KeepFrames : s_Frames + KeepFrames - s_Expiry[i])) {
                     if (s_Expiry[i] < s_Frames + 2 * RetryEveryFrames)
                         s_Expiry[i] = s_Frames + 2 * RetryEveryFrames;
                     break;
@@ -226,10 +227,11 @@ namespace coop::objects {
         Logging.Log("[botw-coop] actorvlag : %d acteur(s) onderzocht (vijanden en kisten)", s_DiagShown);
     }
 
-    void OnRemoteFlagSet(std::uint32_t hash) {
+    void OnRemoteFlagSet(std::uint32_t hash, bool saved) {
         if (s_NumPending < MaxPending) {
             s_Pending[s_NumPending] = hash;
             s_Expiry[s_NumPending] = s_Frames + KeepFrames;
+            s_Saved[s_NumPending] = saved;
             s_NumPending++;
             s_WalkNow = true;
         } else {
@@ -314,6 +316,7 @@ namespace coop::objects {
                 if (s_Pending[k] == v.m_Flag) {
                     s_Pending[k] = s_Pending[s_NumPending - 1];
                     s_Expiry[k] = s_Expiry[s_NumPending - 1];
+                    s_Saved[k] = s_Saved[s_NumPending - 1];
                     s_NumPending--;
                     break;
                 }
@@ -325,6 +328,7 @@ namespace coop::objects {
             if (s_Frames >= s_Expiry[k]) {
                 s_Pending[k] = s_Pending[s_NumPending - 1];
                 s_Expiry[k] = s_Expiry[s_NumPending - 1];
+                s_Saved[k] = s_Saved[s_NumPending - 1];
                 s_NumPending--;
             } else {
                 k++;

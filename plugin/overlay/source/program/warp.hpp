@@ -3,10 +3,14 @@
 #include <cstdint>
 
 /*
- * Teleportation vers l'autre joueur : maintenir le clic du stick gauche 1,5 s. Distance
- * limitee a 250 m (au-dela, le jeu ne charge pas toujours le terrain d'un coup : botw-coop,
- * docs/reverse-engineering.md « Moving Link (warp) »). Link atterrit sur la position du
- * partenaire, 0,5 m au-dessus (le pantin n'a pas de collision).
+ * Teleport naar de andere speler : linker stick 1,5 s ingedrukt houden. Het verzoek blijft staan tot Link er is
+ * (wens 22-12-2026 : "gewoon altijd") :
+ * - tot 250 m : meteen, net boven de grond en net achter de partner ;
+ * - verder : eerst reizen als een ontdekt reispunt duidelijk dichterbij ligt, de rest vanzelf ;
+ * - anders tot 1100 m een verre sprong, met Link vastgehouden tot de grond geladen is (far_jump=0 zet dat uit ; nog
+ *   niet gemeten in het spel) ;
+ * - kan het even niet, dan wacht het verzoek ("Teleport wacht: ..."). Nog eens lang drukken stopt het.
+ * Landt Link niet, dan gaat hij terug naar zijn oude plek ; na een tweede mislukking volgt een melding.
  */
 namespace coop::warp {
 
@@ -20,11 +24,14 @@ namespace coop::warp {
     /* Fil du jeu, a chaque image. */
     void OnFrame();
 
-    /* Fil du jeu : meme effet qu'un maintien du clic du stick (rejoindre le partenaire : teleportation
-       jusqu'a 250 m, voyage du jeu au-dela). Utilise par les cinematiques partagees (NOTES 5.61). */
-    void RequestJoinPartner();
-    /* Teleportation ou voyage en cours ou demande. */
+    /* Speldraad : ga naar de partner van nu, en blijf het hooguit `limitMs` proberen. Ook voor de gedeelde filmpjes
+       (NOTES 5.61). */
+    constexpr std::uint64_t JoinLimitMs = 300000;
+    void RequestJoinPartner(std::uint64_t limitMs = JoinLimitMs);
+    /* Er loopt of wacht een teleport of reis. */
     bool IsBusy();
+    /* Link wordt nu verplaatst of vastgehouden (reis, sprong) : geen filmpje starten. */
+    bool IsMovingLink();
     /* Fil du jeu : Link pose en (x, y, z), a moins de 250 m, avec les memes controles que la teleportation
        vers le partenaire (corps Havok verifie, ecritures repetees 10 images). false si rien n'est ecrit. */
     bool PlaceAt(float x, float y, float z, const char* why);
@@ -44,6 +51,8 @@ namespace coop::warp {
     void DebugTravelNear(float x, float z);
     /* Essai : Link pose en (x, y, z), a moins de 250 m. */
     void DebugPlaceAt(float x, float y, float z);
+    /* Meetsprong (tools/farjump.py) : zoals far_jump=1, maar naar (x, y, z), tot 1200 m, zonder partner en zonder schakelaar. */
+    void DebugFarJump(float x, float y, float z);
 #endif
 
 }

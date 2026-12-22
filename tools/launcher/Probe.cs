@@ -83,6 +83,12 @@ static class Probe
             guide.ShowInTaskbar = false;
             Save(guide, Path.Combine(dir, $"controls{suffix}.png"));
         }
+        using (var experiments = Experiments.Build(new Settings(), v => (int)Math.Round(v * k)))
+        {
+            experiments.StartPosition = FormStartPosition.Manual;
+            experiments.Location = new Point(-32000, -32000);
+            Save(experiments, Path.Combine(dir, $"experiments{suffix}.png"));
+        }
         return 0;
     }
 

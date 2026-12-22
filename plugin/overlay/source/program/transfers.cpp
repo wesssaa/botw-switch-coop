@@ -244,6 +244,11 @@ namespace coop::transfers {
                                                     && a.m_Bonus.m_Value == b.m_Bonus.m_Value));
         }
 
+        /* Van een uitgeruste stapel (pijlen) blijft er altijd een over : het spel haalt een uitgerust voorwerp niet weg. */
+        int GiveLimit(const coop::game::PouchEntry& p) {
+            return p.m_Equipped && Stackable(p.m_Type) ? p.m_Value - 1 : p.m_Value;
+        }
+
         /* Choix de l'objet a proposer : materiaux et equipements non equipes, dans l'ordre de l'inventaire. */
         /* Met partner in de sessie : snel geven (ook pijlen en voedsel) ; anders het logboek (materialen, wapens). */
         const coop::game::PouchEntry* SelectItem(int direction) {
@@ -253,7 +258,7 @@ namespace coop::transfers {
             for (int i = 0; i < n; i++) {
                 const auto& p = s_Pouch[i];
                 /* Een uitgeruste pijlenstapel mag : de stapel wordt alleen kleiner. */
-                if (p.m_Value < 1 || (p.m_Equipped && !Stackable(p.m_Type)) || !ValidName(p.m_Name) || !Giftable(p.m_Type, p.m_Name))
+                if (GiveLimit(p) < 1 || (p.m_Equipped && !Stackable(p.m_Type)) || !ValidName(p.m_Name) || !Giftable(p.m_Type, p.m_Name))
                     continue;
                 s_Pouch[available] = p;
                 if (SameItem(s_Sel, p))
@@ -266,8 +271,8 @@ namespace coop::transfers {
             if (!SameItem(s_Sel, s_Pouch[selected]))
                 s_Quantity = 1;
             s_Sel = s_Pouch[selected];
-            if (Stackable(s_Sel.m_Type) && s_Quantity > s_Sel.m_Value)
-                s_Quantity = s_Sel.m_Value;
+            if (Stackable(s_Sel.m_Type) && s_Quantity > GiveLimit(s_Sel))
+                s_Quantity = GiveLimit(s_Sel);
             if (direction != 0) {
                 char what[128], msg[192];
                 DescribeItem(what, sizeof(what), Label(s_Sel.m_Name), Stackable(s_Sel.m_Type) ? s_Quantity : 1,
@@ -286,7 +291,7 @@ namespace coop::transfers {
                 return;
             }
             const int cap = PartnerId() != 0 ? MaxQuickBatch : MaxBatch;
-            const int limit = sel->m_Value < cap ? sel->m_Value : cap;
+            const int limit = GiveLimit(*sel) < cap ? GiveLimit(*sel) : cap;
             /* Per 1 tot 10, daarna per 10 (pijlen en grote stapels zonder honderd keer drukken). */
             delta *= (delta > 0 ? s_Quantity >= 10 : s_Quantity > 10) ? 10 : 1;
             s_Quantity = s_Quantity + delta < 1 ? 1 : (s_Quantity + delta > limit ? limit : s_Quantity + delta);
@@ -530,23 +535,28 @@ namespace coop::transfers {
         }
 
         /* ---- Snel geven : het aanbod gaat meteen naar de partner, zonder save en zonder logboek ----
-         *  gever     : voorwerp uit de inventaris, GIVE <nr> <type> <naam> <aantal> <duurz.> <bonus hex> <bonuswaarde> ;
+         *  gever     : GIVE <nr> <type> <naam> <aantal> <duurz.> <bonus hex> <bonuswaarde> ; het voorwerp blijft nog in
+         *              zijn inventaris (anders gaf een save laden tijdens het wachten het voorwerp dubbel) ;
          *  ontvanger : banner, L+R+A -> GIVR <gever> <nr> 1, L+R+B -> GIVR <gever> <nr> 0 ;
-         *  gever     : op GIVR 1 binnen 60 s -> GIVD <nr> <ontvanger> 1 (de ontvanger voegt het dan pas toe) ;
-         *              op nee, na 60 s, of als de partner weggaat -> voorwerp terug (GIVD <nr> 0 0 bij verlopen).
+         *  gever     : op GIVR 1 binnen 60 s -> voorwerp uit de inventaris, dan GIVD <nr> <ontvanger> 1 (de ontvanger
+         *              voegt het dan pas toe) ; op nee, na 60 s, of als de partner weggaat vervalt het aanbod
+         *              (GIVD <nr> 0 0 bij verlopen, of als het voorwerp er niet meer is).
          *  De relay zet het id van de afzender voor elke regel. Pas na GIVD 1 krijgt de ontvanger het voorwerp :
          *  een te laat ja geeft geen dubbel voorwerp. */
         constexpr int QuickSlots = 8;
         constexpr std::uint64_t QuickTimeoutMs = 60000;
-        enum class QStep : std::uint8_t { Free, Sent, Commit, Return, Offered, Accepting, Credit };
+        constexpr std::uint64_t QuickDebitMs = 40000;   /* na het ja : korter dan de ontvanger op ons besluit wacht (oudere versie : 60 s) */
+        constexpr std::uint64_t QuickAcceptMs = 120000; /* ontvanger : zo lang na zijn ja ; de gever hapert misschien */
+        enum class QStep : std::uint8_t { Free, Sent, Agreed, Commit, Return, Offered, Accepting, Credit };
         struct Quick {
-            Entry m_Item;                  /* naam, aantal, duurzaamheid, bonus ; m_RetryAt / m_BlockedShown voor AddItems */
+            Entry m_Item;                  /* naam, aantal, duurzaamheid, bonus ; m_RetryAt / m_BlockedShown voor AddItems ;
+                                              m_LoadEpoch : laadbeurten bij het aanbieden */
+            std::uint32_t m_SaveEpoch = 0; /* gever : opgeslagen punten bij het afschrijven */
             QStep m_Step = QStep::Free;
             int m_Type = 0;
             int m_Peer = 0;                /* gever : ontvanger-partner bij verzenden ; ontvanger : gever */
             std::uint32_t m_Serial = 0;
             std::uint64_t m_SinceMs = 0;
-            bool m_Declined = false;       /* gever : terug omdat de partner nee zei (anders verlopen / weg) */
             bool m_Shown = false;          /* ontvanger : banner getoond */
             char m_From[40] = {};          /* naam van de andere speler, voor de banners */
         };
@@ -625,7 +635,7 @@ namespace coop::transfers {
             for (Quick& q : s_Quick) {
                 if (q.m_Step == QStep::Free || q.m_Serial != serial)
                     continue;
-                const bool own = q.m_Step == QStep::Sent || q.m_Step == QStep::Commit || q.m_Step == QStep::Return;
+                const bool own = q.m_Step == QStep::Sent || q.m_Step == QStep::Agreed || q.m_Step == QStep::Commit || q.m_Step == QStep::Return;
                 if (own == giver && (giver || q.m_Peer == peer))
                     return &q;
             }
@@ -641,6 +651,45 @@ namespace coop::transfers {
             return first;
         }
 
+        /* Gever : het voorwerp uit de inventaris halen, het exacte wapen (niet uitgerust, zelfde duurzaamheid en bonus) of
+           een deel van de stapel. Onwaar : niets veranderd (niet meer aanwezig, of teruggezet). */
+        bool QuickDebit(const Entry& e) {
+            const bool equipment = e.m_Value > 0;
+            const coop::game::WeaponBonus bonus { e.m_ModFlags, e.m_ModValue };
+            const int before = CountOf(e);
+            if (before < e.m_Count)
+                return false;
+            int removed = !equipment && coop::game::ReduceEquippedStack(e.m_Name, e.m_Count) ? e.m_Count : 0, b = -1, a = -1;
+            for (; removed < e.m_Count; removed++) {
+                std::uintptr_t target = 0;
+                if (equipment && (target = coop::game::FindPouchWeapon(e.m_Name, e.m_Value, bonus)) == 0)
+                    break;
+                if (!coop::game::RemoveInventoryItem(e.m_Name, target, b, a))
+                    break;
+            }
+            const int after = CountOf(e);
+            const bool ok = removed == e.m_Count && after == before - e.m_Count;
+            if (!ok) {
+                /* Alleen terugzetten wat echt weg is : bij een stapel meldt removeItem niet of er iets af ging. */
+                const int missing = after < 0 ? 0 : before - after;
+                if (missing > 0)
+                    coop::game::AddInventoryItem(e.m_Name, equipment ? e.m_Value : missing, b, a, equipment ? &bonus : nullptr);
+                Logging.Log("[botw-coop] geven : verwijdering van %s x%d niet bevestigd (%d verwijderd)", e.m_Name, e.m_Count, removed);
+            }
+            if (removed > 0)
+                coop::game::SavePouchToGameData();
+            return ok;
+        }
+
+        /* Aanbod van ons vervalt voor het afschrijven : het voorwerp is nooit weg geweest. */
+        void QuickKept(Quick& q, const char* format) {
+            char what[128], msg[192];
+            QuickDescribe(q, what, sizeof(what));
+            std::snprintf(msg, sizeof(msg), format, what);
+            coop::notify::Post(msg);
+            q = Quick {};
+        }
+
         void QuickGive() {
             const int partner = PartnerId();
             const auto* sel = SelectItem(0);
@@ -650,7 +699,7 @@ namespace coop::transfers {
             }
             const coop::game::PouchEntry item = *sel;
             const bool equipment = !Stackable(item.m_Type);
-            int count = equipment ? 1 : (s_Quantity < item.m_Value ? s_Quantity : item.m_Value);
+            int count = equipment ? 1 : (s_Quantity < GiveLimit(item) ? s_Quantity : GiveLimit(item));
             if (count > MaxQuickBatch)
                 count = MaxQuickBatch;
             const int value = equipment ? item.m_Value : 0;
@@ -661,27 +710,19 @@ namespace coop::transfers {
                 coop::notify::Post(Tr("Te veel cadeaus tegelijk · even wachten", "Too many gifts at once · wait a bit"));
                 return;
             }
-            const int before = CountOf(item.m_Name, value, flags, modValue);
-            if (count < 1 || before < count)
+            const int have = CountOf(item.m_Name, value, flags, modValue) - (item.m_Value - GiveLimit(item));
+            if (count < 1 || have < count)
                 return;
-            /* Afschrijven : het exacte wapen (niet uitgerust, zelfde duurzaamheid en bonus), anders de stapel. */
-            int removed = 0, b = -1, a = -1;
-            for (; removed < count; removed++) {
-                std::uintptr_t target = 0;
-                if (equipment && (target = coop::game::FindPouchWeapon(item.m_Name, value, item.m_Bonus)) == 0)
-                    break;
-                if (!coop::game::RemoveInventoryItem(item.m_Name, target, b, a))
-                    break;
-            }
-            if (removed != count || CountOf(item.m_Name, value, flags, modValue) != before - count) {
-                for (int i = 0; i < removed; i++)
-                    coop::game::AddInventoryItem(item.m_Name, equipment ? value : 1, b, a, equipment ? &item.m_Bonus : nullptr);
-                coop::game::SavePouchToGameData();
-                coop::notify::Post(Tr("Niet bevestigd: kijk in je inventaris", "Not confirmed: check your inventory"));
-                Logging.Log("[botw-coop] geven : verwijdering van %s x%d niet bevestigd (%d verwijderd)", item.m_Name, count, removed);
+            /* Wat al aangeboden is, ligt nog in de inventaris : niet nog eens aanbieden. */
+            int offered = 0;
+            for (const Quick& o : s_Quick)
+                if ((o.m_Step == QStep::Sent || o.m_Step == QStep::Agreed) && std::strcmp(o.m_Item.m_Name, item.m_Name) == 0
+                        && o.m_Item.m_Value == value && o.m_Item.m_ModFlags == flags && o.m_Item.m_ModValue == modValue)
+                    offered += o.m_Item.m_Count;
+            if (have - offered < count) {
+                coop::notify::Post(Tr("Al aangeboden · wacht op antwoord", "Already offered · awaiting answer"));
                 return;
             }
-            coop::game::SavePouchToGameData();
             *q = Quick {};
             std::snprintf(q->m_Item.m_Name, sizeof(q->m_Item.m_Name), "%s", item.m_Name);
             q->m_Item.m_Count = count;
@@ -694,6 +735,7 @@ namespace coop::transfers {
                 s_QuickSerial = static_cast<std::uint32_t>(coop::clock::NowMs() % 1000000u) * 16u;
             q->m_Serial = ++s_QuickSerial;
             q->m_SinceMs = coop::clock::NowMs();
+            q->m_Item.m_LoadEpoch = coop::saves::ReadEvents().m_Loaded;
             q->m_Step = QStep::Sent;
             std::snprintf(q->m_From, sizeof(q->m_From), "%s", coop::net_probe::Name(partner).c);
             std::snprintf(q->m_Item.m_Id, sizeof(q->m_Item.m_Id), "geef%u", q->m_Serial);
@@ -791,30 +833,22 @@ namespace coop::transfers {
                         || other != local || from <= 0)
                     return true;
                 Quick* q = QuickFind(true, from, serial);
+                /* Het ja is al verwerkt : een dubbel antwoord mag het besluit niet intrekken. */
+                if (q != nullptr && q->m_Peer == from && (q->m_Step == QStep::Agreed || q->m_Step == QStep::Commit))
+                    return true;
                 if (q == nullptr || q->m_Step != QStep::Sent || q->m_Peer != from) {
                     if (answer == 1)
-                        QuickSend("GIVD %u %d 0\n", serial, from);  /* te laat : al terug bij de gever */
+                        QuickSend("GIVD %u %d 0\n", serial, from);  /* te laat : het aanbod is al vervallen */
                     Logging.Log("[botw-coop] geven : late reactie van J%d op aanbod %u genegeerd", from, serial);
                     return true;
                 }
                 if (answer == 1) {
-                    char decision[48];
-                    std::snprintf(decision, sizeof(decision), "GIVD %u %d 1\n", serial, from);
-                    if (!s_QuickOut.Push(decision)) {
-                        /* Niet in de wachtrij : de ontvanger krijgt niets, de gever houdt het. */
-                        Logging.Log("[botw-coop] geven : wachtrij vol, aanbod %u gaat terug", serial);
-                        q->m_Step = QStep::Return;
-                        q->m_Item.m_RetryAt = 0;
-                        return true;
-                    }
-                    Logging.Log("[botw-coop] geven : aanbod %u aangenomen door J%d, besluit wordt verzonden", serial, from);
-                    q->m_Step = QStep::Commit;
+                    Logging.Log("[botw-coop] geven : aanbod %u aangenomen door J%d, voorwerp wordt afgeschreven", serial, from);
+                    q->m_Step = QStep::Agreed;
                     q->m_SinceMs = coop::clock::NowMs();
                 } else {
-                    Logging.Log("[botw-coop] geven : aanbod %u geweigerd door J%d, voorwerp gaat terug", serial, from);
-                    q->m_Step = QStep::Return;
-                    q->m_Declined = true;
-                    q->m_Item.m_RetryAt = 0;
+                    Logging.Log("[botw-coop] geven : aanbod %u geweigerd door J%d, voorwerp blijft bij ons", serial, from);
+                    QuickKept(*q, Tr("Geweigerd, je houdt: %s", "Declined, you keep: %s"));
                 }
                 return true;
             }
@@ -848,6 +882,17 @@ namespace coop::transfers {
         void QuickTick(bool canTouch) {
             const auto now = coop::clock::NowMs();
             const int partner = PartnerId();
+            /* Save gelezen, maar de oude wereld staat er nog : wat nu in de tas komt, gaat bij het laden verloren. */
+            static std::uint32_t s_Loads = 0;
+            static std::uint64_t s_LoadMs = 0;
+            static bool oldWorld = false;
+            if (const auto loads = coop::saves::ReadEvents().m_Loaded; loads != s_Loads) {
+                s_Loads = loads;
+                s_LoadMs = now;
+                oldWorld = true;
+            }
+            if (!coop::game::IsWorldReady() || now - s_LoadMs > 60000)
+                oldWorld = false;
             /* Eerst de besluiten die echt verzonden of juist weggegooid zijn (voor de reset hieronder). */
             for (int pass = 0; pass < 2; pass++) {
                 std::uint32_t serial = 0;
@@ -878,16 +923,42 @@ namespace coop::transfers {
                     case QStep::Free:
                         break;
                     case QStep::Sent:
+                    case QStep::Agreed: {
+                        const char* kept = Tr("Niet gegeven: %s", "Not given: %s");
+                        const bool agreed = q.m_Step == QStep::Agreed;
                         if (reset || partner != q.m_Peer) {
-                            Logging.Log("[botw-coop] geven : partner weg, aanbod %u gaat terug", q.m_Serial);
-                            q.m_Step = QStep::Return;
-                        } else if (now - q.m_SinceMs >= QuickTimeoutMs) {
-                            Logging.Log("[botw-coop] geven : aanbod %u verlopen na 60 s, voorwerp gaat terug", q.m_Serial);
+                            Logging.Log("[botw-coop] geven : partner weg, aanbod %u vervalt", q.m_Serial);
+                            QuickKept(q, kept);
+                        } else if (q.m_Item.m_LoadEpoch != coop::saves::ReadEvents().m_Loaded) {
+                            /* Een save wordt geladen : nu afschrijven zou in de oude wereld zijn en het voorwerp verdubbelen. */
+                            Logging.Log("[botw-coop] geven : aanbod %u vervalt, save geladen", q.m_Serial);
                             QuickSend("GIVD %u 0 0\n", q.m_Serial);
-                            q.m_Step = QStep::Return;
+                            QuickKept(q, kept);
+                        } else if (now - q.m_SinceMs >= (agreed ? QuickDebitMs : QuickTimeoutMs)) {
+                            Logging.Log("[botw-coop] geven : aanbod %u verlopen, voorwerp blijft bij ons", q.m_Serial);
+                            QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                            QuickKept(q, kept);
+                        } else if (agreed && canTouch) {
+                            if (!QuickDebit(q.m_Item)) {
+                                Logging.Log("[botw-coop] geven : aanbod %u vervalt, %s x%d niet meer aanwezig", q.m_Serial,
+                                            q.m_Item.m_Name, q.m_Item.m_Count);
+                                QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                                QuickKept(q, Tr("Geven mislukt: %s", "Giving failed: %s"));
+                                break;
+                            }
+                            q.m_SaveEpoch = coop::saves::ReadEvents().m_Committed;
+                            q.m_Item.m_RetryAt = 0;
+                            q.m_SinceMs = now;
+                            char decision[48];
+                            std::snprintf(decision, sizeof(decision), "GIVD %u %d 1\n", q.m_Serial, q.m_Peer);
+                            const bool queued = s_QuickOut.Push(decision);
+                            /* Niet in de wachtrij : de ontvanger krijgt niets, de gever krijgt het terug. */
+                            q.m_Step = queued ? QStep::Commit : QStep::Return;
+                            Logging.Log("[botw-coop] geven : aanbod %u afgeschreven, %s", q.m_Serial,
+                                        queued ? "besluit wordt verzonden" : "wachtrij vol, voorwerp gaat terug");
                         }
-                        q.m_Item.m_RetryAt = 0;
                         break;
+                    }
                     case QStep::Commit:
                         /* Wacht op PopQuickOutgoing of OnDisconnect (hierboven). Niet terug op tijd : de regel kan nog
                            verzonden worden en dan zou het voorwerp dubbel zijn. */
@@ -897,12 +968,21 @@ namespace coop::transfers {
                         }
                         break;
                     case QStep::Return:
-                        if (!canTouch || !AddItems(q.m_Item))
+                        if (const auto saves = coop::saves::ReadEvents(); q.m_Item.m_LoadEpoch != saves.m_Loaded
+                            && saves.m_Committed != q.m_SaveEpoch && saves.m_LoadedSlot == saves.m_CommittedSlot) {
+                            /* Die save is van na het afschrijven : het voorwerp moet nog steeds terug. */
+                            q.m_Item.m_LoadEpoch = saves.m_Loaded;
+                        } else if (q.m_Item.m_LoadEpoch != saves.m_Loaded) {
+                            /* Net na het afschrijven een save geladen : daarin is het voorwerp nog niet afgeschreven. */
+                            Logging.Log("[botw-coop] geven : aanbod %u, save geladen na het afschrijven, niet teruggegeven", q.m_Serial);
+                            q = Quick {};
+                            break;
+                        }
+                        if (!canTouch || oldWorld || !AddItems(q.m_Item))
                             break;
                         Logging.Log("[botw-coop] geven : %s x%d teruggegeven (aanbod %u)", q.m_Item.m_Name, q.m_Item.m_Count, q.m_Serial);
                         QuickDescribe(q, what, sizeof(what));
-                        std::snprintf(msg, sizeof(msg), q.m_Declined ? Tr("Geweigerd, terug: %s", "Declined, returned: %s")
-                                                                     : Tr("Niet aangenomen, terug: %s", "Not taken, returned: %s"), what);
+                        std::snprintf(msg, sizeof(msg), Tr("Niet verstuurd, terug: %s", "Not sent, returned: %s"), what);
                         coop::notify::Post(msg);
                         q = Quick {};
                         break;
@@ -916,8 +996,8 @@ namespace coop::transfers {
                             if (offered)
                                 QuickOfferBannersDone();
                             coop::notify::Post(msg);
-                        } else if (now - q.m_SinceMs >= QuickTimeoutMs) {
-                            /* De gever heeft het dan al terug (zelfde termijn) ; zonder GIVD 1 nooit toevoegen. */
+                        } else if (now - q.m_SinceMs >= (q.m_Step == QStep::Accepting ? QuickAcceptMs : QuickTimeoutMs)) {
+                            /* De gever houdt het dan (kortere termijn) ; zonder GIVD 1 nooit toevoegen. */
                             Logging.Log("[botw-coop] geven : aanbod %u van J%d verlopen", q.m_Serial, q.m_Peer);
                             std::snprintf(msg, sizeof(msg), Tr("Aanbod van %s verlopen", "Offer from %s expired"), q.m_From);
                             const bool offered = q.m_Step == QStep::Offered;
@@ -941,7 +1021,7 @@ namespace coop::transfers {
                         }
                         break;
                     case QStep::Credit:
-                        if (!canTouch || !AddItems(q.m_Item))
+                        if (!canTouch || oldWorld || !AddItems(q.m_Item))
                             break;
                         Logging.Log("[botw-coop] geven : %s x%d ontvangen van J%d (aanbod %u)", q.m_Item.m_Name, q.m_Item.m_Count, q.m_Peer, q.m_Serial);
                         QuickDescribe(q, what, sizeof(what));
@@ -1086,21 +1166,24 @@ namespace coop::transfers {
     }
 
     bool PopQuickOutgoing(char* out, std::size_t cap) {
-        if (!s_QuickOut.Pop(out, cap))
-            return false;
-        if (const std::uint32_t serial = CommitSerial(out))
-            s_CommitSent.Push(serial);
-        return true;
+        return s_QuickOut.Pop(out, cap);
+    }
+
+    void QuickSent(const char* line, bool ok) {
+        if (const std::uint32_t serial = CommitSerial(line))
+            (ok ? s_CommitSent : s_CommitDropped).Push(serial);
+    }
+
+    void DropQuickOutgoing() {
+        char stale[176];
+        while (s_QuickOut.Pop(stale, sizeof(stale)))
+            QuickSent(stale, false);
     }
 
     void OnDisconnect() {
         g_Ledger.store(false, std::memory_order_release);
-        /* Snel geven : oude regels weg (zelfde fil als de lezer), open aanbiedingen gaan terug naar de gever. */
-        char stale[176];
-        while (s_QuickOut.Pop(stale, sizeof(stale))) {
-            if (const std::uint32_t serial = CommitSerial(stale))
-                s_CommitDropped.Push(serial);
-        }
+        /* Snel geven : oude regels weg (zelfde fil als de lezer), open aanbiedingen vervallen, een niet verzonden besluit gaat terug naar de gever. */
+        DropQuickOutgoing();
         s_QuickReset.store(true, std::memory_order_release);
     }
 

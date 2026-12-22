@@ -6,6 +6,7 @@
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "leftovers.hpp"
 #include "gear.hpp"
 #include "vehicle.hpp"
 #include "horse.hpp"
@@ -107,6 +108,8 @@ namespace coop::remote_actor {
 
         State s_State = State::WaitingForPlayer;
         std::uintptr_t s_Actor = 0;
+        std::uint32_t s_ActorId = 0;        /* leftovers.hpp */
+        int s_Missing = 0;
         float s_RequestPos[3] = { 0, 0, 0 };
         int s_LastBodyRc = 1;
         int s_LastAttentionRc = 0;
@@ -699,6 +702,8 @@ namespace coop::remote_actor {
                chargement apres un Game Over (essai mk1, 2026-11-15). Il sera recree une fois le monde pret. */
             if (s_State != State::WaitingForPlayer) {
                 const bool ok = s_Actor != 0 && coop::game::IsActorListed(s_Actor) && coop::game::DeleteActor(s_Actor);
+                if (!ok)
+                    coop::leftovers::Add(s_Actor, s_ActorId, ActorName);
                 Logging.Log("[botw-coop] externe acteur : wereld wordt geladen, personage %s", s_Actor == 0 ? "absent" : ok ? "weggehaald" : "niet weggehaald");
                 s_State = State::WaitingForPlayer;
                 s_Actor = 0;
@@ -926,7 +931,10 @@ namespace coop::remote_actor {
                 /* Echec signale par le jeu (pas d'acteur, annule, poignee en echec) : inutile d'attendre. */
                 const bool reportedFailure = !simulateFail && actor == 0 && (s_Handle.m_Failed || status == 3 || status == 5);
                 if (actor != 0) {
+                    coop::leftovers::Forget(actor);
                     s_Actor = actor;
+                    s_ActorId = 0;
+                    s_Missing = 0;
                     s_State = State::Alive;
                     s_AliveSince = s_Frames;
                     if (IsPuppet())
@@ -980,7 +988,15 @@ namespace coop::remote_actor {
 
             case State::Alive: {
                 /* L'acteur peut avoir ete detruit par le jeu (distance, changement de zone). */
-                if (!coop::game::IsActorListed(s_Actor) || coop::game::GetActorState(s_Actor) == 3) {
+                const auto seen = coop::leftovers::Check(s_Actor, s_ActorId, s_Missing, ActorName);
+                if (seen == coop::leftovers::Seen::Wait) {
+                    /* Net gemaakt of een beeld niet in de lijst : nog niet weg. Vergeten kan een tweede Link laten staan (zoals de spookmotor, leftovers.hpp). */
+                    if (s_Missing == 1)
+                        Logging.Log("[botw-coop] externe acteur : even niet te vinden (%lu frames na het maken)", s_Frames - s_AliveSince);
+                    break;
+                }
+                if (seen == coop::leftovers::Seen::Gone || coop::game::GetActorState(s_Actor) == 3) {
+                    coop::leftovers::Add(s_Actor, s_ActorId, ActorName);
                     /* Detruit peu apres sa creation (essais rn5 a rn9 : partenaire sauvegarde a un endroit ou le jeu
                        retire aussitot son personnage, « code -11 ») : sans attente, recree a chaque image, des
                        centaines de fois, jusqu'a corrompre la memoire du jeu (rn9). Attente croissante (1 s, 2 s, ...
@@ -1054,7 +1070,10 @@ namespace coop::remote_actor {
                             const bool ok = coop::game::DeleteActor(s_Actor);
                             Logging.Log("[botw-coop] externe acteur : Link verschenen na %lu frames, hij vervangt de NPC (%s)",
                                 s_Frames - s_UpgradeFrame, ok ? "NPC weggehaald" : "NPC niet weggehaald");
+                            coop::leftovers::Forget(link);
                             s_Actor = link;
+                            s_ActorId = 0;
+                            s_Missing = 0;
                             s_AliveSince = s_Frames;
                             ActorName = PuppetNames[s_PuppetVariant];
                             s_PuppetFailures = 0;
