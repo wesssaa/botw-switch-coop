@@ -7,6 +7,8 @@
 [![Platform: Windows, Ryujinx](https://img.shields.io/badge/platform-Windows%20%7C%20Ryujinx-informational)](#what-you-need)
 [![License](https://img.shields.io/github/license/wesssaa/botw-switch-coop)](#license-and-legal)
 
+![BotW Switch Co-op: play Breath of the Wild online with a friend](docs/images/banner.jpg)
+
 Play *The Legend of Zelda: Breath of the Wild* online with a friend. This free fan-made mod adds **two-player online
 co-op** to the **Nintendo Switch version (1.9.0)** of the game, running on the **Ryujinx** emulator on a Windows PC.
 You both walk around in the same Hyrule, see each other, fight the same enemies and share your progress. A launcher
@@ -80,7 +82,9 @@ You must both use **the same version** of this mod.
 
 ## Installing, step by step
 
-The host and the friend both do this once.
+The host and the friend both do this once. This is the launcher:
+
+![The launcher: choose I'm hosting or I'm joining a friend, then press Play](docs/images/launcher.png)
 
 1. **Check that the game works without the mod.** Start Breath of the Wild in Ryujinx, see that it runs, and close
    Ryujinx.
@@ -270,6 +274,8 @@ starts with the higher of your two amounts.
 You see your friend ride and glide. Everyone has their own horses and motorcycle, and you can't ride your friend's.
 
 ## Controls
+
+![A game controller. Left stick, hold 1.5 seconds: teleport to your friend or answer yes. Right stick, hold 1.5 seconds: ask your friend to come or answer no. A on an item in your bag: give it to your friend. Minus: map with your friend and shared pins.](docs/images/controls.png)
 
 | Button | What it does |
 | --- | --- |
