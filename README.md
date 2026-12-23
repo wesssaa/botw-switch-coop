@@ -1,5 +1,6 @@
 # BotW Switch Co-op: online multiplayer for Zelda: Breath of the Wild (Switch version, Ryujinx)
 
+[![Website: open](https://img.shields.io/badge/website-visit-7cc5e8)](https://wesssaa.github.io/botw-switch-coop/)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-orange)](#early-development)
 [![Latest release](https://img.shields.io/github/v/release/wesssaa/botw-switch-coop?label=latest%20release)](https://github.com/wesssaa/botw-switch-coop/releases/latest)
 [![Launcher downloads](https://img.shields.io/github/downloads/wesssaa/botw-switch-coop/BotwCoopLauncher.exe?label=launcher%20downloads)](https://github.com/wesssaa/botw-switch-coop/releases)
@@ -9,13 +10,14 @@
 
 ![BotW Switch Co-op: play Breath of the Wild online with a friend](docs/images/banner.jpg)
 
-Play *The Legend of Zelda: Breath of the Wild* online with a friend. This free fan-made mod adds **two-player online
-co-op** to the **Nintendo Switch version (1.9.0)** of the game, running on the **Ryujinx** emulator on a Windows PC.
+Play *The Legend of Zelda: Breath of the Wild* online with a friend. This free fan-made BotW multiplayer mod adds
+**two-player online co-op** to the **Nintendo Switch version (1.9.0)** of the game, running on the **Ryujinx** emulator on
+a Windows PC.
 You both walk around in the same Hyrule, see each other, fight the same enemies and share your progress. A launcher
 does the installing for you.
 
 This is not the well-known Breath of the Wild multiplayer mod for the Wii U version and Cemu. It is a separate
-project, and the two do not work together. See [the FAQ](#is-this-the-same-as-the-wii-u--cemu-multiplayer-mod).
+project, and the two do not work together. See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/#questions).
 
 > **No game files or keys are included.** You need your own legally dumped copy of the game and your own keys. Both
 > players do.
@@ -24,6 +26,7 @@ project, and the two do not work together. See [the FAQ](#is-this-the-same-as-th
 > or keys, and we don't help with pirated copies.
 
 **[Download the latest release](https://github.com/wesssaa/botw-switch-coop/releases/latest)** ·
+**[Website and FAQ](https://wesssaa.github.io/botw-switch-coop/)** · [What it works with](#what-it-works-with) ·
 [Install it](#installing-step-by-step) · [Play together](#playing-together) · [Fix a problem](#fixing-problems) ·
 [Privacy](PRIVACY.md) · [Disclaimer](DISCLAIMER.md)
 
@@ -31,6 +34,7 @@ project, and the two do not work together. See [the FAQ](#is-this-the-same-as-th
 
 - [Early development](#early-development)
 - [What you need](#what-you-need)
+- [What it works with](#what-it-works-with)
 - [Installing, step by step](#installing-step-by-step)
 - [Playing together](#playing-together)
 - [What you share and what stays yours](#what-you-share-and-what-stays-yours)
@@ -40,7 +44,6 @@ project, and the two do not work together. See [the FAQ](#is-this-the-same-as-th
 - [Updating](#updating)
 - [Your saves and backups](#your-saves-and-backups)
 - [Fixing problems](#fixing-problems)
-- [FAQ](#faq)
 - [Building from source](#building-from-source)
 - [Credits](#credits)
 - [License and legal](#license-and-legal)
@@ -73,12 +76,45 @@ Each player needs all of this on their own PC:
 | The 1.9.0 update | Your own dump, as an `.nsp` file. Other game versions do not work. |
 | A controller | Set up in Ryujinx as Player 1. |
 | Internet | Needed for the first installation and for updates. |
-| A private VPN | Only if you are not in the same home. We tested [Radmin VPN](https://www.radmin-vpn.com/), and it works. See [Connecting](#connecting-to-each-other). |
+| A private VPN | Only if you are not in the same home. We use [Radmin VPN](https://www.radmin-vpn.com/). See [the other options](#ways-to-connect). |
 
 This project does not provide the game, the update, firmware or keys, and cannot help you find them. Please don't ask
 for them in the issues.
 
 You must both use **the same version** of this mod.
+
+## What it works with
+
+**Works** means that we play with it ourselves. Everything else says how sure we are.
+
+### Emulators
+
+| Emulator | Does it work? | Good to know |
+| --- | --- | --- |
+| [Ryujinx](https://git.ryujinx.app/) (Ryubing) on Windows | **Works** | This is what we play and test on. |
+| Eden on Windows | **Might work**, not tested | The launcher can install to it, and older versions of this mod ran on it. We haven't tried the current version. The launcher can't check your profile in Eden, so make sure that your co-op profile is active there before you play. |
+| One player on Ryujinx, the other on Eden | **Might work**, not tested | The server makes no difference between them. |
+| Kenji-NX on Windows | **Might work**, not tested | It is based on Ryujinx. It may also use the same data folder, so back up your saves first. |
+| Any emulator on Linux, Mac or Steam Deck | **Probably not** | The launcher is for Windows only. |
+| Citron, Sudachi, Suyu, Torzu and other emulators based on yuzu | **Probably not** | The launcher doesn't know them, and most of them have stopped. |
+| Emulators on Android | **Probably not** | Not made for it and never tried. |
+| A real Nintendo Switch | **No** | Not made for it. |
+| Cemu | **No** | Cemu runs the Wii U version, which is a different program. |
+
+### Ways to connect
+
+| Connection | Does it work? | Good to know |
+| --- | --- | --- |
+| [Radmin VPN](https://www.radmin-vpn.com/) | **Works** | This is what we play with. Free, for Windows. |
+| The same home network, by cable or Wi-Fi | **Should work** | The mod is made for it, but we haven't played with two PCs in one house yet. |
+| [ZeroTier](https://www.zerotier.com/) or [Tailscale](https://tailscale.com/) | **Might work**, not tested | The launcher recognizes both. |
+| Hamachi, or your own WireGuard or OpenVPN | **Probably not** | The launcher doesn't recognize these, so the host's server doesn't listen on them. |
+| A VPN for privacy, such as CyberGhost or NordVPN | **No** | It hides your address, but doesn't put you and your friend in one network. |
+| Opening a port in your router, or a tunnel such as ngrok or playit.gg | **No** | Please don't. The server is not made to face the open internet. |
+| Nintendo Switch Online or the LDN multiplayer in Ryujinx | **No** | The mod uses its own server. |
+
+Did you try something that says "might work"? Tell us in an [issue](https://github.com/wesssaa/botw-switch-coop/issues),
+whether it worked or not.
 
 ## Installing, step by step
 
@@ -120,14 +156,8 @@ server and no account.
 
 **In the same home network:** you don't need anything extra.
 
-**Over the internet:** use a private VPN, which makes two PCs act as if they are on the same home network.
-
-| VPN | Tested by us? |
-| --- | --- |
-| [Radmin VPN](https://www.radmin-vpn.com/) | **Yes, it works.** We play with it ourselves. Free, for Windows. |
-| [ZeroTier](https://www.zerotier.com/), [Tailscale](https://tailscale.com/) | Not tested. They may work, but we can't promise it. |
-
-If you are not sure which one to take, use Radmin VPN. It goes like this:
+**Over the internet:** use a private VPN, which makes two PCs act as if they are on the same home network. We use Radmin
+VPN. [This table](#ways-to-connect) shows what else might work. With Radmin VPN it goes like this:
 
 1. Both install Radmin VPN.
 2. The host creates a network with a name and a strong password.
@@ -308,7 +338,8 @@ Other buttons:
 - **New co-op game…** lets the host start over. The old shared progress is kept in a dated folder.
 - **Previous version** goes back to the version you had before an update.
 - **Logs to send** collects log files for a bug report.
-- **Uninstall** removes the mod from the emulator.
+- **Uninstall** removes the mod from the emulator. The launcher's working files stay in `%LOCALAPPDATA%\BotwCoop`. On the
+  host's PC that folder **also contains your shared progress**, so think before you delete it.
 
 ## Updating
 
@@ -338,6 +369,8 @@ Keep the save and the shared progress from the same moment together. Back up you
 you.
 
 ## Fixing problems
+
+Other questions? See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/#questions).
 
 ### Windows protected your PC
 
@@ -425,71 +458,6 @@ Click **Logs to send**. It puts a zip file on your desktop. Nothing is sent by i
 share it, because logs can contain player names. Then open an
 [issue](https://github.com/wesssaa/botw-switch-coop/issues) and describe what you both did and saw, and which version
 you use. Never post your address, password, keys, game files or saves.
-
-## FAQ
-
-### Is this the same as the Wii U / Cemu multiplayer mod?
-
-No. The mod that was in the news in 2023 is for the **Wii U** version of the game on the **Cemu** emulator, and is made
-by other people. This one is for the **Switch** version on **Ryujinx** and is for two players. A player with one can't
-join a player with the other.
-
-### Does it work on a real Nintendo Switch?
-
-No. It is made for an emulator on a PC and isn't tested or supported on a console.
-
-### Can we play with more than two people?
-
-No. The server accepts two players.
-
-### Can I use another emulator?
-
-Ryujinx on Windows is the only emulator we currently test. **Eden** on Windows is experimental: the launcher can
-install to it and earlier versions of this mod ran on it, but the current version hasn't been checked there. The
-launcher also can't check your profile in Eden, so make sure your co-op profile is active there before you play. Other
-Switch emulators and Android aren't supported. Cemu can't work, because it runs the Wii U version.
-
-### Does it work on Linux, Mac or Steam Deck?
-
-The launcher is for Windows only. Other systems aren't supported.
-
-### Do we both need the game?
-
-Yes. Each player needs their own legal copy, dumped by themselves.
-
-### Will it touch my own Zelda save?
-
-Not if you create a separate co-op profile, as the launcher recommends. If you choose a profile that already has a
-Zelda game, co-op starts from a copy of it and shares that progress with your friend. Make a backup either way.
-
-### Can we play with voice chat?
-
-Not in the mod. Use any voice app you like.
-
-### Is it safe?
-
-The source code is public, and the launcher checks what it downloads. Still, no one can promise that software has no
-mistakes. Download it only from this repository. [PRIVACY.md](PRIVACY.md) says what it connects to.
-
-### Can you send me the game, the update or the keys?
-
-No. We do not support piracy. Please don't ask for these files, or share them or links to them, in issues or
-discussions. Such posts will be removed.
-
-### Is it legal?
-
-This project contains no game files or keys, and you need your own copy of the game. Laws about emulators and dumping
-games differ per country, so check your own. This is not legal advice.
-
-### Does it cost anything?
-
-No.
-
-### How do I remove it?
-
-Click **Uninstall** in the launcher and delete the launcher's folder. The launcher's working files stay in
-`%LOCALAPPDATA%\BotwCoop`. You can delete that folder too, but on the host's PC **it also contains your shared
-progress**.
 
 ## Building from source
 
