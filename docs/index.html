@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BotW Switch Co-op: play Breath of the Wild online with a friend</title>
+<meta name="claude:search" content="Landing page for BotW Switch Co-op, a free fan-made two-player co-op mod for Zelda: Breath of the Wild on the Ryujinx emulator. It lists what you need, how to set it up, what you share and a FAQ. Dark green, with a relief map and two pins.">
+<meta name="description" content="A free fan-made mod that adds two-player online co-op to the Switch version of Zelda: Breath of the Wild, on the Ryujinx emulator for Windows.">
+<link rel="canonical" href="https://wesssaa.github.io/botw-switch-coop/">
+<meta name="theme-color" content="#18221d">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="BotW Switch Co-op">
+<meta property="og:title" content="Play Breath of the Wild online with a friend">
+<meta property="og:description" content="A free fan-made two-player co-op mod for the Switch version, on the Ryujinx emulator for Windows.">
+<meta property="og:url" content="https://wesssaa.github.io/botw-switch-coop/">
+<meta property="og:image" content="https://wesssaa.github.io/botw-switch-coop/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A relief map with a blue and an orange pin, joined by a dotted line">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<path id="pin" d="M0 0C-3-9-17-22-17-35a17 17 0 0 1 34 0C17-22 3-9 0 0zM0-42a7 7 0 1 0 0 14a7 7 0 0 0 0-14z"/>
+</defs></svg>
+
+<div class="hero">
+<nav class="bar wrap" aria-label="Main">
+<a class="name" href="#main"><img src="icon.svg" alt="" width="32" height="32">BotW Switch Co-op</a>
+<ul>
+<li><a href="#need">What you need</a></li>
+<li><a href="#works">What it works with</a></li>
+<li><a href="#setup">Setting up</a></li>
+<li><a href="#share">What you share</a></li>
+<li><a href="#questions">Questions</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+</ul>
+</nav>
+<svg class="pins" viewBox="0 0 480 330" aria-hidden="true" focusable="false">
+<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="480" height="330"><path class="reveal" pathLength="1" d="M110 250C160 120 270 60 385 118"/></mask></defs>
+<path class="route" mask="url(#m)" d="M110 250C160 120 270 60 385 118"/>
+<ellipse cx="110" cy="251" rx="11" ry="4" fill="#0f1612" opacity=".6"/><ellipse cx="385" cy="119" rx="11" ry="4" fill="#0f1612" opacity=".6"/>
+<g class="drop"><use href="#pin" transform="translate(110 250)" fill="#7cc5e8" fill-rule="evenodd"/></g>
+<g class="drop late"><use href="#pin" transform="translate(385 118)" fill="#f4a85b" fill-rule="evenodd"/></g>
+<text x="110" y="283">You</text><text x="385" y="151">Your friend</text>
+</svg>
+<header class="intro wrap">
+<h1>Play Breath of the Wild online with a friend</h1>
+<p>A free mod for two players. You explore the same Hyrule, each on your own PC, with the Switch version of the game in the Ryujinx emulator.</p>
+<div class="go">
+<a class="button" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download the launcher</a>
+<a href="#setup">See how it works</a>
+</div>
+<p class="note">For Windows 10 and 11. In early development, so expect bugs.</p>
+</header>
+</div>
+
+<main id="main" class="wrap">
+
+<section class="part" id="need" aria-labelledby="h-need">
+<header><h2 id="h-need">What you both need</h2></header>
+<div>
+<dl class="rows">
+<div><dt>A Windows PC</dt><dd>One each. It has to run the game well in Ryujinx without the mod.</dd></div>
+<div><dt>Ryujinx</dt><dd>Already set up with your own keys and firmware.</dd></div>
+<div><dt>The game</dt><dd>Your own dump of the Switch version, with update 1.9.0.</dd></div>
+<div><dt>A connection</dt><dd>The same home network, or a VPN if you live apart. <strong>We play with <a href="https://www.radmin-vpn.com/">Radmin VPN</a>: it is free, and we know it works.</strong> <a href="#works">See the other options</a></dd></div>
+<div><dt>The same version</dt><dd>You both use the same version of the mod. The launcher tells you when there is a new one.</dd></div>
+</dl>
+<p class="after soft"><strong>We do not support piracy.</strong> Please buy the game. We don’t share the game, updates, firmware or keys, and we don’t help you find them.</p>
+</div>
+</section>
+
+<section class="part" id="works" aria-labelledby="h-works">
+<header><h2 id="h-works">What it works with</h2><p>“Works” means that we play with it ourselves.</p></header>
+<div class="fits">
+<h3>Emulators</h3>
+<ul class="fit">
+<li class="yes"><span>Works</span><div><strong>Ryujinx on Windows</strong><p class="soft">This is what we play and test on.</p></div></li>
+<li class="maybe"><span>Might work</span><div><strong>Eden on Windows</strong><p class="soft">The launcher can install to it and older versions of the mod ran on it, but we haven’t tried the current one. Check yourself that your co-op profile is active in Eden.</p></div></li>
+<li class="maybe"><span>Might work</span><div><strong>Kenji-NX on Windows</strong><p class="soft">It is based on Ryujinx, but we have never tried it. Back up your saves first.</p></div></li>
+<li class="low"><span>Probably not</span><div><strong>Citron, Sudachi, Suyu and Torzu</strong><p class="soft">The launcher doesn’t know them, and most of them have stopped.</p></div></li>
+<li class="low"><span>Probably not</span><div><strong>Linux, Mac, Steam Deck and Android</strong><p class="soft">The launcher is for Windows only.</p></div></li>
+<li class="no"><span>No</span><div><strong>Cemu and a real Switch</strong><p class="soft">Cemu runs the Wii U version, which is a different program. The mod isn’t made for a console.</p></div></li>
+</ul>
+<h3>Ways to connect</h3>
+<ul class="fit">
+<li class="yes"><span>Works</span><div><strong><a href="https://www.radmin-vpn.com/">Radmin VPN</a></strong><p class="soft">This is what we play with. Free, for Windows.</p></div></li>
+<li class="yes"><span>Should work</span><div><strong>The same home network</strong><p class="soft">The mod is made for it, but we haven’t played with two PCs in one house yet.</p></div></li>
+<li class="maybe"><span>Might work</span><div><strong>ZeroTier and Tailscale</strong><p class="soft">The launcher recognizes both, but we haven’t tested them.</p></div></li>
+<li class="low"><span>Probably not</span><div><strong>Hamachi, or your own WireGuard or OpenVPN</strong><p class="soft">The launcher doesn’t recognize these.</p></div></li>
+<li class="no"><span>No</span><div><strong>A VPN for privacy, such as CyberGhost or NordVPN</strong><p class="soft">It hides your address, but doesn’t put you and your friend in one network.</p></div></li>
+<li class="no"><span>No</span><div><strong>An open port in your router, or a tunnel</strong><p class="soft">Please don’t. The server is not made to face the open internet.</p></div></li>
+</ul>
+<p class="after soft">Tried something that says “might work”? <a href="https://github.com/wesssaa/botw-switch-coop/issues">Tell us how it went</a></p>
+</div>
+</section>
+
+<section class="part" id="setup" aria-labelledby="h-setup">
+<header><h2 id="h-setup">Setting up</h2><p>You both do the four steps once. That takes a few minutes.</p></header>
+<div>
+<figure class="shot"><img src="launcher.webp" width="1594" height="999" alt="The launcher, with buttons for I’m hosting and I’m joining a friend, fields for a password, a name and a co-op profile, and a large Play button"></figure>
+<ol class="steps">
+<li><h3>Get the launcher</h3><p class="soft">Download <strong>BotwCoopLauncher.exe</strong>, put it in a folder of its own and start it. It offers to fetch the mod for you.</p></li>
+<li><h3>Choose your files</h3><p class="soft">Open Settings and pick Ryujinx, your game and the 1.9.0 update.</p></li>
+<li><h3>Make a co-op profile</h3><p class="soft">Choose Create new profile. Your own Zelda save stays where it is.</p></li>
+<li><h3>Install</h3><p class="soft">Click Install / update and wait until it is done.</p></li>
+</ol>
+<div class="each">
+<h3>Every time you play</h3>
+<div class="two">
+<div class="side host"><h3><svg viewBox="-17 -52 34 52" aria-hidden="true"><use href="#pin" fill-rule="evenodd"/></svg>The host</h3>
+<ol><li>Choose I’m hosting.</li><li>Click Copy and send the address and your password in a private message.</li><li>Click Play.</li></ol></div>
+<div class="side friend"><h3><svg viewBox="-17 -52 34 52" aria-hidden="true"><use href="#pin" fill-rule="evenodd"/></svg>The friend</h3>
+<ol><li>Choose I’m joining a friend.</li><li>Fill in the address and the password.</li><li>Click Play once the host has started.</li></ol></div>
+</div>
+<p class="after soft">The first time, you both choose New Game. A little later you see each other in the world. <a href="https://github.com/wesssaa/botw-switch-coop#installing-step-by-step">Read the full guide</a></p>
+</div>
+</div>
+</section>
+
+<section class="part" id="share" aria-labelledby="h-share">
+<header><h2 id="h-share">What you share</h2></header>
+<div class="two" style="margin-top:0">
+<div class="side both"><h3>For both of you</h3>
+<ul><li>Shrines, towers and Divine Beasts</li><li>Quests and their rewards</li><li>Korok seeds and Spirit Orbs</li><li>One wallet of rupees</li><li>New clothing and key items</li><li>Time, weather and the Blood Moon</li><li>Map stamps and pins</li></ul></div>
+<div class="side own"><h3>Your own</h3>
+<ul><li>Bag, weapons and food</li><li>Hearts and stamina</li><li>What you find in chests</li><li>Horses and motorcycle</li><li>What you wear and hold</li></ul></div>
+</div>
+</section>
+
+<section class="part" id="together" aria-labelledby="h-together">
+<header><h2 id="h-together">What you can do together</h2></header>
+<div>
+<figure class="controls">
+<img class="wide" src="controls-en.svg" width="1200" height="660" loading="lazy" alt="A game controller. Hold the left stick for 1.5 seconds to teleport to your friend or answer yes. Hold the right stick to ask your friend to come or answer no. Press A on an item in your bag to give it.">
+<img class="pad" src="controls-pad.svg" width="550" height="390" loading="lazy" alt="">
+<ul class="keys">
+<li class="host"><strong>Left stick, hold 1.5 s</strong> Teleport to your friend, or answer Yes</li>
+<li class="friend"><strong>Right stick, hold 1.5 s</strong> Ask your friend to come, or answer No</li>
+<li class="friend"><strong>A on an item in your bag</strong> Give it to your friend</li>
+</ul>
+</figure>
+<dl class="rows">
+<div><dt>See each other</dt><dd>Your friend moves through your world with their own clothes and weapons, and has a pin on your map.</dd></div>
+<div><dt>Fight</dt><dd>Enemies have the same health for both of you, and strong ones drop loot for both. You can’t hurt each other, unless the host turns that on.</dd></div>
+<div><dt>Give items</dt><dd>Pick something in your bag, choose Give to and say how many. Your friend says yes or no.</dd></div>
+<div><dt>Teleport</dt><dd>Hold the left stick in for 1.5 seconds to go to your friend. They have to agree first.</dd></div>
+<div><dt>Rescue</dt><dd>If you fall and no fairy saves you, your friend brings you back with three hearts, wherever they are.</dd></div>
+<div><dt>Change the world</dt><dd>A tree your friend cuts down also falls for you, and grass they set on fire burns in your world too.</dd></div>
+</dl>
+</div>
+</section>
+
+<section class="part" id="status" aria-labelledby="h-status">
+<header><h2 id="h-status">How far it is</h2><p>The mod is young and changes quickly.</p></header>
+<div>
+<div class="two" style="margin-top:0">
+<div class="side both"><h3>Works</h3><ul><li>Connecting to each other</li><li>Seeing each other</li><li>Sharing the world and your progress</li></ul></div>
+<div class="side own"><h3>Still shaky</h3><ul><li>The newest parts, such as trees and fire</li><li>Smooth movement on a slow connection or PC</li><li>The whole story: we haven’t finished it with this version yet</li></ul></div>
+</div>
+<p class="after"><strong>Back up your save before you start.</strong> <a href="https://github.com/wesssaa/botw-switch-coop#your-saves-and-backups">Here is how</a></p>
+</div>
+</section>
+
+<section class="part" id="questions" aria-labelledby="h-questions">
+<header><h2 id="h-questions">Questions</h2></header>
+<div>
+<details><summary>Is this the Cemu multiplayer mod from the news?</summary><p>No. That is a different project for the Wii U version of the game. This one is for the Switch version, and the two can’t play together.</p></details>
+<details><summary>Does it work on a real Switch?</summary><p>No. It is made for an emulator on a PC, and isn’t tested or supported on a console.</p></details>
+<details><summary>Can I use another emulator, or play on Linux or a Mac?</summary><p>Ryujinx on Windows is the only one we play on. <a href="#works">This list</a> shows what else might work.</p></details>
+<details><summary>Can we play with three or more?</summary><p>No, two players is the maximum.</p></details>
+<details><summary>Do we both need the game?</summary><p>Yes. Each player needs their own legal copy, dumped by themselves.</p></details>
+<details><summary>Is there voice chat?</summary><p>Not in the mod. Use any voice app you like.</p></details>
+<details><summary>What happens to my own Zelda save?</summary><p>Create a separate co-op profile, as the launcher recommends, and your own game stays where it is. If you pick a profile that already has a Zelda game, co-op starts from a copy and shares its progress with your friend.</p></details>
+<details><summary>Windows warns me about the launcher. Why?</summary><p>The launcher is new and has no paid digital signature. Leave your protection on, download it only from our GitHub page, and <a href="https://github.com/wesssaa/botw-switch-coop#windows-protected-your-pc">check the file first</a>.</p></details>
+<details><summary>Is it safe?</summary><p>The source code is public, and the launcher checks what it downloads. Still, nobody can promise that software has no mistakes. Download it only from our GitHub page.</p></details>
+<details><summary>What can my friend see about me?</summary><p>Your player name and what you do in the game. The host can also see the friend’s network address. There is no account and no tracking. <a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Read about privacy</a></p></details>
+<details><summary>Can you send me the game or the keys?</summary><p>No. We do not support piracy. You need your own copy of the game, dumped by yourself, and your own keys. Please don’t ask for these files or share links to them in our issues. Such posts will be removed.</p></details>
+<details><summary>Is it legal?</summary><p>The mod contains no game files or keys, and you need your own copy of the game. Laws about emulators and dumping games differ per country, so check your own. This is not legal advice.</p></details>
+<details><summary>Does it cost anything?</summary><p>No. The mod is free and the source code is public.</p></details>
+<details><summary>How do I remove it?</summary><p>Click Uninstall in the launcher and delete the launcher’s folder. Its working files stay in <code>%LOCALAPPDATA%\BotwCoop</code>. You can delete that folder too, but on the host’s PC it also contains your shared progress.</p></details>
+</div>
+</section>
+
+</main>
+
+<div class="end"><div class="wrap"><h2>Ready to set out together?</h2><a class="button" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download the launcher</a></div></div>
+
+<footer class="foot wrap">
+<ul>
+<li><a href="https://github.com/wesssaa/botw-switch-coop#readme">Full guide</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Privacy</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/DISCLAIMER.md">Disclaimer</a></li>
+</ul>
+<p>This is an unofficial fan project. It is not made, approved or supported by Nintendo or the Ryujinx team. The Legend of Zelda and Breath of the Wild are trademarks of Nintendo. Based on <a href="https://github.com/dorianskyfr/BOTW-COOP-mod">BOTW-COOP-mod by dorianskyfr</a>. The map on this page is computer-made and is not from the game.</p>
+</footer>
+<script>
+// Onderdelen komen zacht in beeld ; zonder IntersectionObserver of script staat alles er meteen
+if ("IntersectionObserver" in window) {
+  const seen = new IntersectionObserver(list => {
+    for (const e of list) if (e.isIntersecting) { e.target.classList.add("seen"); seen.unobserve(e.target); }
+  }, { rootMargin: "0px 0px -8% 0px" });
+  for (const el of document.querySelectorAll(".part > header, .rows > div, .fit > li, .steps > li, .side, .shot, .controls, .each > h3, .fits > h3, .after, details, .end h2")) {
+    el.classList.add("in"); seen.observe(el);
+  }
+  document.documentElement.classList.add("js");
+}
+</script>
+</body>
+</html>
