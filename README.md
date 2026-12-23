@@ -71,7 +71,7 @@ Each player needs all of this on their own PC:
 | The 1.9.0 update | Your own dump, as an `.nsp` file. Other game versions do not work. |
 | A controller | Set up in Ryujinx as Player 1. |
 | Internet | Needed for the first installation and for updates. |
-| A private VPN | Only if you are not in the same home. See [Connecting](#connecting-to-each-other). |
+| A private VPN | Only if you are not in the same home. We tested [Radmin VPN](https://www.radmin-vpn.com/), and it works. See [Connecting](#connecting-to-each-other). |
 
 This project does not provide the game, the update, firmware or keys, and cannot help you find them. Please don't ask
 for them in the issues.
@@ -116,9 +116,14 @@ server and no account.
 
 **In the same home network:** you don't need anything extra.
 
-**Over the internet:** use a private VPN, which makes two PCs act as if they are on the same home network. Popular
-choices are [Radmin VPN](https://www.radmin-vpn.com/), [ZeroTier](https://www.zerotier.com/) and
-[Tailscale](https://tailscale.com/). With Radmin VPN it goes like this:
+**Over the internet:** use a private VPN, which makes two PCs act as if they are on the same home network.
+
+| VPN | Tested by us? |
+| --- | --- |
+| [Radmin VPN](https://www.radmin-vpn.com/) | **Yes, it works.** We play with it ourselves. Free, for Windows. |
+| [ZeroTier](https://www.zerotier.com/), [Tailscale](https://tailscale.com/) | Not tested. They may work, but we can't promise it. |
+
+If you are not sure which one to take, use Radmin VPN. It goes like this:
 
 1. Both install Radmin VPN.
 2. The host creates a network with a name and a strong password.
