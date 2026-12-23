@@ -18,6 +18,8 @@ does the installing for you.
 
 This is not the well-known Breath of the Wild multiplayer mod for the Wii U version and Cemu. It is a separate
 project, and the two do not work together. See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/#questions).
+Looking for another way to play together? We [compare the Breath of the Wild multiplayer mods](https://wesssaa.github.io/botw-switch-coop/botw-multiplayer-switch.html),
+including the ones for Cemu, split screen and the PC version.
 
 > **No game files or keys are included.** You need your own legally dumped copy of the game and your own keys. Both
 > players do.
@@ -305,13 +307,13 @@ You see your friend ride and glide. Everyone has their own horses and motorcycle
 
 ## Controls
 
-![A game controller. Left stick, hold 1.5 seconds: teleport to your friend or answer yes. Right stick, hold 1.5 seconds: ask your friend to come or answer no. A on an item in your bag: give it to your friend. Minus: map with your friend and shared pins.](docs/images/controls.png)
+![A game controller. Left stick, hold 1.5 seconds: ask to go to your friend or answer yes. Right stick, hold 1.5 seconds: ask your friend to come or answer no. A on an item in your bag: give it to your friend, who says yes first. Minus: map with your friend and shared pins.](docs/images/controls.png)
 
 | Button | What it does |
 | --- | --- |
-| Hold the left stick in for 1.5 s | Teleport to your friend, or say **yes** |
+| Hold the left stick in for 1.5 s | Ask to go to your friend, or say **yes** |
 | Hold the right stick in for 1.5 s | Ask your friend to come, or say **no** |
-| **A** on an item in your bag, then **Give to** | Give something to your friend |
+| **A** on an item in your bag, then **Give to** | Give something to your friend. They say **yes** first |
 | **ZL** with a shield | Block hits, including your friend's if hitting each other is on |
 
 A short press on a stick still does what it does in the normal game. The **Controls…** button in the launcher shows an

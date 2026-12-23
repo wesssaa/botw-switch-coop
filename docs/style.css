@@ -88,6 +88,20 @@ a:hover { color: var(--friend); }
 .fit .yes { --k: #8fd694; } .fit .maybe { --k: var(--friend); } .fit .low { --k: var(--soft); } .fit .no { --k: #ef9a8d; }
 code { font: .92em Consolas, ui-monospace, monospace; color: var(--text); }
 
+.answers p { max-width: 40rem; margin-top: .4rem; }
+.answers p + h3 { margin-top: 2rem; }
+
+/* vergelijking : een tabel, op een smal scherm een blok per mod */
+.part.full { grid-template-columns: minmax(0, 1fr); }
+.part.full > header { position: static; max-width: 42rem; }
+.compare { width: 100%; border-collapse: collapse; font-size: 1.0625rem; line-height: 1.5; }
+.compare th, .compare td { padding: 1rem 1.5rem 1rem 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-weight: 400; }
+.compare thead th { padding-top: 0; border-top: 0; color: var(--soft); }
+.compare tbody th { width: 19%; font: 600 1.2rem/1.35 var(--head); }
+.compare .ours > * { background: var(--panel); }
+.compare .ours th { box-shadow: inset 4px 0 var(--friend); padding-left: 1.25rem; }
+.compare td:last-child { padding-right: .5rem; }
+
 /* besturing : op de telefoon alleen de controller, met de uitleg als tekst */
 .controls { margin-bottom: 2.5rem; }
 .controls img { display: block; width: 100%; height: auto; }
@@ -121,6 +135,14 @@ details p { max-width: 40rem; padding-bottom: 1.25rem; color: var(--soft); }
   .hero::after { background: linear-gradient(rgb(24 34 29 / .35), rgb(24 34 29 / 0) 6rem, rgb(24 34 29 / .1) 11rem, rgb(24 34 29 / .9) 20rem, var(--bg)); }
 }
 @media (max-width: 47.99rem) {
+  .compare, .compare tbody, .compare tr, .compare th, .compare td { display: block; }
+  .compare thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .compare tr { padding-block: 1.25rem; border-top: 1px solid var(--line); }
+  .compare tbody th, .compare td { width: auto; padding: .3rem 0; border: 0; }
+  .compare tbody th { font-size: 1.35rem; }
+  .compare td::before { content: attr(data-l) ; display: block; font-size: 1rem; color: var(--soft); }
+  .compare .ours { padding-inline: 1.25rem; background: var(--panel); box-shadow: inset 4px 0 var(--friend); }
+  .compare .ours th { padding-left: 0; box-shadow: none; }
   .hero::before { inset: 0 0 auto; height: 24rem; background: url("map-small.webp") center / cover; }
   .hero::after { background: linear-gradient(rgb(24 34 29 / .6), rgb(24 34 29 / 0) 6rem, rgb(24 34 29 / 0) 13rem, var(--bg) 23.5rem); }
   .bar ul { display: none; }
