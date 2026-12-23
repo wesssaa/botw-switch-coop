@@ -6,7 +6,7 @@ namespace BotwCoopLauncher;
 /// Testhulp zonder venster op het scherm (verborgen opties, doen niets in normaal gebruik):
 ///  --startup-timing &lt;bestand&gt; : tijden vanaf de start van het proces (venster buiten beeld, geen online vragen),
 ///    daarna meteen sluiten ; --render-test &lt;map&gt; [--work-dir &lt;map&gt;] [--lang nl|en] : PNG's van het hoofdvenster, de
-///    open keuzelijst en het venster Besturing, getekend met DrawToBitmap zonder iets te tonen.
+///    open keuzelijst en de vensters Samenspel en Besturing, getekend met DrawToBitmap zonder iets te tonen.
 /// </summary>
 static class Probe
 {
@@ -74,6 +74,13 @@ static class Probe
             CreateHidden(form);
             k = form.DeviceDpi / 96f;
             Save(form, Path.Combine(dir, $"main{suffix}.png"));
+            foreach (var guest in new[] { true, false })
+                form.RenderCoopOptionsForTest(guest, dialog =>
+                {
+                    dialog.StartPosition = FormStartPosition.Manual;
+                    dialog.Location = new Point(-32000, -32000);
+                    Save(dialog, Path.Combine(dir, $"samenspel{(guest ? "-gast" : "")}{suffix}.png"));
+                });
             form.RenderProfileDropDownForTest(Path.Combine(dir, $"dropdown{suffix}.png"));
         }
         using (var guide = ControlsGuide.Build(v => (int)Math.Round(v * k)))
@@ -82,12 +89,6 @@ static class Probe
             guide.Location = new Point(-32000, -32000);
             guide.ShowInTaskbar = false;
             Save(guide, Path.Combine(dir, $"controls{suffix}.png"));
-        }
-        using (var experiments = Experiments.Build(new Settings(), v => (int)Math.Round(v * k)))
-        {
-            experiments.StartPosition = FormStartPosition.Manual;
-            experiments.Location = new Point(-32000, -32000);
-            Save(experiments, Path.Combine(dir, $"experiments{suffix}.png"));
         }
         return 0;
     }

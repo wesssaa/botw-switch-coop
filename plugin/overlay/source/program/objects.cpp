@@ -69,6 +69,7 @@ namespace coop::objects {
          */
         struct OpenChest {
             std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Id = 0;
             std::uint64_t  m_UntilFrame = 0;
             char           m_Name[40] = {};
         };
@@ -248,7 +249,7 @@ namespace coop::objects {
             for (OpenChest& c : s_OpenChests) {
                 if (c.m_Actor == 0)
                     continue;
-                if (!coop::game::IsActorListed(c.m_Actor) || coop::game::GetActorState(c.m_Actor) == 3) {
+                if (!coop::game::IsSameActor(c.m_Actor, c.m_Id) || coop::game::GetActorState(c.m_Actor) == 3) {
                     c = OpenChest {}; /* zone dechargee : au retour, le jeu le cree ouvert (drapeau a 1) */
                     continue;
                 }
@@ -297,6 +298,7 @@ namespace coop::objects {
                 for (OpenChest& c : s_OpenChests)
                     if (c.m_Actor == 0 || c.m_Actor == v.m_Actor) {
                         c.m_Actor = v.m_Actor;
+                        c.m_Id = coop::game::GetActorId(v.m_Actor);
                         c.m_UntilFrame = s_Frames + ChestHoldFrames;
                         std::memcpy(c.m_Name, v.m_Name, sizeof(c.m_Name));
                         break;

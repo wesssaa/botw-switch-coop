@@ -176,9 +176,8 @@ namespace coop::item_share {
                 before, after);
             if (ok && after > before) {
                 NoteReceived(m);
-                char msg[64];
-                const char* shown = coop::config::ItemNameFor(h);
-                std::snprintf(msg, sizeof(msg), Tr("%s van %s", "%s from %s"), shown != nullptr ? shown : m.m_Name,
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), Tr("%s van %s", "%s from %s"), coop::notify::ItemName(m.m_Name),
                     m.m_From != 0 ? coop::net_probe::Name(m.m_From).c : Tr("je partner", "your partner"));
                 coop::notify::Post(msg, coop::notify::TagExtra);
             }

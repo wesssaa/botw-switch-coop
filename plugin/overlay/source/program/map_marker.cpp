@@ -122,8 +122,16 @@ namespace coop::map_marker {
         int s_ShownIcon = Icon;
         int s_WantIcon = Icon;
 
-        /* Elk beeld, ook met de kaart open : de pijl kijkt mee met de partner. De punt aan de rand niet, die is rond. */
+        float s_EdgeX = 0.0f, s_EdgeZ = 0.0f;   /* richting van Link naar de partner, als de punt aan de rand hoort */
+        bool s_AtEdge = false;
+
+        /* Elk beeld, ook met de kaart open : de pijl kijkt mee met de partner. De punt aan de rand is rond, die schuift
+           alleen tot midden op de rand. */
         void TurnArrow() {
+            if (s_Stamp != 0 && s_ShownIcon == DotIcon) {
+                coop::map_arrow::SetEdge(s_AtEdge ? s_Stamp : 0, s_EdgeX, s_EdgeZ);
+                return;
+            }
             coop::session::Sample prev, last;
             std::uint64_t updates = 0;
             const bool arrow = s_Stamp != 0 && s_ShownIcon == Icon && coop::session::g_Remote.Snapshot(prev, last, updates);
@@ -160,6 +168,7 @@ namespace coop::map_marker {
             else if (s_Frames >= s_RetireAt)
                 FinishRetire();
         }
+        coop::map_arrow::SetUp(!paused);
         TurnArrow();
         if (!flip && !mapKey && s_Frames % (paused ? EveryFrames : 3) != 0)
             return;
@@ -192,14 +201,17 @@ namespace coop::map_marker {
             if (coop::game::ReadPlayer(me) && me.m_PlayerActor != 0) {
                 const float dx = px - me.m_Pos[0], dz = pz - me.m_Pos[2];
                 const float d = std::sqrt(dx * dx + dz * dz);
-                if (d > EdgeMeters) {
+                /* 10 m speling : niet steeds wisselen tussen pijl en punt rond de rand. De punt ligt altijd op de rand. */
+                atEdge = d > (s_ShownIcon == DotIcon ? EdgeMeters - 10.0f : EdgeMeters);
+                if (atEdge) {
+                    s_EdgeX = dx / d;
+                    s_EdgeZ = dz / d;
                     px = me.m_Pos[0] + dx / d * EdgeMeters;
                     pz = me.m_Pos[2] + dz / d * EdgeMeters;
                 }
-                /* 10 m speling : niet steeds wisselen tussen pijl en punt rond de rand. */
-                atEdge = d > (s_ShownIcon == DotIcon ? EdgeMeters - 10.0f : EdgeMeters);
             }
         }
+        s_AtEdge = atEdge;
         const float pos[3] = { Mark(px), Mark(last.m_Mtx[7]), Mark(pz) };
 
         /* Notre tampon peut avoir ete repris par le jeu (retire par le joueur dans le menu de la carte). */

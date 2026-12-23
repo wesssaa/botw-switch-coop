@@ -7,7 +7,7 @@
  * (wens 22-12-2026 : "gewoon altijd") :
  * - tot 250 m : meteen, net boven de grond en net achter de partner ;
  * - verder : eerst reizen als een ontdekt reispunt duidelijk dichterbij ligt, de rest vanzelf ;
- * - anders tot 1100 m een verre sprong, met Link vastgehouden tot de grond geladen is (far_jump=0 zet dat uit ; nog
+ * - anders tot 1100 m een verre sprong, met Link vastgehouden tot de grond geladen is (nog
  *   niet gemeten in het spel) ;
  * - kan het even niet, dan wacht het verzoek ("Teleport wacht: ..."). Nog eens lang drukken stopt het.
  * Landt Link niet, dan gaat hij terug naar zijn oude plek ; na een tweede mislukking volgt een melding.
@@ -54,7 +54,7 @@ namespace coop::warp {
     void DebugTravelNear(float x, float z);
     /* Essai : Link pose en (x, y, z), a moins de 250 m. */
     void DebugPlaceAt(float x, float y, float z);
-    /* Meetsprong (tools/farjump.py) : zoals far_jump=1, maar naar (x, y, z), tot 1200 m, zonder partner en zonder schakelaar. */
+    /* Meetsprong (tools/farjump.py) : zoals de verre sprong, maar naar (x, y, z), tot 1200 m, zonder partner en zonder schakelaar. */
     void DebugFarJump(float x, float y, float z);
 #endif
 

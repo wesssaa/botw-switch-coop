@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "clock.hpp"
 #include "dynsym.hpp"
 #include "seqvalue.hpp"
 
@@ -112,6 +113,10 @@ namespace coop::game {
         static_assert(sizeof(InstParamPack) == 0xd8);
 
         constexpr std::uint8_t ParamType_Vec3 = 4; /* InstParamPack::EntryType::Vec3 */
+        constexpr std::uint8_t ParamType_String = 5; /* tekst met de afsluitende 0 erbij */
+
+        /* De sleutel gaat als adres in de InstParamPack : moet blijven bestaan. */
+        constexpr const char* GearKeys[EnemyGear::Items] = { "EquipItem1", "EquipItem2", "EquipItem3", "EquipItem4", "ArrowName" };
 
         /* Ajoute une entree (cle, type, donnees) au format de InstParamPack::Buffer::add. */
         bool PackAdd(InstParamPack& pack, const char* key, std::uint8_t type, const void* data, std::size_t size) {
@@ -316,6 +321,7 @@ namespace coop::game {
         std::atomic<bool> s_WorldReady { false };
         std::uint32_t s_ReadyFrames = 0;
         std::uint64_t s_Frame = 0; /* images vues par OnFrameStart (releve des acteurs, plus bas) */
+        FrameStartCost s_StartCost; /* meting van het laatste beeld ; alleen de speldraad */
         bool ComputeWorldReadyNow(PlayerState& player);
 
         struct StageKey {
@@ -400,14 +406,18 @@ namespace coop::game {
 
     void OnFrameStart() {
         s_Frame++; /* nouveau releve de la liste des acteurs a la premiere demande */
+        s_StartCost = {};
+        const std::uint64_t queriesBefore = s_Queries;
         if (++s_FramesSinceFlush >= 600) {
             s_FramesSinceFlush = 0;
+            s_StartCost.m_Flushed = true;
             for (auto& r : s_Ranges)
                 r.Set(0, 0);
         }
         /* Pret apres 30 images consecutives (~1 s) ; plus pret des la premiere image contraire. */
         PlayerState player;
         s_ReadyFrames = ComputeWorldReadyNow(player) ? s_ReadyFrames + 1 : 0;
+        s_StartCost.m_Queries = static_cast<std::uint32_t>(s_Queries - queriesBefore);
         const bool ready = s_ReadyFrames >= 30;
         UpdateStagePose(ready, player);
         if (ready != s_WorldReady.load(std::memory_order_relaxed)) {
@@ -415,6 +425,8 @@ namespace coop::game {
             Logging.Log("[botw-coop] wereld : %s", ready ? "klaar (speleractor actief)" : "niet meer klaar (laden of titelscherm)");
         }
     }
+
+    const FrameStartCost& LastFrameStartCost() { return s_StartCost; }
 
     bool IsWorldReady() {
         return s_WorldReady.load(std::memory_order_acquire);
@@ -504,6 +516,25 @@ namespace coop::game {
         bool LooksLikeHeapPtr(std::uintptr_t p) {
             return p > 0x10000000ull && p < 0x8000000000ull && (p & 7) == 0;
         }
+    }
+
+    bool ReadCameraHeading(float& x, float& z) {
+        /* 1.9.0 : zelfde weg als ruta_telemetry.cpp (0x10ed800, 0xeb2a34). De eerste rij van de kijkmatrix is « rechts » :
+           die blijft vlak, ook als de camera recht omhoog of omlaag kijkt. */
+        const auto manager = CanRead(MainBase() + 0x1e39d10, 8) ? Peek<std::uintptr_t>(MainBase() + 0x1e39d10) : 0;
+        if (!LooksLikeHeapPtr(manager) || !CanRead(manager + 0x38, 0xe0) || Peek<std::uintptr_t>(manager + 0x38) != MainBase() + 0x1d05380)
+            return false;
+        const auto index = Peek<std::uint32_t>(manager + 0x104);
+        const auto view = index < 2 ? Peek<std::uintptr_t>(manager + 0x108 + index * 8) : 0;
+        if (!LooksLikeHeapPtr(view) || !CanRead(view + 8, 12))
+            return false;
+        const float rx = Peek<float>(view + 8), rz = Peek<float>(view + 16);
+        const float length = std::sqrt(rx * rx + rz * rz);
+        if (!(length > 0.5f && length < 1.1f))
+            return false;
+        x = rz / length;
+        z = -rx / length;
+        return true;
     }
 
     bool ReadWorld(WorldState& out) {
@@ -616,7 +647,7 @@ namespace coop::game {
     }
 
     namespace {
-        bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle);
+        bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle, const EnemyGear* gear = nullptr);
 
         /*
          * Releve de ActorCreator::mActorList (voir LogNearbyActors), fait une seule fois par image.
@@ -653,12 +684,15 @@ namespace coop::game {
         void TakeSnapshot() {
             /* Releve de l'image precedente garde (trie) ; un releve fait dans la meme image (mesure
                COOP_PERF_OLDWALK) ne le remplace pas. */
+            const std::uint64_t t0 = coop::clock::NowUs();
             if (s_SnapshotFrame != s_Frame) {
                 std::memcpy(s_Previous, s_Snapshot, sizeof(std::uintptr_t) * s_SnapshotCount);
                 s_PreviousCount = s_SnapshotCount;
                 std::sort(s_Previous, s_Previous + s_PreviousCount);
             }
             s_SnapshotFrame = s_Frame;
+            const std::uint64_t t1 = coop::clock::NowUs();
+            s_StartCost.m_SortUs = static_cast<std::uint32_t>(t1 - t0);
             s_SnapshotCount = 0;
             s_SnapshotComplete = false;
             if (s_Offsets == nullptr)
@@ -689,6 +723,8 @@ namespace coop::game {
                 node = Peek<std::uintptr_t>(node + 0x8);
             }
             s_SnapshotComplete = s_SnapshotCount == count;
+            s_StartCost.m_WalkUs = static_cast<std::uint32_t>(coop::clock::NowUs() - t1);
+            s_StartCost.m_Actors = s_SnapshotCount;
         }
 
         /* Appelle fn(actor) pour chaque acteur du releve de l'image ; arret si fn renvoie true. */
@@ -709,6 +745,45 @@ namespace coop::game {
 
     bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle) {
         return RequestCreateActorImpl(name, pos, &handle);
+    }
+
+    bool RequestCreateEnemy(const char* name, const float pos[3], const EnemyGear& gear, ActorHandle& handle) {
+        return RequestCreateActorImpl(name, pos, &handle, &gear);
+    }
+
+    bool ReadEnemyGear(std::uintptr_t actor, EnemyGear& out) {
+        /*
+         * Enemy (1.9.0) : +0x558 = RootAi. main+0x10c9b1c (RootAi*, SafeString* uit, const SafeString* sleutel) leest een
+         * tekst uit MapUnitInstParams ; zo haalt het spel zelf EquipItem1.. op (main+0x57c8a8). "Default" = niet opgegeven.
+         */
+        constexpr std::size_t    EnemyRootAi = 0x558;
+        constexpr std::uintptr_t GetMapUnitString = 0x10c9b1c;
+        constexpr std::uintptr_t SafeStringVtableSlot = 0x1d66260;
+        if (s_Offsets == nullptr || actor == 0)
+            return false;
+        const auto base = MainBase();
+        const auto rootAi = Peek<std::uintptr_t>(actor + EnemyRootAi);
+        const auto vtSlot = Peek<std::uintptr_t>(base + SafeStringVtableSlot);
+        if (rootAi == 0 || vtSlot == 0)
+            return false;
+        struct SafeString {
+            std::uintptr_t m_Vtable;
+            const char*    m_Str;
+        };
+        out = EnemyGear {};
+        for (int i = 0; i < EnemyGear::Items; i++) {
+            const SafeString key { vtSlot + 0x10, GearKeys[i] };
+            SafeString value { vtSlot + 0x10, "" };
+            if (!reinterpret_cast<bool (*)(std::uintptr_t, SafeString*, const SafeString*)>(base + GetMapUnitString)(rootAi, &value, &key)
+                || value.m_Str == nullptr)
+                continue;
+            const std::size_t length = strnlen(value.m_Str, EnemyGear::Length);
+            if (length == 0 || length >= EnemyGear::Length || std::strcmp(value.m_Str, "Default") == 0)
+                continue;
+            std::memcpy(out.m_Items[i], value.m_Str, length + 1);
+        }
+        out.m_Known = true;
+        return true;
     }
 
     bool RequestCreateActorAwake(const char* name, const float pos[3]) {
@@ -773,7 +848,9 @@ namespace coop::game {
         });
     }
 
-    int GetActorRevivalFlagIndex(std::uintptr_t actor) {
+    namespace {
+    /* Kaartobject van de acteur ; 0 : geen, 1 : hoort niet bij deze acteur. */
+    std::uintptr_t MapObjectOf(std::uintptr_t actor) {
         /*
          * Decompilation zeldaret/botw 1.5.0 (third_party/botw) :
          * - actActor.h : Actor::mHashId +0x640 (verifie en 1.9.0, NOTES 5.6), Actor::mMapObject +0x7c8 ;
@@ -783,15 +860,22 @@ namespace coop::game {
          * +0x7c8 n'est pas verifie en 1.9.0 : on ne garde l'objet que si son mHashId est celui de l'acteur.
          */
         constexpr std::uintptr_t Actor_HashId = 0x640, Actor_MapObject = 0x7c8;
-        constexpr std::uintptr_t MapObject_Size = 0x70, MapObject_Revival = 0x48, MapObject_HashId = 0x58;
+        constexpr std::uintptr_t MapObject_Size = 0x70, MapObject_HashId = 0x58;
         if (actor == 0 || !CanRead(actor + Actor_MapObject, 8) || !CanRead(actor + Actor_HashId, 4))
-            return -1;
+            return 0;
         const auto hashId = Peek<std::uint32_t>(actor + Actor_HashId);
         const auto obj = Peek<std::uintptr_t>(actor + Actor_MapObject);
         if (hashId == 0 || !LooksLikeHeapPtr(obj) || !CanRead(obj, MapObject_Size))
-            return -1;
-        if (Peek<std::uint32_t>(obj + MapObject_HashId) != hashId)
-            return -2;
+            return 0;
+        return Peek<std::uint32_t>(obj + MapObject_HashId) == hashId ? obj : 1;
+    }
+    }
+
+    int GetActorRevivalFlagIndex(std::uintptr_t actor) {
+        constexpr std::uintptr_t MapObject_Revival = 0x48;
+        const auto obj = MapObjectOf(actor);
+        if (obj <= 1)
+            return obj == 0 ? -1 : -2;
         const auto handle = Peek<std::uint32_t>(obj + MapObject_Revival);
         if (handle == 0xffffffffu)
             return -3;
@@ -803,6 +887,73 @@ namespace coop::game {
             return false;
         using DeleteLaterFn = bool (*)(std::uintptr_t proc, int reason);
         return reinterpret_cast<DeleteLaterFn>(MainBase() + s_Offsets->m_BaseProc_DeleteLater)(actor, 0);
+    }
+
+    bool ReloadMapActor(std::uintptr_t actor) {
+        constexpr std::uint32_t MapObject_Unload = 0x200;
+        const auto obj = MapObjectOf(actor);
+        if (obj <= 1 || !DeleteActor(actor))
+            return false;
+        __atomic_fetch_or(reinterpret_cast<std::uint32_t*>(obj), MapObject_Unload, __ATOMIC_SEQ_CST);
+        return true;
+    }
+
+    void KeepMapActor(std::uintptr_t actor) {
+        /* Tekenen, weghalen (bit 7), weghalen : afstanden in het kwadraat, oplopend (main+0x152a3f8). Alleen ruimer, nooit krapper. */
+        constexpr std::uintptr_t Actor_Distances = 0x424;
+        constexpr float Keep[3] = { 250.0f, 260.0f, 270.0f };
+        if (MapObjectOf(actor) <= 1)
+            return;
+        auto* distances = reinterpret_cast<float*>(actor + Actor_Distances);
+        for (int i = 0; i < 3; i++)
+            if (distances[i] < Keep[i] * Keep[i])
+                distances[i] = Keep[i] * Keep[i];
+    }
+
+    bool KeepCalculating(std::uintptr_t actor) {
+        constexpr std::uintptr_t Actor_Lod = 0x598, Lod_State = 0x8, Lod_Options = 0x14, Lod_Actor = 0x30, Lod_Timer = 0x60;
+        constexpr std::uint32_t State_Paused = 0x40, Option_MayPause = 0x40;
+        /* Alleen slapend (0) of wakker (1) : bij het opruimen geeft het spel de LOD-stand eerst vrij en wist hij daarna pas de
+           verwijzing (main+0x1520710). Daarom ook nakijken of de stand nog van deze acteur is. */
+        const int state = GetActorState(actor);
+        if ((state != 0 && state != 1) || !CanRead(actor + Actor_Lod, 8))
+            return false;
+        const auto lod = Peek<std::uintptr_t>(actor + Actor_Lod);
+        if (!LooksLikeHeapPtr(lod) || !CanRead(lod, 0x80) || Peek<std::uintptr_t>(lod + Lod_Actor) != actor)
+            return false;
+        __atomic_fetch_and(reinterpret_cast<std::uint32_t*>(lod + Lod_Options), ~Option_MayPause, __ATOMIC_SEQ_CST);
+        __atomic_fetch_and(reinterpret_cast<std::uint32_t*>(lod + Lod_State), ~State_Paused, __ATOMIC_SEQ_CST);
+        *reinterpret_cast<float*>(lod + Lod_Timer) = 0.0f;
+        return true;
+    }
+
+    bool WakeMapActor(std::uintptr_t actor) {
+        constexpr std::uintptr_t WakeUp = 0x15161dc; /* BaseProc::wakeUp(reden) */
+        constexpr std::uintptr_t Actor_State = 0x64, Actor_Flags = 0x524;
+        constexpr std::uint32_t Flag_SkipDistance = 0x80;
+        constexpr std::uint32_t MapObject_NotNearPlayer = 0x400000; /* "niet voor de neus van de speler verschijnen" */
+        const auto obj = MapObjectOf(actor);
+        if (s_Offsets == nullptr || obj <= 1 || Peek<std::uint8_t>(actor + Actor_State) != 0)
+            return false;
+        KeepMapActor(actor);
+        __atomic_fetch_and(reinterpret_cast<std::uint32_t*>(obj), ~MapObject_NotNearPlayer, __ATOMIC_SEQ_CST);
+        __atomic_fetch_or(reinterpret_cast<std::uint32_t*>(actor + Actor_Flags), Flag_SkipDistance, __ATOMIC_SEQ_CST);
+        reinterpret_cast<void (*)(std::uintptr_t, int)>(MainBase() + WakeUp)(actor, 0);
+        return true;
+    }
+
+    bool RemoveMapActor(std::uintptr_t actor) {
+        constexpr std::uintptr_t PlacementMgr = 0x1e954e8;
+        constexpr std::uintptr_t SetObjDrawEnabled = 0x1541844, DisableObjStaticCompound = 0x15417fc;
+        const auto obj = MapObjectOf(actor);
+        if (!DeleteActor(actor))
+            return false;
+        const auto mgr = Peek<std::uintptr_t>(MainBase() + PlacementMgr);
+        if (obj > 1 && mgr != 0) {
+            reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t, bool)>(MainBase() + SetObjDrawEnabled)(mgr, obj, false);
+            reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(MainBase() + DisableObjStaticCompound)(mgr, obj);
+        }
+        return true;
     }
 
     bool ActorListComplete() { return s_SnapshotComplete; }
@@ -852,7 +1003,7 @@ namespace coop::game {
     }
 
     namespace {
-    bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle) {
+    bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle, const EnemyGear* gear) {
         if (s_Offsets == nullptr)
             return false;
 
@@ -875,6 +1026,10 @@ namespace coop::game {
         InstParamPack pack {};
         if (!PackAdd(pack, keyPosition, ParamType_Vec3, pos, sizeof(float) * 3))
             return false;
+        /* Zo geeft het spel zelf wapens mee aan een vijand die het laat opduiken. Past er een niet, dan zonder. */
+        for (int i = 0; gear != nullptr && i < EnemyGear::Items; i++)
+            if (std::strcmp(gear->m_Items[i], "None") != 0)
+                PackAdd(pack, GearKeys[i], ParamType_String, gear->m_Items[i], std::strlen(gear->m_Items[i]) + 1);
 
         /* Memes arguments que la creation de FldObj_ShootingStar par le jeu :
            pas d'objet de carte, file de taches 1. */
@@ -1025,6 +1180,55 @@ namespace coop::game {
         if (!LooksLikeHeapPtr(accessor) || !CanReadMemory(accessor, 0x10) || Peek<std::uintptr_t>(accessor + 0x8) != body)
             return -1;
         return reinterpret_cast<int (*)(std::uintptr_t)>(MainBase() + GetMotionType)(body);
+    }
+
+    /*
+     * Slapen en vaststaan (disassembly 1.9.0). RigidBody : vlaggen +0x68 (bit 0 sensor, bit 3 in de wereld, bit 18 vast door
+     * Stasis), hkpRigidBody +0x78, en daarvan het eiland +0x128 (byte +0x32, bit 2 : actief ; zo leest hkpEntity::activate
+     * main+0x113f4c het). RigidBody::setMotionFlag is main+0x12d20f4 ; vlag 0x20000 laat main+0x12d78e8 activate aanroepen,
+     * en zo eindigt ook het loslaten van Magnesis (main+0xb98de0). Een nieuwe plek alleen (vlag 0x20) maakt niet wakker.
+     */
+    BodyState ReadActorBody(std::uintptr_t actor) {
+        BodyState s;
+        s.m_Motion = GetActorMotionType(actor);
+        if (s.m_Motion < 0)
+            return s;
+        const auto body = Peek<std::uintptr_t>(actor + 0x190);
+        s.m_Fixed = (Peek<std::uint32_t>(body + 0x68) & 0x40000u) != 0;
+        const auto hk = Peek<std::uintptr_t>(body + 0x78);
+        if (!LooksLikeHeapPtr(hk) || !CanReadMemory(hk + 0x128, 8))
+            return s;
+        const auto island = Peek<std::uintptr_t>(hk + 0x128);
+        s.m_Awake = LooksLikeHeapPtr(island) && CanReadMemory(island + 0x32, 1) && (Peek<std::uint8_t>(island + 0x32) & 4u) != 0;
+        return s;
+    }
+
+    bool WakeActorBody(std::uintptr_t actor) {
+        if (GetActorMotionType(actor) != 0)
+            return false;
+        const auto body = Peek<std::uintptr_t>(actor + 0x190);
+        if ((Peek<std::uint32_t>(body + 0x68) & 0x9u) != 0x8u) /* in de wereld en geen sensor */
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint32_t)>(MainBase() + 0x12d20f4)(body, 0x20000u);
+        return true;
+    }
+
+    /*
+     * Stasis zet de lichamen elk beeld vast in Actor::calc (main+0x151f1a8 : main+0x12f7cb0(+0x578, true)) zolang bit 6 van
+     * +0x518 aan is, maar maakt ze daar niet los. Dat doet alleen het eindbericht 0x3000004 (main+0x1524398), dezelfde drie
+     * stappen als hier. Blijft het vast, dan doet ook de bewaarde stoot niets.
+     */
+    bool ReleaseActorBodies(std::uintptr_t actor) {
+        if (actor == 0 || !CanReadMemory(actor + 0x578, 8))
+            return false;
+        const auto set = Peek<std::uintptr_t>(actor + 0x578);
+        if (!LooksLikeHeapPtr(set))
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(MainBase() + 0x12f7cb0)(set, false);
+        reinterpret_cast<void (*)(std::uintptr_t)>(MainBase() + 0x1524494)(actor);
+        if (GetActorMotionType(actor) >= 0)
+            reinterpret_cast<void (*)(std::uintptr_t, bool)>(MainBase() + 0x12d7654)(Peek<std::uintptr_t>(actor + 0x190), true);
+        return true;
     }
 
     /*
@@ -2141,13 +2345,13 @@ namespace coop::game {
         return n;
     }
 
-    std::uintptr_t FindPouchWeapon(const char* name, int value, const WeaponBonus& bonus) {
+    std::uintptr_t FindPouchWeapon(const char* name, int value, const WeaponBonus& bonus, bool equipped) {
         /* Meme parcours que ListPouchWeapons ; champs de ReadPouch (valeur +0x20, equipe +0x24, bonus +0x80/+0x88). */
         std::uintptr_t items[64];
         const int n = ListPouchWeapons(name, items, 64);
         for (int i = 0; i < n; i++) {
             const auto item = items[i];
-            if (Peek<std::int32_t>(item + 0x20) == value && Peek<std::uint8_t>(item + 0x24) == 0
+            if (Peek<std::int32_t>(item + 0x20) == value && (Peek<std::uint8_t>(item + 0x24) != 0) == equipped
                     && Peek<std::int32_t>(item + 0x80) == bonus.m_Value && Peek<std::uint32_t>(item + 0x88) == bonus.m_Flags)
                 return item;
         }
@@ -2590,40 +2794,6 @@ namespace coop::game {
         return true;
     }
 
-    bool ReduceEquippedStack(const char* name, int count) {
-        /* removeItem (main+0xd93320) slaat elk uitgerust voorwerp over (+0x24, main+0xd933fc) en verlaagt een stapel door
-           het aantal op +0x20 te schrijven, onder het slot van de inventaris : hier hetzelfde. Lijst zoals ReadPouch. */
-        constexpr std::uintptr_t CritLock = 0xeaff08;    /* voir SavePouchToGameData */
-        constexpr std::uintptr_t CritUnlock = 0xeaff18;
-        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
-        if (name == nullptr || count < 1 || mgr == 0)
-            return false;
-        const std::uintptr_t head = mgr + ItemList;
-        const int entries = Peek<std::int32_t>(mgr + ItemListCount);
-        if (entries < 0 || entries > 1000 || Peek<std::int32_t>(mgr + ItemListCount + 4) != 8)
-            return false;
-        const std::uintptr_t base = MainBase();
-        bool done = false;
-        reinterpret_cast<void (*)(std::uintptr_t)>(base + CritLock)(mgr + 0x28);
-        std::uintptr_t node = Peek<std::uintptr_t>(head + 8);
-        for (int guard = 0; !done && node != head && guard <= entries; guard++) {
-            if (node == 0 || !CanRead(node - 8, 0x90))
-                break;
-            const std::uintptr_t item = node - 8;
-            const int type = Peek<std::int32_t>(item + 0x18);
-            const int value = Peek<std::int32_t>(item + 0x20);
-            const auto str = Peek<std::uintptr_t>(item + 0x30);
-            if (type == 2 && Peek<std::uint8_t>(item + 0x24) != 0 && value > count && str != 0 && CanRead(str, 48)
-                && std::strncmp(reinterpret_cast<const char*>(str), name, 47) == 0) {
-                *reinterpret_cast<std::int32_t*>(item + 0x20) = value - count;
-                done = true;
-            }
-            node = Peek<std::uintptr_t>(node + 8);
-        }
-        reinterpret_cast<void (*)(std::uintptr_t)>(base + CritUnlock)(mgr + 0x28);
-        return done;
-    }
-
     namespace {
         /* Adressen van 1.9.0, gelezen in dumps/main_1.9.0.bin op 2026-12-22 (nog niet in het spel gezien). */
         constexpr std::uintptr_t PouchLock = 0xeaff08, PouchUnlock = 0xeaff18;   /* zie SavePouchToGameData */
@@ -2666,7 +2836,9 @@ namespace coop::game {
             return TakeResult::Missing;
         const std::uintptr_t head = mgr + ItemList, base = MainBase();
         const bool cooked = IsCooked(want.m_Type, want.m_Name);
-        const bool stack = want.m_Type == 2 || want.m_Type == 7 || (want.m_Type == 8 && !cooked);
+        /* Van de sleutelvoorwerpen (type 9) stapelen Korokzaadjes (label CanStack in ActorInfo.product.sbyml). */
+        const bool stack = want.m_Type == 2 || want.m_Type == 7 || (want.m_Type == 8 && !cooked)
+            || std::strcmp(want.m_Name, "Obj_KorokNuts") == 0;
         TakeResult result = TakeResult::Missing;
         reinterpret_cast<void (*)(std::uintptr_t)>(base + PouchLock)(mgr + 0x28);
         const int entries = Peek<std::int32_t>(mgr + ItemListCount);
@@ -2687,7 +2859,7 @@ namespace coop::game {
             bool held = false;
             for (int i = 0; i < 5; i++)
                 held |= Peek<std::uintptr_t>(mgr + PouchGrabbed + i * 0x10) == item;
-            if (held) {
+            if (held && !(stack && e.m_Value > count)) {   /* blijft er iets over, dan blijft de verwijzing van zijn handen geldig */
                 result = TakeResult::Held;
                 continue;
             }
@@ -2705,6 +2877,25 @@ namespace coop::game {
         if (result == TakeResult::Taken && cleanup)
             reinterpret_cast<int (*)(std::uintptr_t)>(base + PouchRemoveUnused)(mgr);
         return result;
+    }
+
+    bool FindPouchStack(const char* name, PouchEntry& out) {
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        if (mgr == 0)
+            return false;
+        const std::uintptr_t head = mgr + ItemList;
+        const int entries = Peek<std::int32_t>(mgr + ItemListCount);
+        if (entries < 0 || entries > 1000 || Peek<std::int32_t>(mgr + ItemListCount + 4) != 8)
+            return false;
+        std::uintptr_t node = Peek<std::uintptr_t>(head + 8);
+        for (int guard = 0; node != head && guard <= entries; guard++) {
+            if (node == 0 || !CanRead(node - 8, 0x90))
+                return false;
+            if (ReadPouchItem(node - 8, out) && out.m_InInventory && std::strcmp(out.m_Name, name) == 0)
+                return true;
+            node = Peek<std::uintptr_t>(node + 8);
+        }
+        return false;
     }
 
     bool CannotGetItem(const char* name, int count) {

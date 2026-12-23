@@ -10,6 +10,7 @@ using BotwCoopLauncher;
 // een eigen tijdelijke map (na afloop weg). Raakt launcher.json, Ryujinx en de echte launcher niet aan.
 // Gebruik:  dotnet run -c Release --project tools\launcher-test      (code 0 = alles goed)
 // Met  -- --echte-ryujinx <lege map>  haalt hij één keer de echte canary op in die map (Defender-scan, niets starten).
+// Met  -- --snelkoppelingen <Ryujinx.exe>  toont hij alleen wat de launcher op deze pc zou aanbieden (leest, wijzigt niets).
 static class UpdateTest
 {
     const string OldMod = "v1.0.0-rc.5-nl.7.8", NewMod = "v1.0.0-rc.5-nl.7.9";
@@ -33,6 +34,8 @@ static class UpdateTest
     {
         if (args.Length == 2 && args[0] == "--echte-ryujinx")
             return RyujinxOnlineTest.RealAsync(Path.GetFullPath(args[1])).GetAwaiter().GetResult();
+        if (args.Length == 2 && args[0] == "--snelkoppelingen")
+            return RyujinxSetupTest.Look(args[1]);
         s_dir = Path.Combine(Path.GetTempPath(), "botwcoop-updatetest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(s_dir);
         Settings.WorkDirOverride = Path.Combine(s_dir, "werk");
@@ -45,6 +48,7 @@ static class UpdateTest
         SelfUpdate.LatestFiles = root + "nieuwste/";
         SelfUpdate.ReleaseUrl = @"\A" + System.Text.RegularExpressions.Regex.Escape(root) + "[a-z-]+/releases/download/";
         SelfUpdate.OwnExe = s_exe;
+        SelfUpdate.TempFolder = Path.Combine(s_dir, "tijdelijk");
         SelfUpdate.StallLimit = TimeSpan.FromSeconds(2);
         _ = Task.Run(() => Serve(server, root));
         try
@@ -52,10 +56,13 @@ static class UpdateTest
             RunAsync().GetAwaiter().GetResult();
             Check("geen Ryujinx gekozen telt niet als open", RyujinxProfiles.RyujinxRunning("") == RyujinxProfiles.RyujinxRunning());
             PartnerModTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
-            ExperimentsTest.Run(Check, s_dir);
+            TogetherTest.Run(Check, s_dir);
+            ProfileSetupTest.Run(Check, s_dir);
             // Een venster maken zet een berichtenlus-context op deze draad; zonder lus zou elke await daarna blijven hangen.
             SynchronizationContext.SetSynchronizationContext(null);
             NewGameTest.Run(Check, s_dir);
+            RyujinxSetupTest.Run(Check, s_dir);
+            RelayStartTest.Run(Check, s_dir).GetAwaiter().GetResult();
             RyujinxOnlineTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
         }
         catch (Exception e)
@@ -202,14 +209,30 @@ static class UpdateTest
         var old = Settings.Load();
         Check("adres, wachtwoord, naam, profiel en paden blijven", old is { Host: false, RelayAddress: "192.0.2.7", Password: "testwoord", PlayerNickname: "Speler",
             RyujinxProfile: "proefprofiel", UseVpn: true, RyujinxExe: @"D:\spel\Ryujinx.exe", UpdateNsp: @"D:\spel\b.nsp", FriendlyFire: false, LoadFailed: false });
+        Check("bestaand bestand zonder taal blijft Nederlands", old.Language == L.Dutch);
+        old.Language = L.English;
+        old.Save();
+        Check("gekozen Engels blijft", Settings.Load().Language == L.English);
+        old.Language = L.Dutch;
+        old.Save();
+        Check("gekozen Nederlands blijft", Settings.Load().Language == L.Dutch);
+        File.WriteAllText(json, "{ stuk");
+        Check("kapot bestand: zoals het was", Settings.Load() is { LoadFailed: true, Language: L.Dutch });
+        File.Delete(json);
+        var first = Settings.Load();
+        Check("lege instellingenmap: Engels, en dat blijft na opslaan", first is { Language: L.English, LoadFailed: false });
+        first.Save();
+        Check("ook de volgende keer", Settings.Load().Language == L.English);
         File.Delete(json);
         await Case("zonder modarchief ernaast (alleen de exe vervangen)", new Offer());
         info = await Latest(null);
         Check("modarchief aangeboden", info is { NewerMod: true });
 
+        await MissingModAsync();
+
         Console.WriteLine("uitleg bij fouten");
         Check("virusscanner", Net.Explain(new IOException("x", unchecked((int)0x800700E1))).Contains("virusscanner") && !Net.Temporary(new IOException("x", unchecked((int)0x800700E1))));
-        Check("geen schrijfrecht", Net.Explain(new UnauthorizedAccessException()).Contains("Documenten"));
+        Check("geen schrijfrecht", Net.Explain(new UnauthorizedAccessException()).Contains(@"C:\BOTW Coop"));
         Check("geen internet", Net.Explain(new HttpRequestException("x")).Contains("internet"));
 
         await Case("restant van een vorige keer", new Offer());
@@ -228,6 +251,81 @@ static class UpdateTest
         Check("hoogstens 6 regels van 90 tekens en \"…\"", lines.Length == 7 && lines.Take(6).All(l => l.Length == 90 && l.EndsWith('…')) && lines[6] == "…");
         info = await Case("tekst komt mee", new Offer { Body = "# Kop\n- punt" });
         Check("in het aanbod", info.Notes == "Kop\n• punt");
+    }
+
+    /// <summary>Alleen de exe gedownload: het modarchief ontbreekt en wordt zelf opgehaald.</summary>
+    static async Task MissingModAsync()
+    {
+        Task<string> Fetch(string installed = "", string zip = null) => SelfUpdate.FetchMissingModAsync(zip ?? s_zip, installed, null);
+        async Task Only(string name, Offer offer)
+        {
+            await Case("alleen de exe: " + name, offer);
+            File.Delete(s_zip);
+        }
+        void Nothing() => Check("geen (half) archief achtergelaten", !File.Exists(s_zip) && !File.Exists(s_zip + ".oud") && NoLeftovers());
+        async Task Says(string what, string part, Func<Task> work)
+        {
+            try { await work(); Check(what, false); }
+            catch (InvalidOperationException e) { Check(what, e.Message.Contains(part)); }
+        }
+
+        await Only("ophalen", new Offer());
+        Check("archief staat er en klopt", await Fetch() == NewMod && Setup.ZipVersion(s_zip) == NewMod && NoLeftovers());
+
+        await Only("de API van GitHub doet het niet", new Offer { ApiStatus = 403, Files = true });
+        Check("toch opgehaald", await Fetch() == NewMod && Setup.ZipVersion(s_zip) == NewMod);
+
+        await Only("geen internet", new Offer { ApiStatus = 503 });
+        await Refuses<HttpRequestException>("mod", () => Fetch());
+        Nothing();
+
+        await Only("verkeerde inhoud", new Offer());
+        s_offer.Broken = 9;
+        await Refuses<IOException>("mod", () => Fetch());
+        Nothing();
+
+        await Only("controlegetallen spreken elkaar tegen", new Offer { LieInDigest = true });
+        await Says("geweigerd met uitleg", "SHA-256", () => Fetch());
+        Nothing();
+
+        await Only("mod online te oud voor deze launcher", new Offer());
+        var min = SelfUpdate.MinMod;
+        SelfUpdate.MinMod = "v1.0.0-rc.5-nl.7.10";
+        await Says("geweigerd met uitleg", "nl.7.10", () => Fetch());
+        Check("ook niet als gewone update aangeboden", await Latest(OldMod) is { NewerMod: false, TooOld: true });
+        SelfUpdate.MinMod = NewMod;
+        Check("precies de oudste die mag: wel", await Fetch() == NewMod);
+        SelfUpdate.MinMod = min;
+        File.Delete(s_zip);
+        await Says("ouder dan wat er al staat: niet terug", "nl.7.12", () => Fetch("v1.0.0-rc.5-nl.7.12"));
+        Nothing();
+
+        await Only("gestart vanuit een zipprogramma", new Offer());
+        var inZip = Path.Combine(SelfUpdate.TempFolder, "Temp1_x.zip", "botw-coop-mod-nl.zip");
+        Directory.CreateDirectory(Path.GetDirectoryName(inZip)!);
+        await Says("uitleg: eerst in een gewone map zetten", "zipbestand", () => Fetch(zip: inZip));
+        Check("niets gedownload", Directory.GetFiles(Path.GetDirectoryName(inZip)!).Length == 0);
+
+        Console.WriteLine("alleen de exe: map waar je niet mag schrijven");
+        Directory.CreateDirectory(s_zip + ".download");   // hetzelfde effect: het bestand kan niet gemaakt worden
+        await Says("uitleg met de map erbij", s_dir, () => Fetch());
+        Directory.Delete(s_zip + ".download");
+        Check("daarna kan het wel", SelfUpdate.FolderProblem(s_zip) == null && NoLeftovers());
+
+        Console.WriteLine("wanneer het archief nodig is om te spelen");
+        var data = Path.Combine(s_dir, "nepdata");
+        var o = new Setup.Options { Settings = new Settings { Host = false }, DataDirOverride = data, LocalModZip = s_zip };
+        Check("nog niets geïnstalleerd: ja", Setup.NeedsArchive(o));
+        o.Settings.InstalledVersion = NewMod;
+        Check("mod weg uit de emulator: ja", Setup.NeedsArchive(o));
+        var exefs = Path.Combine(Setup.ModTarget(data), "exefs");
+        Directory.CreateDirectory(exefs);
+        File.WriteAllText(Path.Combine(exefs, "subsdk9"), "nep");
+        Check("mod staat goed: nee", !Setup.NeedsArchive(o));
+        o.Settings.InstallPending = true;
+        Check("installatie afgebroken: ja", Setup.NeedsArchive(o));
+        File.WriteAllBytes(s_zip, MakeZip(OldMod));
+        Check("zip met de hand ernaast gezet: nee", !Setup.NeedsArchive(o));
     }
 
     /// <summary>Zet de oude mod en launcher klaar en vraagt de nep-release op.</summary>

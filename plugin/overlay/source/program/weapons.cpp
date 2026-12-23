@@ -1,6 +1,7 @@
 #include "weapons.hpp"
 
 #include "anim_state.hpp"
+#include "champion_fx.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "game.hpp"
@@ -70,7 +71,9 @@ namespace coop::weapons {
         int s_LocalLogs = 0;
 
         constexpr const char* SlateActor = "Item_Conductor";
-        constexpr float SlateReach = 1.6f;   /* met gestrekte arm verder van Link dan een wapen */
+        /* Ruim : bij het op- en afstappen hangt Link zelf tot 1,9 m naast en 1,3 m onder zijn plek (die is dan al die van het zadel).
+           Met de grenzen van een wapen verdween de Slate bij elke keer opstappen (sessie 22-12-2026). Hij is er maar een keer. */
+        constexpr float SlateReach = 2.4f, SlateMin = -2.0f, SlateMax = 3.2f;
 
         /* Pijl op de gespannen boog : een gewone pijlacteur die Link vasthoudt zolang hij richt. */
         constexpr const char* ArrowActors[] = { "NormalArrow", "FireArrow", "IceArrow", "ElectricArrow", "BombArrow_A", "AncientArrow",
@@ -101,6 +104,7 @@ namespace coop::weapons {
             int m_Count;
             std::uintptr_t m_Items[MaxNear];  /* materiaux (Item_*) a moins de 3 m */
             std::uintptr_t m_Slate;
+            float m_Draw[3];                  /* Links trekhand (of Link zelf) : daar zit de pijl die telt */
             std::uintptr_t m_Arrow;
             float m_ArrowDist;
             int m_ItemCount;
@@ -300,19 +304,6 @@ namespace coop::weapons {
             return false;
         }
 
-        /* Libelle d'un don pour les bandeaux, d'apres le nom d'acteur (noms releves : Weapon_Sword_001,
-           Weapon_Bow_001, Weapon_Shield_001, Weapon_Spear_001, Item_Fruit_A). Les noms du jeu en clair ne
-           sont pas dans la RomFS extraite ; avant, le bandeau montrait le nom interne (essai bw1). */
-        const char* GiftLabel(const char* name) {
-            if (std::strncmp(name, "Weapon_Bow_", 11) == 0)
-                return Tr("een boog", "a bow");
-            if (std::strncmp(name, "Weapon_Shield_", 14) == 0)
-                return Tr("een schild", "a shield");
-            if (std::strncmp(name, "Weapon_", 7) == 0)
-                return Tr("een wapen", "a weapon");
-            return Tr("een voorwerp", "an item");
-        }
-
         bool IsWornRel(const float* rel) {
             const float x = rel[3], y = rel[7], z = rel[11];
             return y >= 0.30f && y <= 2.2f && x * x + z * z <= 0.9f * 0.9f;
@@ -506,11 +497,8 @@ namespace coop::weapons {
             if (!d->m_Pending)
                 *d = Drop {};
             else if (dist < 40.0f && std::strcmp(g.m_Name, "Obj_FireWoodBundle") != 0) { /* bundel : uit een stam, niemand liet hem vallen */
-                char msg[96];
-                if (const char* item = coop::config::ItemNameFor(Crc32(g.m_Name)))
-                    std::snprintf(msg, sizeof(msg), Tr("%s liet vallen: %s", "%s dropped: %s"), coop::net_probe::Name(g.m_From).c, item);
-                else
-                    std::snprintf(msg, sizeof(msg), Tr("%s liet %s vallen", "%s dropped %s"), coop::net_probe::Name(g.m_From).c, GiftLabel(g.m_Name));
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), Tr("%s liet vallen: %s", "%s dropped: %s"), coop::net_probe::Name(g.m_From).c, coop::notify::ItemName(g.m_Name));
                 coop::notify::Post(msg, coop::notify::TagExtra);
             }
         }
@@ -542,11 +530,8 @@ namespace coop::weapons {
             Logging.Log("[botw-coop] object op de grond : %s ook opgepakt door speler %d (die het had laten vallen) op hetzelfde moment : DUBBEL, "
                 "ons exemplaar %s%s (objecten %d -> %d)", name, from, ok ? "uit de tas gehaald" : "NIET WEGGEHAALD (niet gevonden)",
                 weapon && item == 0 ? " (exact wapen onbekend : een met deze naam)" : "", before, after);
-            char msg[96];
-            if (const char* label = coop::config::ItemNameFor(Crc32(name)))
-                std::snprintf(msg, sizeof(msg), Tr("Tegelijk gepakt: %s blijft bij %s", "Both grabbed: %s stays with %s"), label, coop::net_probe::Name(from).c);
-            else
-                std::snprintf(msg, sizeof(msg), Tr("Tegelijk gepakt: blijft bij %s", "Both grabbed: stays with %s"), coop::net_probe::Name(from).c);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), Tr("%s houdt: %s", "%s keeps: %s"), coop::net_probe::Name(from).c, coop::notify::ItemName(name));
             coop::notify::Post(msg);
         }
 
@@ -591,11 +576,8 @@ namespace coop::weapons {
                     g.m_Reason == 1 ? "vernietigd (bij hem verdwenen zonder in zijn tas te komen)" : "opgepakt", g.m_From,
                     deleted ? "weggehaald" : (alive ? "NIET WEGGEHAALD" : "al weg"));
                 if (g.m_Reason != 1) {
-                    char msg[96];
-                    if (const char* item = coop::config::ItemNameFor(Crc32(d.m_Name)))
-                        std::snprintf(msg, sizeof(msg), Tr("%s pakte op: %s", "%s picked up: %s"), coop::net_probe::Name(g.m_From).c, item);
-                    else
-                        std::snprintf(msg, sizeof(msg), Tr("%s pakte %s op", "%s picked up %s"), coop::net_probe::Name(g.m_From).c, GiftLabel(d.m_Name));
+                    char msg[160];
+                    std::snprintf(msg, sizeof(msg), Tr("%s pakte op: %s", "%s picked up: %s"), coop::net_probe::Name(g.m_From).c, coop::notify::ItemName(d.m_Name));
                     coop::notify::Post(msg, coop::notify::TagExtra);
                 }
                 if (deleted)
@@ -801,11 +783,8 @@ namespace coop::weapons {
                         Logging.Log("[botw-coop] gift : teruggelezen in de inventaris %s waarde=%d bonus=%x/%d", s_MatRead[i].m_Name,
                             s_MatRead[i].m_Value, s_MatRead[i].m_Bonus.m_Flags, s_MatRead[i].m_Bonus.m_Value);
 #endif
-                char msg[96];
-                if (const char* item = coop::config::ItemNameFor(Crc32(g.m_Name)))
-                    std::snprintf(msg, sizeof(msg), Tr("Cadeau van %s: %s", "Gift from %s: %s"), coop::net_probe::Name(g.m_From).c, item);
-                else
-                    std::snprintf(msg, sizeof(msg), Tr("%s gaf je %s", "%s gave you %s"), coop::net_probe::Name(g.m_From).c, GiftLabel(g.m_Name));
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), Tr("Cadeau van %s: %s", "Gift from %s: %s"), coop::net_probe::Name(g.m_From).c, coop::notify::ItemName(g.m_Name));
                 coop::notify::Post(msg);
             }
         }
@@ -904,7 +883,8 @@ namespace coop::weapons {
             if (dx * dx + dy * dy + dz * dz > 3.0f * 3.0f)
                 return false;
             if (arrow) {
-                const float d = dx * dx + dy * dy + dz * dz;
+                const float hx = info.m_Pos[0] - ctx.m_Draw[0], hy = info.m_Pos[1] - ctx.m_Draw[1], hz = info.m_Pos[2] - ctx.m_Draw[2];
+                const float d = hx * hx + hy * hy + hz * hz;
                 if (ctx.m_Arrow == 0 || d < ctx.m_ArrowDist) {
                     ctx.m_Arrow = info.m_Actor;
                     ctx.m_ArrowDist = d;
@@ -921,6 +901,7 @@ namespace coop::weapons {
         /* ---- Partenaire ---- */
 
         enum class SlotState { None, Idle, Requested, Alive, Failed, GaveUp };
+        std::uint64_t s_Frames = 0;
 
         struct Shown {
             std::uint32_t m_Crc = 0;
@@ -931,28 +912,58 @@ namespace coop::weapons {
             float m_RequestPos[3] = {};
             int m_Failures = 0;
             const char* m_Sequence = nullptr; /* boog : laatst gestarte reeks */
+            coop::champion_fx::Handle m_Glow; /* pijl : licht aan de punt */
+            std::uint64_t m_GlowAt = 0;
         };
 
+        /* Naam van het effect dat het spel zelf aan de punt van een pijl zet (ELink2DB 1.9.0) ; nullptr : geen. */
+        const char* ArrowGlow(const char* name) {
+            if (std::strcmp(name, "CoopWeapon_NormalArrow") == 0)
+                return nullptr;
+            return std::strcmp(name, "CoopWeapon_BombArrow_A") == 0 ? "Spark" : "ArrowHead";
+        }
+
+        void UpdateGlow(Shown& sh, bool hidden) {
+            if (hidden) {
+                coop::champion_fx::Fade(sh.m_Glow);
+                sh.m_GlowAt = 0;
+                return;
+            }
+            if (coop::champion_fx::Alive(sh.m_Glow) || (sh.m_GlowAt != 0 && s_Frames - sh.m_GlowAt < 30))
+                return;
+            sh.m_GlowAt = s_Frames;
+            const char* const effect = ArrowGlow(sh.m_Name);
+            const auto user = effect != nullptr ? coop::champion_fx::EffectUser(sh.m_Actor) : 0;
+            if (user == 0)
+                return;
+            sh.m_Glow = {};
+            coop::champion_fx::Create(user, effect, sh.m_Glow);
+            static int s_Logs = 0;
+            if (s_Logs++ < 20)
+                Logging.Log("[botw-coop] wapens van de partner : licht %s op %s %s", effect, sh.m_Name, sh.m_Glow.m_Effect != 0 ? "aan" : "mislukt");
+        }
+
         Shown s_Shown[Slots];
-        std::uint64_t s_Frames = 0;
         std::uint64_t s_ArrowFrame = 0;          /* laatste beeld waarop de partner een pijl op de boog had */
+        std::uint64_t s_SlateSeen = 0;           /* idem voor zijn Sheikah Slate */
         std::uint32_t s_BowActions = 0;
         std::uint64_t s_BowShotFrame = 0;
 
         /* Boog van de partner : pees en bladen, zoals het spel ze bij Link beweegt (reeksen uit build_puppet.py). */
         const char* BowSequence() {
             const std::uint8_t told = coop::anim_state::g_Remote.load();
+            const std::uint8_t hold = coop::anim_state::g_RemoteHold.load(std::memory_order_relaxed);
+            /* Elke nieuwe actie : na een schot in de sprong komt de landing vaak in hetzelfde beeld binnen. */
             const std::uint32_t actions = coop::anim_state::g_RemoteActions.load(std::memory_order_acquire);
-            if (actions != s_BowActions) {
-                s_BowActions = actions;
-                if (coop::anim_state::g_RemoteAction.load(std::memory_order_relaxed) == coop::anim_state::ActBowShoot)
+            for (s_BowActions = coop::anim_state::FirstUnread(s_BowActions, actions, 8); s_BowActions != actions; s_BowActions++)
+                if (coop::anim_state::g_RemoteRing[s_BowActions % coop::anim_state::ActionRing].load(std::memory_order_relaxed) == coop::anim_state::ActBowShoot)
                     s_BowShotFrame = s_Frames;
-            }
             if (s_BowShotFrame != 0 && s_Frames - s_BowShotFrame < 12)
                 return "Shoot";
             if (s_ArrowFrame != 0 && s_Frames - s_ArrowFrame < 3)
                 return "Draw";
-            return told == coop::anim_state::Aim || told == coop::anim_state::SneakAim ? "Draw" : "Wait";
+            return told == coop::anim_state::Aim || told == coop::anim_state::SneakAim || hold == coop::anim_state::HoldRideAim
+                || hold == coop::anim_state::HoldAirAim ? "Draw" : "Wait";
         }
         float s_SlateMtx[12] = {};
         std::uint64_t s_SlateFrame = 0;
@@ -992,18 +1003,71 @@ namespace coop::weapons {
         /* Tussen twee volledige metingen : alleen de stand van de al bekende wapens, verder niets bijwerken. */
         std::uint32_t s_ArrowLogs = 0;
 
-        /* Handen van Link : Weapon_L en Weapon_R van zijn model, waar het spel een vastgehouden voorwerp aan hangt. */
-        constexpr const char* HandBones[2] = { "Weapon_L", "Weapon_R" };
+        /* Handen van Link : Weapon_L en Weapon_R van zijn model, waar het spel een vastgehouden voorwerp aan hangt.
+           De derde is zijn riem, alleen voor de Sheikah Slate. */
+        constexpr int Hip = 2, Spots = 3;
+        constexpr const char* HandBones[Spots] = { "Weapon_L", "Weapon_R", "Pod_C" };
         constexpr float HandNear = 0.10f, HandKeep = 0.45f; /* vasthouden : eerst dichtbij, bij een snelle slag loopt het voorwerp iets achter */
-        coop::game::Bone s_LocalHand[2];
-        float s_HandRel[2][12] = {};
-        bool s_HandOk[2] = {};
+        coop::game::Bone s_LocalHand[Spots];
+        float s_HandRel[Spots][12] = {};
+        bool s_HandOk[Spots] = {};
         std::uint8_t s_HandOf[Slots] = {};
         int s_HandLogs = 0;
 
         void ReadHands(std::uintptr_t player) {
-            for (int h = 0; h < 2; h++)
+            for (int h = 0; h < Spots; h++)
                 s_HandOk[h] = coop::game::ReadBone(player, HandBones[h], s_LocalHand[h], s_HandRel[h]);
+        }
+
+        /*
+         * Stand van de Slate aan de riem t.o.v. Pod_C : Item_Conductor.bgparamlist, ShiekerStone (0.125, 0, -0.017 ; draaiing 2, 184,
+         * -3 graden, in de volgorde x, y, z). In de hand zijn die waarden allemaal 0 : precies op Weapon_L, net als een wapen.
+         */
+        constexpr float HipGrip[12] = { -0.9962f, 0.0499f, -0.0714f, 0.125f, 0.0522f, 0.9981f, -0.0312f, 0.0f, 0.0698f, -0.0348f, -0.9970f, -0.017f };
+
+        constexpr std::uint64_t SlateSettleUs = 250000;
+
+        /* Waar hangt Links eigen Slate : 1 linkerhand, 3 riem, 0 ergens anders (op een toren, onderweg van riem naar hand). */
+        std::uint8_t SlateSpot(const Pose& p) {
+            std::uint8_t spot = 0;
+            float off[12] = {};
+            if (p.m_Crc != 0) {
+                const bool kept = s_HandOf[SlateSlot] == 1;
+                const auto at = [&](int bone, const float* grip, float near, float turn) {
+                    if (!s_HandOk[bone])
+                        return false;
+                    float want[12];
+                    Compose(s_HandRel[bone], grip, want);
+                    Relative(want, p.m_Rel, off);
+                    return off[3] * off[3] + off[7] * off[7] + off[11] * off[11] < near * near && off[0] + off[5] + off[10] > turn;
+                };
+                constexpr float Same[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+                /* Bij rennen loopt de gelezen bot een beeld achter, dus ruim ; de draaiing houdt hand en riem uit elkaar. */
+                if (at(0, Same, kept ? 0.30f : HandNear, kept ? 2.0f : 2.8f))
+                    spot = 1;
+                else if (at(Hip, HipGrip, 0.20f, 2.4f))
+                    spot = Hip + 1;
+            }
+            /* Pas wisselen als de nieuwe plek een kwart seconde klopt : in het voetstuk van een toren komt de hand elke paar seconden
+               even langs de Slate (gemeten 22-12-2026, 0,15 s). Echt weg telt meteen. */
+            static std::uint8_t s_Next = 0;
+            static std::uint64_t s_NextSinceUs = 0;
+            const std::uint64_t nowUs = coop::clock::NowUs();
+            if (spot == s_HandOf[SlateSlot] || spot != s_Next) {
+                s_Next = spot;
+                s_NextSinceUs = nowUs;
+            }
+            if (spot != s_HandOf[SlateSlot] && p.m_Crc != 0 && nowUs - s_NextSinceUs < SlateSettleUs)
+                return s_HandOf[SlateSlot];
+            if (spot != s_HandOf[SlateSlot]) {
+                static int s_Logs = 0;
+                if (s_Logs++ < 60)
+                    Logging.Log("[botw-coop] wapens : Sheikah Slate nu %s ; verschil (%.2f, %.2f, %.2f) m, assen %.2f %.2f %.2f",
+                        spot == 1 ? "in de linkerhand" : spot != 0 ? "aan de riem" : p.m_Crc != 0 ? "los" : "weg", static_cast<double>(off[3]),
+                        static_cast<double>(off[7]), static_cast<double>(off[11]), static_cast<double>(off[0]), static_cast<double>(off[5]), static_cast<double>(off[10]));
+            }
+            s_HandOf[SlateSlot] = spot;
+            return spot;
         }
 
         std::uint8_t HandOf(int slot, const Pose& p, const char* name) {
@@ -1017,7 +1081,7 @@ namespace coop::weapons {
                     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
                     const bool kept = s_HandOf[slot] == h + 1;
                     if (d < best && d < (kept ? HandKeep : HandNear)) {
-                        /* De Slate ligt gedraaid in de hand : die houdt zijn eigen stand (m_Rel). */
+                        /* Iets dat gedraaid langs de hand komt hangt er niet aan : dat houdt zijn eigen stand (m_Rel). */
                         float off[12];
                         Relative(s_HandRel[h], p.m_Rel, off);
                         if (!kept && off[0] + off[5] + off[10] < 2.8f)
@@ -1075,13 +1139,35 @@ namespace coop::weapons {
 #endif
         }
 
-        bool s_ArrowKept = false; /* deze ronde gezien */
+        /*
+         * Een boog die meer pijlen tegelijk schiet zet ze alle klaar : een in de trekhand, de rest onzichtbaar en dwars in Links lijf
+         * (gemeten 23-12-2026 : 0,2 m naast zijn as, vaste stand). Alleen de pijl het dichtst bij de trekhand telt.
+         */
+        struct FastCtx {
+            const float* m_Link;
+            float m_Draw[3];
+            std::uintptr_t m_Arrow;
+            float m_ArrowDist;
+        };
+
+        /* Plek van Links trekhand (Weapon_R) in de wereld, na ReadHands ; onbekend : Link zelf. */
+        void DrawHand(const float link[12], float out[3]) {
+            float hand[12];
+            Compose(link, s_HandRel[1], hand);
+            for (int i = 0; i < 3; i++)
+                out[i] = s_HandOk[1] ? hand[i * 4 + 3] : link[i * 4 + 3];
+        }
 
         bool FastSlot(const coop::game::ActorInfo& info, void* user) {
-            const float* link = static_cast<const float*>(user);
+            auto& ctx = *static_cast<FastCtx*>(user);
+            const float* link = ctx.m_Link;
             if (IsArrowName(info.m_Name)) {
-                if (info.m_HashId == 0 && !s_ArrowKept && Aiming() && (s_SlotActor[ArrowSlot] == 0 || s_SlotActor[ArrowSlot] == info.m_Actor))
-                    s_ArrowKept = TakeArrow(info.m_Actor, info.m_Name, link);
+                const float dx = info.m_Pos[0] - ctx.m_Draw[0], dy = info.m_Pos[1] - ctx.m_Draw[1], dz = info.m_Pos[2] - ctx.m_Draw[2];
+                const float d = dx * dx + dy * dy + dz * dz;
+                if (info.m_HashId == 0 && d < 3.0f * 3.0f && (ctx.m_Arrow == 0 || d < ctx.m_ArrowDist)) {
+                    ctx.m_Arrow = info.m_Actor;
+                    ctx.m_ArrowDist = d;
+                }
                 return false;
             }
             for (int k = 0; k < Slots; k++) {
@@ -1093,9 +1179,10 @@ namespace coop::weapons {
                 p.m_Crc = s_Sent[k].m_Crc;
                 Relative(link, m, p.m_Rel);
                 const float x = p.m_Rel[3], y = p.m_Rel[7], z = p.m_Rel[11];
-                const float reach = k == SlateSlot ? SlateReach : MaxFlat;
-                if (y >= -0.2f && y <= MaxHeight && x * x + z * z <= reach * reach) {
-                    p.m_Hand = HandOf(k, p, info.m_Name);
+                const bool slate = k == SlateSlot;
+                const float reach = slate ? SlateReach : MaxFlat;
+                if (y >= (slate ? SlateMin : -0.2f) && y <= (slate ? SlateMax : MaxHeight) && x * x + z * z <= reach * reach) {
+                    p.m_Hand = slate ? SlateSpot(p) : HandOf(k, p, info.m_Name);
                     g_Local[k].Write(p);
                 }
             }
@@ -1109,10 +1196,12 @@ namespace coop::weapons {
                 return;
             float link[12];
             coop::game::GetActorMtx(st.m_PlayerActor, link);
-            s_ArrowKept = false;
             ReadHands(st.m_PlayerActor);
-            coop::game::ForEachListedActor(FastSlot, link);
-            if (!s_ArrowKept)
+            FastCtx ctx {};
+            ctx.m_Link = link;
+            DrawHand(link, ctx.m_Draw);
+            coop::game::ForEachListedActor(FastSlot, &ctx);
+            if (!Aiming() || ctx.m_Arrow == 0 || !TakeArrow(ctx.m_Arrow, coop::game::GetActorName(ctx.m_Arrow), link))
                 DropArrow(); /* geschoten of weggestopt */
         }
 
@@ -1200,6 +1289,8 @@ namespace coop::weapons {
 
         NearCtx near {};
         std::memcpy(near.m_Pos, st.m_Pos, sizeof(near.m_Pos));
+        ReadHands(st.m_PlayerActor);
+        DrawHand(link, near.m_Draw);
         coop::game::ForEachListedActor(CollectNear, &near);
 
         /* Op een voertuig, zwevend of op het schild ligt Links oorsprong op heuphoogte of staat hij op het schild
@@ -1216,7 +1307,7 @@ namespace coop::weapons {
             coop::game::GetActorMtx(near.m_Slate, m);
             Relative(link, m, slate.m_Rel);
             const float x = slate.m_Rel[3], y = slate.m_Rel[7], z = slate.m_Rel[11];
-            if (y >= -0.2f && y <= MaxHeight && x * x + z * z <= SlateReach * SlateReach)
+            if (y >= SlateMin && y <= SlateMax && x * x + z * z <= SlateReach * SlateReach)
                 slate.m_Crc = Crc32(SlateActor);
         }
         if (slate.m_Crc != s_Sent[SlateSlot].m_Crc && s_LocalLogs++ < 40)
@@ -1224,8 +1315,7 @@ namespace coop::weapons {
         s_Sent[SlateSlot] = slate;
         s_SlotActor[SlateSlot] = slate.m_Crc != 0 ? near.m_Slate : 0;
         std::strncpy(s_SentNames[SlateSlot], slate.m_Crc != 0 ? SlateActor : "", sizeof(s_SentNames[0]) - 1);
-        ReadHands(st.m_PlayerActor);
-        slate.m_Hand = HandOf(SlateSlot, slate, SlateActor);
+        slate.m_Hand = SlateSpot(slate);
         g_Local[SlateSlot].Write(slate);
 #if defined(COOP_TEST_SPAWN)
         g_Remote[SlateSlot].Write(slate);
@@ -1475,7 +1565,7 @@ namespace coop::weapons {
     }
 
     void OnFramePuppet(std::uintptr_t puppet, const float puppetMtx[12]) {
-        static coop::game::Bone s_PuppetHand[2];
+        static coop::game::Bone s_PuppetHand[Spots];
         s_Frames++;
         RemoveOrphans();
         bool listed[Slots];
@@ -1488,22 +1578,26 @@ namespace coop::weapons {
             if (sh.m_Actor != 0 && !listed[s]) {
                 Logging.Log("[botw-coop] wapens van de partner : object %d (%s) vernietigd door het spel, wordt opnieuw gemaakt", s, sh.m_Name);
                 sh.m_Actor = 0;
+                sh.m_Glow = {};
+                sh.m_GlowAt = 0;
                 sh.m_State = SlotState::Idle;
             }
 
             Pose want = g_Remote[s].Read();
-            /* Pijl : bij elk schot opnieuw maken kost een halve seconde, dus blijft hij een halve minuut onzichtbaar klein bestaan. */
+            /* Pijl en Slate : opnieuw maken kost een halve seconde en soms zeven, dus blijven ze een halve minuut onzichtbaar klein bestaan. */
             bool hidden = false;
-            if (s == ArrowSlot) {
+            if (s == ArrowSlot || s == SlateSlot) {
+                std::uint64_t& seen = s == ArrowSlot ? s_ArrowFrame : s_SlateSeen;
                 if (want.m_Crc != 0)
-                    s_ArrowFrame = s_Frames;
-                else if (sh.m_Crc != 0 && s_Frames - s_ArrowFrame < 900) {
+                    seen = s_Frames;
+                else if (sh.m_Crc != 0 && s_Frames - seen < 900) {
                     hidden = true;
                     want.m_Crc = sh.m_Crc;
                 }
             }
             if (want.m_Crc != sh.m_Crc) {
                 if (sh.m_Actor != 0) {
+                    coop::champion_fx::Fade(sh.m_Glow);
                     coop::game::DeleteActor(sh.m_Actor);
                     Logging.Log("[botw-coop] wapens van de partner : object %d (%s) verwijderd", s, sh.m_Name);
                 }
@@ -1571,12 +1665,17 @@ namespace coop::weapons {
                         float held[12];
                         const int h = want.m_Hand - 1;
                         if (h >= 0 && coop::game::ReadBone(puppet, HandBones[h], s_PuppetHand[h], held)) {
+                            if (h == Hip) {
+                                float hung[12];
+                                Compose(held, HipGrip, hung);
+                                std::memcpy(held, hung, sizeof(held));
+                            }
                             Compose(puppetMtx, held, world);
                             static bool s_Said = false;
                             if (!s_Said) {
                                 s_Said = true;
                                 Logging.Log("[botw-coop] wapens van de partner : %s hangt in zijn %s (%.2f, %.2f, %.2f)", sh.m_Name,
-                                    h == 0 ? "linkerhand" : "rechterhand", static_cast<double>(held[3]), static_cast<double>(held[7]), static_cast<double>(held[11]));
+                                    h == 0 ? "linkerhand" : h == Hip ? "riem" : "rechterhand", static_cast<double>(held[3]), static_cast<double>(held[7]), static_cast<double>(held[11]));
                             }
                         } else
                             Compose(puppetMtx, want.m_Rel, world);
@@ -1589,7 +1688,9 @@ namespace coop::weapons {
                         }
                     }
                     coop::game::SetActorMtx(sh.m_Actor, world);
-                    if (s == SlateSlot) {
+                    if (s == ArrowSlot)
+                        UpdateGlow(sh, hidden);
+                    if (s == SlateSlot && !hidden) {
                         std::memcpy(s_SlateMtx, world, sizeof(world));
                         s_SlateFrame = s_Frames;
                     }
@@ -1598,6 +1699,8 @@ namespace coop::weapons {
             }
         }
     }
+
+    const char* NockedArrow() { return s_Sent[ArrowSlot].m_Crc != 0 ? s_SentNames[ArrowSlot] : nullptr; }
 
     bool PuppetSlate(float out[12]) {
         if (s_SlateFrame == 0 || s_SlateFrame != s_Frames)
@@ -1635,8 +1738,10 @@ namespace coop::weapons {
             RefreshListed(listed);
         for (int s = 0; s < Slots; s++) {
             Shown& sh = s_Shown[s];
-            if (sh.m_Actor != 0 && deleteActors && listed[s])
+            if (sh.m_Actor != 0 && deleteActors && listed[s]) {
+                coop::champion_fx::Fade(sh.m_Glow);
                 coop::game::DeleteActor(sh.m_Actor);
+            }
             if (sh.m_Actor != 0)
                 Logging.Log("[botw-coop] wapens van de partner : object %d (%s) %s", s, sh.m_Name,
                     deleteActors && listed[s] ? "weggehaald" : "vergeten");

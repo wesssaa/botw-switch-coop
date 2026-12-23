@@ -93,6 +93,21 @@ namespace coop::saves {
        copie au plus max nouveaux candidats depuis le dernier appel (fil reseau). */
     int TakeSettleCandidates(Marker* out, int max);
 
+    /*
+     * Kenmerk van de Koroks die opnieuw begonnen zijn (korok_reset.hpp), per spelstand, vastgelegd zoals de markeringen.
+     * load : gaat omhoog bij elke geladen spelstand. SetKorokMark weigert als er sinds die load weer een geladen is.
+     */
+    std::uint32_t KorokMark(std::uint32_t& load);
+    bool SetKorokMark(std::uint32_t mark, std::uint32_t load);
+
+    /*
+     * Questbeloningen die nog niet in de tas pasten (quest_share.cpp), ook per spelstand : de vlag van de stap staat er al,
+     * dus zonder dit was de beloning weg zodra het spel sloot. Vlag << 32 | CRC32 van de naam ; hooguit MaxOwed.
+     */
+    constexpr int MaxOwed = 16;
+    void SetOwed(const std::uint64_t* keys, int count);
+    int ReadOwed(std::uint64_t (&out)[MaxOwed]);
+
     /* Copie le dernier rapport s'il n'a pas encore ete envoye (fil reseau). */
     bool TakeLoadReport(LoadReport& out);
 

@@ -48,7 +48,31 @@ namespace coop::map_arrow {
         m[5] = t.m_Cos * h;
     }
 
+    /* De minimap draait mee met de camera (boven = waar de camera heen kijkt), de grote kaart niet (boven = noord). Stand op
+       het scherm van een richting in de wereld, met `up` de richting die boven ligt. */
+    constexpr Turn OnScreen(const Turn& world, const Turn& up) {
+        return { world.m_Cos * up.m_Cos + world.m_Sin * up.m_Sin, world.m_Sin * up.m_Cos - world.m_Cos * up.m_Sin };
+    }
+
+    /* Punt aan de rand : zoveel schuift hij bij het tekenen nog naar buiten, in eenheden van het scherm (1280 breed). Het
+       spel tekent een stempel voorbij ~158 m niet meer ; op 152 m ligt zijn midden 3 eenheden binnen de rand (gemeten
+       23-12-2026). Zo ligt de rand precies door het midden van de punt. */
+    constexpr float EdgePush = 3.0f;
+
+    /* Zelfde matrix : alleen de plaats, `outward` is de stand op het scherm van Link naar de partner. */
+    constexpr void Push(float m[12], const Turn& outward) {
+        m[3] -= outward.m_Sin * EdgePush;
+        m[7] += outward.m_Cos * EdgePush;
+    }
+
     void Install();
+
+    /* Elk beeld (map_marker) : wat er boven ligt. minimap : de richting van de camera, anders het noorden. */
+    void SetUp(bool minimap);
+
+    /* Elk beeld (map_marker) : onze stempel met de punt aan de rand en de richting (x, z) van Link naar de partner.
+       In plaats van Set. */
+    void SetEdge(std::uintptr_t stamp, float x, float z);
 
     /* Elk beeld (map_marker) : onze stempel met de pijl (0 : geen) en de richting van de partner. */
     void Set(std::uintptr_t stamp, float forwardX, float forwardZ);

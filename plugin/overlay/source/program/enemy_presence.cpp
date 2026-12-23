@@ -477,6 +477,13 @@ namespace coop::enemy_presence {
         }
     }
 
+    bool IsCopy(std::uintptr_t actor) {
+        for (const Copy& c : s_Copies)
+            if ((c.m_Role == Role::Copy || c.m_Role == Role::Leaving) && c.m_Actor == actor && SameActor(c, actor))
+                return true;
+        return false;
+    }
+
     bool Number(coop::game::ActorInfo& info) {
         if (info.m_HashId != 0)
             return false;

@@ -276,7 +276,7 @@ namespace coop::session {
 #endif
 
     /* Identifiant attribue par le relais (0 tant que non connecte). */
-    inline int g_LocalId = 0;
+    inline std::atomic<int> g_LocalId { 0 }; /* de netwerkdraad schrijft, de speldraad leest */
 
     inline RemotePlayer g_Remote;
 

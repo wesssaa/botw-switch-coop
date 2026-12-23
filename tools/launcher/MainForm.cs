@@ -42,7 +42,7 @@ public sealed class MainForm : Form
     readonly FlatButton _hostBtn = new() { Kind = FlatButton.Kinds.Segment, Text = L.T("Ik host", "I'm hosting") };
     readonly FlatButton _guestBtn = new() { Kind = FlatButton.Kinds.Segment, Text = L.T("Ik join een vriend", "I'm joining a friend") };
     readonly FlatButton _duoBtn = new() { Kind = FlatButton.Kinds.Segment, Text = L.T("Met z'n tweeën op deze pc", "Two players on this PC") };
-    readonly InputBox _relayAddr = new() { Placeholder = L.T("Adres van de host, bv. ••.••.••.••", "Host address, e.g. ••.••.••.••") };
+    readonly InputBox _relayAddr = new() { Placeholder = L.T("Adres van de host, bv. 26.x.x.x", "Host address, e.g. 26.x.x.x") };
     readonly Label _hostInfo = new() { AutoSize = false, ForeColor = Theme.Muted };
     // Oogje achter "Jouw adres": het eigen IP-adres staat verkort in beeld tot je het even toont.
     readonly EyeToggle _ownEye = new();
@@ -52,6 +52,10 @@ public sealed class MainForm : Form
     int _hostInfoMaxWidth;
     readonly FlatButton _testBtn = new() { Text = L.T("Testen", "Test") };
     readonly FlatButton _testmaatBtn = new() { Text = L.T("Testmaat erbij", "Add test buddy") };
+    // Elkaar kunnen raken: alleen de host kiest, dus bij de gast staat er alleen een regel uitleg.
+    readonly BigCheck _friendlyFire = new() { Label = L.T("Elkaar kunnen raken", "Hitting each other") };
+    readonly Label _friendlyNote = new() { AutoSize = false, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleLeft };
+    bool _relayFriendlyFire;   // waarmee de server nu draait
     readonly InputBox _password = new() { Placeholder = L.T("Optioneel (beide gelijk)", "Optional (same for both)") };
     readonly InputBox _nickname = new() { Placeholder = L.T("Naam die je vriend ziet", "Name your friend sees") };
     readonly DarkCombo _profile = new();
@@ -94,13 +98,12 @@ public sealed class MainForm : Form
     readonly BigCheck _durability = new() { Label = L.T("Onbreekbare wapens", "Unbreakable weapons") };
     readonly CheckBox _immediate = new()
     {
-        Text = L.T("Eden: Vulkan Immediate-presentatie tijdens het spel (vloeiender; je eigen instelling komt daarna terug)", "Eden: Vulkan Immediate presentation while playing (smoother; your own setting comes back afterwards)"),
+        Text = L.T("Eden: Vulkan Immediate-presentatie tijdens het spel (vloeiender; je eigen instelling komt daarna terug)", "Eden: Vulkan Immediate presentation while playing (smoother; your own setting returns after)"),
         ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat, AutoSize = true,
     };
     bool _loadingForm;
     readonly FlatButton _partnerHud = new() { Text = L.T("Samenspel…", "Co-op options…") };
     readonly FlatButton _performance = new() { Text = L.T("Prestaties…", "Performance…") };
-    readonly FlatButton _experiments = new() { Text = L.T("Proeffuncties…", "Experimental…") };
     readonly FlatButton _newGame = new() { Text = L.T("Nieuw co-op-spel…", "New co-op game…") };
     readonly FlatButton _shortcut = new() { Text = L.T("Snelkoppeling", "Shortcut") };
     readonly FlatButton _controlsGuide = new() { Text = L.T("Besturing…", "Controls…") };
@@ -109,8 +112,8 @@ public sealed class MainForm : Form
     readonly FlatButton _devBtn = new() { Kind = FlatButton.Kinds.Ghost };
     readonly FlatButton _back = new() { Kind = FlatButton.Kinds.Primary, Text = L.T("Opslaan", "Save"), Radius = 10 };
     // Taalschakelaar NL/EN (onderaan): bij wisselen wordt het venster opnieuw opgebouwd in de andere taal.
-    readonly FlatButton _langNl = new() { Kind = FlatButton.Kinds.Segment, Text = "NL" };
-    readonly FlatButton _langEn = new() { Kind = FlatButton.Kinds.Segment, Text = "EN" };
+    readonly FlatButton _langNl = new() { Kind = FlatButton.Kinds.Segment, Text = "Nederlands" };
+    readonly FlatButton _langEn = new() { Kind = FlatButton.Kinds.Segment, Text = "English" };
 
     /// <summary>Waar als het venster sloot om in een andere taal terug te komen (Program.cs bouwt het opnieuw).</summary>
     public bool RestartForLanguage { get; private set; }
@@ -148,10 +151,8 @@ public sealed class MainForm : Form
         _duoBtn.Join = FlatButton.Joins.Right;
         _langNl.Join = FlatButton.Joins.Left;
         _langEn.Join = FlatButton.Joins.Right;
-        // IP-adres en wachtwoord: verborgen zoals een wachtwoord, met een oogje om ze even te tonen (streamen).
-        // Het adres van de host is nooit te zien, ook niet even (plakken en « Testen » volstaan).
-        _relayAddr.Secret = true;
-        _relayAddr.CanReveal = false;
+        // Wachtwoord verborgen, met een oogje om het even te tonen (streamen). Het adres van de host dat je zelf invult, is altijd
+        // gewoon leesbaar (wens van de gebruiker, 23-12-2026); in logboek en meldingen blijft het verkort (Privacy).
         _password.Secret = true;
         ForeColor = Theme.Text;
         Font = Theme.Font(10f);
@@ -176,7 +177,7 @@ public sealed class MainForm : Form
         _busyButtons.AddRange(new Control[]
         {
             _play, _openRyujinx, _install, _uninstall, _rollback, _back, _langNl, _langEn, _hostBtn, _guestBtn, _duoBtn, _testBtn,
-            _durability, _profile, _partnerHud, _experiments, _newGame, _performance, _packLogs, _devBtn,
+            _durability, _friendlyFire, _profile, _partnerHud, _newGame, _performance, _packLogs, _devBtn,
         });
 
         // Profiel van een eerdere co-op-sessie nog niet teruggezet (launcher was dicht): nu doen.
@@ -190,7 +191,8 @@ public sealed class MainForm : Form
         _langEn.Click += (_, _) => SwitchLanguage(L.English);
         _packLogs.Click += (_, _) => PackLogs();
         // « Bijwerken » kijkt ook of er online een nieuwere versie is, ook na een eerdere Nee.
-        _install.Click += async (_, _) => { if (!await OfferGitHubUpdate(again: true)) await Busy(InstallAsync); };
+        // Zonder modarchief haalt InstallAsync het zelf op: dan niet eerst nog een vraag.
+        _install.Click += async (_, _) => { if (_zipVersion == null || !await OfferGitHubUpdate(again: true)) await Busy(InstallAsync); };
         _play.Click += async (_, _) => { await Busy(PlayAsync); await UpdateIfWanted(); };
         _openRyujinx.Click += async (_, _) => { await Busy(() => PlayAsync(openGui: true)); await UpdateIfWanted(); };
         _uninstall.Click += (_, _) => Uninstall();
@@ -205,6 +207,8 @@ public sealed class MainForm : Form
         _copyAddr.Click += (_, _) => CopyOwnAddress();
         HandleCreated += (_, _) => Theme.DarkTitleBar(Handle);
         Shown += async (_, _) => await OnShownAsync();
+        // Ryujinx net gesloten of een eigen vraag net weg: misschien kan het profiel nu gekozen worden.
+        Activated += (_, _) => BeginInvoke(OfferProfile);
         _testmaatBtn.Click += (_, _) => ToggleTestmaat();
         // Jouw naam meteen bewaren, ook zonder op « Spelen » te klikken (gebruiker 21-12-2026: "elke keer als je
         // opnieuw opstart" moest de naam opnieuw).
@@ -241,7 +245,7 @@ public sealed class MainForm : Form
         FormClosed += (_, _) => saveTimer.Dispose();
         // Testmaat: stoppen als de server of het spel stopt, en de knop bijwerken.
         var testmaatTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        testmaatTimer.Tick += (_, _) => { WatchTestmaat(); WatchPartnerMod(); };
+        testmaatTimer.Tick += (_, _) => { WatchTestmaat(); WatchPartnerMod(); UpdateFriendlyFire(); };
         testmaatTimer.Start();
         FormClosed += (_, _) => testmaatTimer.Dispose();
 
@@ -291,13 +295,13 @@ public sealed class MainForm : Form
         left.SetBounds(S(24), S(8), S(cardW), S(352));
         _mainPage.Controls.Add(left);
 
-        _status.SetBounds(S(22), S(18), S(inner), S(28));
+        _status.SetBounds(S(22), S(12), S(inner), S(28));
         left.Controls.Add(_status);
 
         _durability.BackColor = left.BackColor;
         left.Controls.Add(_durability);
         var durSize = _durability.Measure();
-        _durability.Bounds = new Rectangle(S(22 + inner) - durSize.Width, S(70) + (S(42) - durSize.Height) / 2, durSize.Width, durSize.Height);
+        _durability.Bounds = new Rectangle(S(22 + inner) - durSize.Width, S(48) + (S(42) - durSize.Height) / 2, durSize.Width, durSize.Height);
         _durability.BringToFront();
         _durability.CheckedChanged += (_, _) =>
         {
@@ -308,50 +312,65 @@ public sealed class MainForm : Form
         };
         // Rolkeuze: drie aaneengesloten segmenten, links uitgelijnd; rechts ernaast het vinkje voor wapens.
         int roleTotal = S(inner) - durSize.Width - S(24), roleW = roleTotal / 3;
-        _hostBtn.SetBounds(S(22), S(70), roleW, S(42));
-        _guestBtn.SetBounds(S(22) + roleW, S(70), roleW, S(42));
-        _duoBtn.SetBounds(S(22) + 2 * roleW, S(70), roleTotal - 2 * roleW, S(42));
+        _hostBtn.SetBounds(S(22), S(48), roleW, S(42));
+        _guestBtn.SetBounds(S(22) + roleW, S(48), roleW, S(42));
+        _duoBtn.SetBounds(S(22) + 2 * roleW, S(48), roleTotal - 2 * roleW, S(42));
         new ToolTip().SetToolTip(_durability, "Infinite Durability");
-        _relayAddr.SetBounds(S(22), S(132), S(inner - 122), S(38));
-        _testBtn.SetBounds(S(22 + inner - 114), S(132), S(114), S(38));
+        _relayAddr.SetBounds(S(22), S(102), S(inner - 122), S(38));
+        _testBtn.SetBounds(S(22 + inner - 114), S(102), S(114), S(38));
         left.Controls.Add(_testBtn);
         // « Testmaat erbij » (alleen bij « Ik host »): rechts op de rij van het eigen adres.
-        _testmaatBtn.SetBounds(S(22 + inner - 160), S(132), S(160), S(38));
+        _testmaatBtn.SetBounds(S(22 + inner - 160), S(102), S(160), S(38));
         left.Controls.Add(_testmaatBtn);
         new ToolTip().SetToolTip(_testmaatBtn, L.T("Een nep-tweede-speler (de testmaat) doet mee op je eigen server. Alleen als je nog alleen speelt. Klik eerst op « Spelen ». Logboek: testmaat.log",
             "A fake second player (the test buddy) joins your own server. Only while you are still playing alone. Click « Play » first. Log: testmaat.log"));
-        _hostInfo.SetBounds(S(24), S(128), S(inner - 2 - 150), S(46));
+        _hostInfo.SetBounds(S(24), S(98), S(inner - 2 - 150), S(46));
         _hostInfoMaxWidth = _hostInfo.Width;
         _hostInfo.BackColor = left.BackColor;
-        _ownEye.SetBounds(S(22 + inner - 38), S(128 + 7), S(38), S(32));
+        _ownEye.SetBounds(S(22 + inner - 38), S(98 + 7), S(38), S(32));
         _ownEye.BackColor = left.BackColor;
         left.Controls.Add(_ownEye);
-        _copyAddr.SetBounds(0, S(128 + 8), S(96), S(30));
+        _copyAddr.SetBounds(0, S(98 + 8), S(96), S(30));
         _copyAddr.Font = Theme.Display(9.5f);
         left.Controls.Add(_copyAddr);
         _hostInfo.Font = Theme.Font(9.5f);
         _hostInfo.TextAlign = ContentAlignment.MiddleLeft;
         left.Controls.AddRange(new Control[] { _hostBtn, _guestBtn, _duoBtn, _relayAddr, _hostInfo });
 
+        // Elkaar kunnen raken: schakelaar met uitleg ernaast (UpdateFriendlyFire).
+        _friendlyFire.BackColor = left.BackColor;
+        _friendlyNote.BackColor = left.BackColor;
+        _friendlyNote.Font = Theme.Font(9.5f);
+        left.Controls.AddRange(new Control[] { _friendlyFire, _friendlyNote });
+        _friendlyFire.Bounds = new Rectangle(new Point(S(22), S(149)), _friendlyFire.Measure());
+        new ToolTip { AutoPopDelay = 20000 }.SetToolTip(_friendlyFire, L.T("Uit: zwaard, pijlen, bommen, de motor en je paard doen elkaar niets. Aan: jullie kunnen elkaar raken.", "Off: swords, arrows, bombs, the motorcycle and your horse do nothing to each other. On: you can hit each other."));
+        _friendlyFire.CheckedChanged += (_, _) =>
+        {
+            UpdateFriendlyFire();
+            if (_loadingForm) return;
+            _s.FriendlyFire = _friendlyFire.Checked;
+            _s.Save();
+        };
+
         // Drie kolommen: wachtwoord, naam, Ryujinx-profiel.
         const int gap = 12, col = (inner - 2 * gap) / 3;  // 204
         int x1 = 22, x2 = x1 + col + gap, x3 = x2 + col + gap;
-        Caption(L.T("Wachtwoord van het spel", "Game password"), left, S(x1 + 2), S(182), S(col));
-        _password.SetBounds(S(x1), S(204), S(col), S(38));
-        Caption(L.T("Jouw naam", "Your name"), left, S(x2 + 2), S(182), S(col));
-        _nickname.SetBounds(S(x2), S(204), S(col), S(38));
+        Caption(L.T("Wachtwoord van het spel", "Game password"), left, S(x1 + 2), S(190), S(col));
+        _password.SetBounds(S(x1), S(211), S(col), S(38));
+        Caption(L.T("Jouw naam", "Your name"), left, S(x2 + 2), S(190), S(col));
+        _nickname.SetBounds(S(x2), S(211), S(col), S(38));
         _nickname.Box.MaxLength = 24;
-        Caption(L.T("Ryujinx-profiel voor co-op", "Ryujinx profile for co-op"), left, S(x3 + 2), S(182), S(inner + 22 - x3));
+        Caption(L.T("Ryujinx-profiel voor co-op", "Ryujinx profile for co-op"), left, S(x3 + 2), S(190), S(inner + 22 - x3));
         _profile.ItemHeight = S(34);
         _profile.DropDownWidth = S(260);
-        _profile.Bounds = new Rectangle(S(x3), S(204), S(inner + 22 - x3), S(38));
+        _profile.Bounds = new Rectangle(S(x3), S(211), S(inner + 22 - x3), S(38));
         left.Controls.AddRange(new Control[] { _password, _nickname, _profile });
 
         _play.Font = Theme.Display(17f);
         const int sideW = (inner - 24) * 3 / 10, playW = inner - 24 - 2 * sideW;
-        _play.SetBounds(S(22), S(260), S(playW), S(56));
-        _openRyujinx.SetBounds(S(22 + playW + 12), S(260), S(sideW), S(56));
-        _install.SetBounds(S(22 + playW + 12 + sideW + 12), S(260), S(inner - playW - sideW - 24), S(56));
+        _play.SetBounds(S(22), S(262), S(playW), S(56));
+        _openRyujinx.SetBounds(S(22 + playW + 12), S(262), S(sideW), S(56));
+        _install.SetBounds(S(22 + playW + 12 + sideW + 12), S(262), S(inner - playW - sideW - 24), S(56));
         left.Controls.AddRange(new Control[] { _play, _openRyujinx, _install });
 
         _bar.SetBounds(S(22), S(326), S(inner), S(4));
@@ -386,14 +405,11 @@ public sealed class MainForm : Form
         _devBtn.Click += (_, _) => ConfigureDeveloperMode();
         UpdateDevButton();
         card.Controls.Add(_devBtn);
-        // Proeffuncties: ernaast, want de rijen eronder zijn vol.
-        _experiments.SetBounds(S(cardW - 22 - 200 - 12 - 180), S(14), S(180), S(30));
-        _experiments.Click += (_, _) => { ReadForm(); Experiments.Show(this, _s, S); };
-        card.Controls.Add(_experiments);
-        _newGame.SetBounds(S(cardW - 22 - 200 - 2 * (12 + 180)), S(14), S(180), S(30));
+        // Ernaast, want de rijen eronder zijn vol.
+        _newGame.SetBounds(S(cardW - 22 - 200 - 12 - 180), S(14), S(180), S(30));
         _newGame.Click += async (_, _) => await NewCoopGame();
         card.Controls.Add(_newGame);
-        _shortcut.SetBounds(S(cardW - 22 - 200 - 3 * (12 + 180)), S(14), S(180), S(30));
+        _shortcut.SetBounds(S(cardW - 22 - 200 - 2 * (12 + 180)), S(14), S(180), S(30));
         _shortcut.Click += (_, _) => MakeShortcut();
         card.Controls.Add(_shortcut);
         var hint = new Label
@@ -402,10 +418,10 @@ public sealed class MainForm : Form
                 "Your files stay on this PC: the mod is built from your own copy of the game. The emulator (Ryujinx or Eden) must already have your keys (prod.keys)."),
             ForeColor = Theme.Muted, BackColor = card.BackColor, AutoSize = false, Font = Theme.Font(9.5f),
         };
-        hint.SetBounds(S(24), S(50), S(cardW - 48), S(22));
+        hint.SetBounds(S(24), S(48), S(cardW - 48), S(21));
         card.Controls.Add(hint);
 
-        int y = S(74);
+        int y = S(69);
         AddPathRow(card, cardW, "Emulator", _ryujinx, L.T("Ryujinx of Eden|Ryujinx.exe;Ryujinx.Ava.exe;eden.exe|Programma|*.exe", "Ryujinx or Eden|Ryujinx.exe;Ryujinx.Ava.exe;eden.exe|Program|*.exe"), OnRyujinxPicked, ref y);
         var getRyujinx = new FlatButton { Text = L.T("Ophalen / bijwerken", "Get / update") };
         _ryujinx.Width -= S(180 + 10);
@@ -423,7 +439,7 @@ public sealed class MainForm : Form
             box.Font = Theme.Font(9.5f);
             box.FlatAppearance.BorderColor = Theme.Border;
             box.FlatAppearance.CheckedBackColor = Theme.Surface2;
-            box.Location = new Point(S(24), y - S(4) + S(22) * row++);
+            box.Location = new Point(S(24), y + S(3) + S(22) * row++);
             card.Controls.Add(box);
         }
         _partnerHud.SetBounds(S(cardW - 22 - 180), y + S(8), S(180), S(30));
@@ -576,18 +592,10 @@ public sealed class MainForm : Form
         Add(L.T("Verticale positie (%)", "Vertical position (%)"), y, L.T("Waar het paneel staat: 0 = boven, 100 = onder.", "Where the panel sits: 0 = top, 100 = bottom."));
         Add(L.T("Dekking (%)", "Opacity (%)"), opacity, L.T("Hoe doorzichtig het paneel is: 100 = helemaal niet.", "How see-through the panel is: 100 = not at all."));
         Add(L.T("Gesprekken met personages", "Conversations with characters"), dialogue, L.T("Praat een van jullie met een personage: ieder apart, de ander krijgt een uitnodiging om mee te luisteren, of de ander luistert vanzelf mee.", "When one of you talks to a character: each on their own, the other gets an invitation to listen in, or the other listens in automatically."));
-        var friendlyFire = new CheckBox { Checked = _s.FriendlyFire };
-        var shareArmor = new CheckBox { Checked = _s.ShareArmor };
-        // Alleen de host kiest; bij de gast staat het er dus niet.
-        if (CurrentRole != Role.Guest)
-            Add(L.T("Elkaar kunnen raken (jij kiest als host voor allebei)", "Players can hit each other (you, the host, decide for both)"), friendlyFire, L.T("Uit: zwaard, pijlen, bommen, de motor en je paard doen elkaar niets. Aan: jullie kunnen elkaar raken. Jouw keuze geldt voor jullie allebei; je vriend kan dit niet zelf zetten. Een wijziging geldt vanaf de volgende keer dat je op Spelen klikt.", "Off: swords, arrows, bombs, the motorcycle and your horse do nothing to each other. On: you can hit each other. Your choice applies to both of you; your friend can't set this. A change takes effect the next time you click Play."));
-        Add(L.T("Nieuwe kleding ook aan de ander geven", "Give new clothing to the other too"), shareArmor, L.T("Aan: vindt of koopt de een nieuwe kleding, dan krijgt de ander die ook.", "On: when one finds or buys new clothing, the other gets it too."));
         var tpConsent = new CheckBox { Checked = _s.TpConsent };
         Add(L.T("Teleporteren alleen met toestemming (tpa)", "Teleport only with permission (tpa)"), tpConsent, L.T("Aan: je vriend moet eerst ja zeggen (linker stick) voor je naar hem teleporteert. Uit: meteen teleporteren.", "On: your friend must say yes (left stick) before you teleport to them. Off: teleport straight away."));
         var hudInGame = new CheckBox { Checked = _s.PartnerHudInGame };
         Add(L.T("Partner in het spel tonen", "Show partner in the game"), hudInGame, L.T("Aan: de naam van je vriend en online/offline onderaan het pauzemenu, zijn afstand en richting onder de klok bij de minimap, en zijn harten boven zijn hoofd. Alles met de letters en balken van het spel zelf.", "On: your friend's name and online/offline at the bottom of the pause menu, their distance and direction under the clock by the minimap, and their hearts above their head. All with the game's own text and bars."));
-        var shareRupees = new CheckBox { Checked = _s.ShareRupees };
-        Add(L.T("Rupees delen (een portemonnee)", "Share rupees (one wallet)"), shareRupees, L.T("Aan: jullie hebben samen een portemonnee; verdient of betaalt de een, dan ziet de ander hetzelfde bedrag.", "On: you share one wallet; when one earns or pays, the other sees the same amount."));
 
         // Startpakket is een ontwikkelaarsoptie: alleen in ontwikkelaarsmodus.
         var starterKit = new CheckBox { Checked = _s.StarterKit };
@@ -601,6 +609,11 @@ public sealed class MainForm : Form
         rows.Controls.Add(accept, 1, buttons);
         dialog.AcceptButton = accept;
         dialog.CancelButton = cancel;
+        if (_renderDialog != null)
+        {
+            _renderDialog(dialog);
+            return;
+        }
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
         _s.EdenPartnerHud = enabled.Checked;
@@ -613,10 +626,7 @@ public sealed class MainForm : Form
         _s.PartnerHudY = (int)y.Value;
         _s.PartnerHudOpacity = (int)opacity.Value;
         _s.DialogueMode = dialogue.SelectedIndex;
-        _s.FriendlyFire = friendlyFire.Checked;
-        _s.ShareArmor = shareArmor.Checked;
         _s.TpConsent = tpConsent.Checked;
-        _s.ShareRupees = shareRupees.Checked;
         _s.PartnerHudInGame = hudInGame.Checked;
         if (_s.DeveloperMode)
             _s.StarterKit = starterKit.Checked;
@@ -670,11 +680,11 @@ public sealed class MainForm : Form
         _uninstall.SetBounds(S(532), y, S(120), S(34));
         _rollback.SetBounds(S(656), y, S(150), S(34));
         // Taalschakelaar op de plek van « Vorige versie » (die knop is altijd verborgen).
-        _langNl.SetBounds(S(690), y, S(52), S(34));
-        _langEn.SetBounds(S(742), y, S(52), S(34));
+        _langNl.SetBounds(S(656), y, S(100), S(34));
+        _langEn.SetBounds(S(756), y, S(76), S(34));
         _langNl.Selected = !L.En;
         _langEn.Selected = L.En;
-        _versionLabel.SetBounds(S(810), y, S(1060 - 20 - 810), S(34));
+        _versionLabel.SetBounds(S(842), y, S(1060 - 20 - 842), S(34));
         _versionLabel.Font = Theme.Font(9f);
         _versionLabel.BackColor = Theme.Bg;
         _versionLabel.AutoEllipsis = true;
@@ -707,6 +717,33 @@ public sealed class MainForm : Form
         BeginInvoke(Close);
     }
 
+    static string OtherLanguage => L.En ? L.Dutch : L.English;
+
+    /// <summary>
+    /// Vraag aan wie de launcher voor het eerst opent (die staat dan in het Engels): met een knop voor de andere taal erbij.
+    /// Null = van taal gewisseld, het venster komt opnieuw. Zonder <paramref name="action"/> is het alleen een melding.
+    /// </summary>
+    bool? AskFirstTime(string heading, string text, string action = null)
+    {
+        var yes = new TaskDialogButton(action ?? "OK");
+        var language = new TaskDialogButton(ProfileSetup.OtherLanguageName);
+        var page = new TaskDialogPage
+        {
+            Caption = "BOTW Coop", Heading = heading, Text = Privacy.Mask(text), AllowCancel = true, DefaultButton = yes,
+            Icon = action == null ? TaskDialogIcon.Warning : TaskDialogIcon.Information, Buttons = { yes },
+        };
+        if (action != null)
+            page.Buttons.Add(new TaskDialogButton(L.T("Niet nu", "Not now")));
+        page.Buttons.Add(language);
+        var answer = TaskDialog.ShowDialog(this, page);
+        if (answer == language)
+        {
+            SwitchLanguage(OtherLanguage);
+            return null;
+        }
+        return answer == yes;
+    }
+
     // ---- Etat ----
 
     bool IsConfigured() => File.Exists(_s.RyujinxExe) && File.Exists(_s.BaseNsp) && File.Exists(_s.UpdateNsp);
@@ -717,6 +754,28 @@ public sealed class MainForm : Form
             p.Visible = p == page;
         _settingsBtn.Text = page == _settingsPage ? L.T("←  Terug", "←  Back") : L.T("⚙  Instellingen", "⚙  Settings");
         _logBtn.Text = page == _logPage ? L.T("←  Terug", "←  Back") : L.T("☰  Logboek", "☰  Log");
+    }
+
+    /// <summary>De regel naast « Elkaar kunnen raken »: voor wie het geldt, en vanaf wanneer als er al een server of spel draait.</summary>
+    void UpdateFriendlyFire()
+    {
+        var guest = CurrentRole == Role.Guest;
+        var running = _relay != null && !_relay.HasExited;
+        string text;
+        if (guest)
+            text = L.T("Elkaar kunnen raken: dat kiest de host in de eigen launcher, voor jullie allebei.", "Hitting each other: the host chooses this in their launcher, for both of you.");
+        else if (running && _relayFriendlyFire != _friendlyFire.Checked)
+            text = (_relayFriendlyFire ? L.T("Nu nog aan. ", "Still on now. ") : L.T("Nu nog uit. ", "Still off now. "))
+                + (GameRunning() ? L.T("Je keuze telt als je het spel sluit en weer op Spelen klikt.", "Your choice counts once you close the game and click Play again.")
+                    : L.T("Je keuze telt vanaf de volgende keer Spelen.", "Your choice counts from the next Play."));
+        else
+            text = L.T("Geldt voor jullie allebei. Alleen de host kan dit kiezen.", "Applies to both of you. Only the host can choose this.");
+        _friendlyFire.Visible = !guest;
+        if (_friendlyNote.Text == text)
+            return;
+        _friendlyNote.Text = text;
+        var x = guest ? S(24) : _friendlyFire.Right + S(14);
+        _friendlyNote.SetBounds(x, S(149), S(22 + 968) - x, S(36));
     }
 
     enum Role { Host, Guest, Duo }
@@ -739,6 +798,7 @@ public sealed class MainForm : Form
         if (role == Role.Guest && _testmaat != null)
             StopTestmaat(L.T("Testmaat weggehaald: je bent nu gast.", "Test buddy removed: you are now a guest."));
         UpdateTestmaatButton();
+        UpdateFriendlyFire();
         UpdateRoute();
         _versionLabel.Text = CoopSaveText();
         // Eigen adressen: opzoeken kost tijd (netwerkkaarten, VPN), dus op de achtergrond (LookupAddresses).
@@ -886,6 +946,7 @@ public sealed class MainForm : Form
         _vpn.Checked = _s.UseVpn;
         _loadingForm = true;
         _durability.Checked = _s.InfiniteDurability;
+        _friendlyFire.Checked = _s.FriendlyFire;
         _loadingForm = false;
         _immediate.Checked = _s.EdenImmediatePresent;
         SetRole(_s.LocalDuo ? Role.Duo : _s.Host ? Role.Host : Role.Guest);
@@ -1002,10 +1063,72 @@ public sealed class MainForm : Form
         }
     }
 
+    bool _startupDone, _profileAsked;
+
+    bool ProfileMissing() => ProfileSetup.Needed(_s, ProfilesDataDir()) && RyujinxProfiles.List(ProfilesDataDir()).Count > 0;
+
+    /// <summary>
+    /// Eerste keer (of het gekozen profiel is weg): het venster ProfileSetup komt een keer vanzelf, zodra de vragen van het begin
+    /// klaar zijn, Ryujinx dicht is en er profielen te lezen zijn. « Spelen » vraagt het altijd weer (AskProfile).
+    /// </summary>
+    void OfferProfile()
+    {
+        if (!_startupDone || _profileAsked || _busy || IsDisposed || _closeWhenDone || !File.Exists(_s.RyujinxExe) || GameRunning()
+            || !(Eden.IsEdenExe(_s.RyujinxExe) ? !_s.EdenProfileExplained : ProfileMissing()) || RyujinxProfiles.RyujinxRunning(_s.RyujinxExe))
+            return;
+        AskProfile();
+    }
+
+    /// <summary>Het venster met de uitleg en de keuze (bij Eden alleen de uitleg). Waar als er daarna een geldig profiel is.</summary>
+    bool AskProfile()
+    {
+        _profileAsked = true;
+        var dataDir = ProfilesDataDir();
+        Form dialog = null;
+        using (dialog = ProfileSetup.Build(_s, dataDir, S, name => ProfileSetup.Create(_s, dataDir, name),
+            name => ProfileSetup.Choose(_s, dataDir, name, (profile, save) => ConfirmProfile(dialog, profile, save)), language: !_busy))
+        {
+            var answer = dialog.ShowDialog(this);
+            if (answer == DialogResult.Retry)
+                SwitchLanguage(OtherLanguage);   // het venster komt opnieuw en vraagt het dan weer
+            if (answer != DialogResult.OK)
+                return false;
+        }
+        if (Eden.IsEdenExe(_s.RyujinxExe))
+        {
+            _s.EdenProfileExplained = true;
+            _s.Save();
+            return true;
+        }
+        LoadProfiles();
+        Log(L.T($"Co-op-profiel gekozen: {_s.RyujinxProfile}", $"Co-op profile chosen: {_s.RyujinxProfile}"));
+        return true;
+    }
+
+    bool ConfirmProfile(IWin32Window owner, string profile, ProfileSetup.Zelda save)
+    {
+        using var question = ProfileSetup.BuildConfirm(profile, save, S);
+        return question.ShowDialog(owner) == DialogResult.OK;
+    }
+
+    /// <summary>Ander bestaand profiel uit de keuzelijst: dezelfde vraag als in het venster; bij Nee blijft de oude keuze.</summary>
+    void ChooseProfile(string name)
+    {
+        var failed = ProfileSetup.Choose(_s, ProfilesDataDir(), name, (profile, save) => ConfirmProfile(this, profile, save));
+        LoadProfiles();
+        if (!string.IsNullOrEmpty(failed))
+            MessageBox.Show(this, failed, "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     void OnProfileChanged()
     {
         if (_loadingProfiles || _profile.SelectedItem is not ProfileItem { IsInfo: false } item)
             return;
+        if (!item.IsNew && item.Value.Length > 0 && !string.Equals(item.Value.Trim(), _s.RyujinxProfile?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            BeginInvoke(() => ChooseProfile(item.Value));
+            return;
+        }
         if (!item.IsNew)
         {
             _profileIndex = _profile.SelectedIndex;
@@ -1262,8 +1385,8 @@ public sealed class MainForm : Form
         {
             _status.Dot = Theme.Muted;
             _status.Text = !IsConfigured() ? L.T("Nog instellen: kies je bestanden bij Instellingen", "Not set up yet: choose your files in Settings")
-                : _zipVersion == null ? L.T($"Modarchief ontbreekt: zet {Setup.LocalModZipName} naast de launcher",
-                    $"Mod archive missing: put {Setup.LocalModZipName} next to the launcher")
+                : _zipVersion == null ? L.T("De mod ontbreekt nog · de launcher haalt hem op bij « Spelen »",
+                    "The mod is still missing · the launcher fetches it when you click « Play »")
                 : L.T($"Mod niet geïnstalleerd · versie {_zipVersion} staat klaar", $"Mod not installed · version {_zipVersion} is ready");
         }
         else if (_s.InstallPending && !_busy)
@@ -1321,11 +1444,53 @@ public sealed class MainForm : Form
         RefreshStatus();
         if (Probe.Active)
             return;   // test (--startup-timing): geen online vragen
+        try { Setup.RefreshIconAfterUpdate(_s, Environment.ProcessPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         // Nieuwe versie van de mod of de launcher op GitHub? Alleen na Ja binnenhalen.
         if (await OfferGitHubUpdate())
             return;
         // Online kijken of er een nieuwere Ryujinx is (downloaden en wisselen alleen na Ja).
         await OfferOnlineRyujinx();
+        await OfferShortcuts();
+        _startupDone = true;
+        OfferProfile();
+    }
+
+    static Task<RyujinxShortcuts.Plan> FindShortcuts(string exe, Version version, bool portable) =>
+        Task.Run(() => RyujinxShortcuts.Find(RyujinxShortcuts.Folders(), exe, version, portable));
+
+    /// <summary>Snelkoppelingen aanpassen na een Ja, en onthouden dat het voor deze Ryujinx gedaan is.</summary>
+    async Task ApplyShortcuts(RyujinxShortcuts.Plan plan, string exe)
+    {
+        await Task.Run(() => RyujinxShortcuts.Apply(plan, exe, RyujinxShortcuts.Desktop, Log));
+        _s.RyujinxShortcutsAsked = exe;
+        _s.Save();
+    }
+
+    /// <summary>
+    /// De gekozen Ryujinx is nieuwer dan die van een snelkoppeling (bijvoorbeeld bijgewerkt met een oudere launcher): eenmalig
+    /// aanbieden om ze gelijk te maken.
+    /// </summary>
+    async Task OfferShortcuts()
+    {
+        var exe = _ryujinx.Text.Trim().Trim('"');
+        if (IsDisposed || _busy || !File.Exists(exe) || Eden.IsEdenExe(exe) || string.Equals(_s.RyujinxShortcutsAsked, exe, StringComparison.OrdinalIgnoreCase))
+            return;
+        var version = RyujinxLocator.VersionOf(exe);
+        var plan = await FindShortcuts(exe, version, RyujinxLocator.IsPortable(exe));
+        if (plan.Empty || IsDisposed || _busy || exe != _ryujinx.Text.Trim().Trim('"'))
+            return;
+        if (MessageBox.Show(this,
+            L.T($"De launcher gebruikt Ryujinx {version}:\n{exe}\n\nZal ik zorgen dat je dezelfde Ryujinx krijgt als je hem zelf opent? {plan.Sentence()}\n\nEr wordt geen oude Ryujinx verwijderd. Deze vraag komt maar één keer.",
+                $"The launcher uses Ryujinx {version}:\n{exe}\n\nShould I make sure you get the same Ryujinx when you open it yourself? {plan.Sentence()}\n\nNo old Ryujinx is removed. This question is asked only once."),
+            "BOTW Coop - Ryujinx", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+        {
+            await ApplyShortcuts(plan, exe);
+            return;
+        }
+        _s.RyujinxShortcutsAsked = exe;
+        _s.Save();
+        Log(L.T("Snelkoppelingen van Ryujinx niet aangepast.", "Ryujinx shortcuts not changed."));
     }
 
     /// <summary>
@@ -1338,19 +1503,30 @@ public sealed class MainForm : Form
     async Task<bool> OfferGitHubUpdate(bool wanted = false, bool again = false)
     {
         const string caption = "BOTW Coop";
+        // Alleen de exe gedownload: zonder modarchief kan er niets. Dan vraagt hij het altijd, ook na een eerdere Nee.
+        var missing = _zipVersion == null && string.IsNullOrEmpty(_s.InstalledVersion);
         void Say(string text)
         {
             Log(text);
-            if (wanted)
+            if (wanted || missing)
                 MessageBox.Show(this, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+        // Zonder mod is er nog niets dat blijft werken: dan zeggen hoe het met de hand kan.
+        string After() => _zipVersion == null && string.IsNullOrEmpty(_s.InstalledVersion) ? "\n\n" + ByHandText
+            : L.T("\n\nWat je nu hebt, blijft gewoon werken.", "\n\nWhat you have now keeps working.");
         if (_busy)
             return false;
+        if (missing && SelfUpdate.FolderProblem(_localZip) is { } problem)
+        {
+            Log(problem);
+            AskFirstTime(MissingHeading, MissingText + "\n\n" + problem);
+            return true;   // hier heeft niets anders zin
+        }
         var agreed = wanted;
         while (true)   // tot het gelukt is, of tot « Niet nu »
         {
             // Op de achtergrond: ook het aanmaken van de verbinding houdt het venster dan niet op.
-            var local = _zipVersion;
+            var local = _zipVersion ?? (missing ? null : _s.InstalledVersion);   // nooit een oudere aanbieden dan er al staat
             SelfUpdate.Info info = null;
             string error = null;
             async Task Check()
@@ -1374,14 +1550,18 @@ public sealed class MainForm : Form
             if (info == null)
             {
                 Log(L.T("Kon niet kijken of er een nieuwere versie is. ", "Could not check for a newer version. ") + error);
-                if (agreed && AskRetry(caption, L.T("Bijwerken lukt nu niet", "Cannot update right now"), error + L.T("\n\nWat je nu hebt, blijft gewoon werken.", "\n\nWhat you have now keeps working.")))
+                if ((agreed || missing) && AskRetry(caption, missing ? MissingHeading : L.T("Bijwerken lukt nu niet", "Cannot update right now"), error + After()))
                     continue;
                 return false;
             }
             if (info.Refused)
             {
-                Say(L.T($"Versie {info.Tag} is niet gedownload: de controlegetallen (SHA-256) kloppen niet met elkaar. Zeg dit tegen de host.",
-                    $"Version {info.Tag} was not downloaded: its checksums (SHA-256) do not match each other. Tell the host about this."));
+                Say(SelfUpdate.RefusedText(info));
+                return false;
+            }
+            if (missing && info.TooOld && !info.NewerLauncher)
+            {
+                Say(SelfUpdate.TooOldText(info, SelfUpdate.MinMod));
                 return false;
             }
             if (!info.NewerMod && !info.NewerLauncher)
@@ -1391,7 +1571,7 @@ public sealed class MainForm : Form
                         $"There is no newer version online. Ask the host for the file {Setup.LocalModZipName} and put it next to your launcher."));
                 return false;
             }
-            if (!agreed && !again && string.Equals(_s.UpdateDeclined, info.Tag, StringComparison.OrdinalIgnoreCase))
+            if (!agreed && !again && !missing && string.Equals(_s.UpdateDeclined, info.Tag, StringComparison.OrdinalIgnoreCase))
                 return false;
             // Intussen al op « Spelen » of « Installeren » geklikt: niet eronder bijwerken, de volgende start vraagt het weer.
             if (_busy || GameRunning() || OwnRelayRunning)
@@ -1404,15 +1584,21 @@ public sealed class MainForm : Form
             {
                 var what = new List<string>();
                 if (info.NewerMod)
-                    what.Add(L.T($"- mod {info.ModVersion} (jij hebt {_zipVersion ?? "geen"})", $"- mod {info.ModVersion} (you have {_zipVersion ?? "none"})"));
+                    what.Add(L.T($"- mod {info.ModVersion} (jij hebt {local ?? "geen"})", $"- mod {info.ModVersion} (you have {local ?? "none"})"));
                 if (info.NewerLauncher)
                     what.Add(L.T($"- launcher {info.LauncherVersion} (jij hebt {Setup.LauncherVersion})", $"- launcher {info.LauncherVersion} (you have {Setup.LauncherVersion})"));
                 Log(L.T($"Nieuwe versie: {info.Tag}", $"New version: {info.Tag}"));
                 var news = info.Notes.Length == 0 ? "" : L.T("\n\nWat is er nieuw:\n", "\n\nWhat's new:\n") + info.Notes;
-                if (MessageBox.Show(this,
+                var yes = missing
+                    ? AskFirstTime(MissingHeading, MissingText + "\n\n" + L.T("De launcher kan dit nu ophalen van GitHub:", "The launcher can fetch this from GitHub now:") + "\n" + string.Join("\n", what),
+                        L.T("Nu ophalen", "Fetch now"))
+                    : MessageBox.Show(this,
                     L.T($"Er is een nieuwe versie van BOTW Coop:\n{string.Join("\n", what)}{news}\n\nNu downloaden en bijwerken?\n(Jullie moeten allebei dezelfde versie hebben.)",
                         $"A new version of BOTW Coop is available:\n{string.Join("\n", what)}{news}\n\nDownload and update now?\n(Both players need the same version.)"),
-                    L.T("BOTW Coop - nieuwe versie", "BOTW Coop - new version"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+                    L.T("BOTW Coop - nieuwe versie", "BOTW Coop - new version"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+                if (yes == null)
+                    return true;   // andere taal: het venster komt opnieuw en vraagt het dan weer
+                if (yes == false)
                 {
                     _s.UpdateDeclined = info.Tag;
                     _s.Save();
@@ -1484,8 +1670,44 @@ public sealed class MainForm : Form
                     Log(error);
                 }
             }
-            if (!AskRetry(caption, L.T("Bijwerken is niet gelukt", "The update failed"), error + L.T("\n\nWat je nu hebt, blijft gewoon werken.", "\n\nWhat you have now keeps working.")))
+            if (!AskRetry(caption, L.T("Bijwerken is niet gelukt", "The update failed"), error + After()))
                 return false;
+        }
+    }
+
+    static string MissingHeading => L.T("De mod is nog niet opgehaald", "The mod has not been fetched yet");
+    static string MissingText => L.T($"Naast de launcher ontbreekt het bestand {Setup.LocalModZipName}. Daar zit de co-op-mod in; zonder dat bestand kun je niet samen spelen.",
+        $"The file {Setup.LocalModZipName} is missing next to the launcher. It contains the co-op mod; without it you cannot play together.");
+    static string ByHandText => L.T($"Lukt het niet? Vraag de host om het bestand {Setup.LocalModZipName} en zet het naast de launcher.",
+        $"Still not working? Ask the host for the file {Setup.LocalModZipName} and put it next to the launcher.");
+
+    /// <summary>
+    /// Installeren of spelen zonder modarchief: zelf ophalen van de nieuwste release. Onwaar = niet gelukt en de speler wil niet
+    /// nog eens. Er is dan niets geïnstalleerd of veranderd.
+    /// </summary>
+    async Task<bool> FetchMissingMod()
+    {
+        Log(MissingText + L.T(" De launcher haalt het nu op.", " The launcher is fetching it now."));
+        while (true)
+        {
+            try
+            {
+                var v = await Task.Run(() => SelfUpdate.FetchMissingModAsync(_localZip, _s.InstalledVersion, Progress, Log));
+                _zipVersion = v;
+                Log(L.T($"De mod is opgehaald en gecontroleerd: versie {v}.", $"The mod was fetched and checked: version {v}."));
+                return !_closeWhenDone && !IsDisposed;
+            }
+            catch (Exception e) when (e is not InvalidOperationException)
+            {
+                var error = Net.Explain(e);
+                Log(L.T("De mod is niet opgehaald: ", "The mod was not fetched: ") + error);
+                if (_closeWhenDone || IsDisposed || !AskRetry("BOTW Coop", MissingHeading, error + "\n\n" + ByHandText))
+                    return false;
+            }
+            finally
+            {
+                Progress(0);
+            }
         }
     }
 
@@ -1595,6 +1817,12 @@ public sealed class MainForm : Form
                     " Only the program is replaced: your « portable » folder with saves and profiles stays as it is, and the old program files are kept.")
                 : L.T(" Je oude Ryujinx blijft staan. Je saves, profielen, firmware en sleutels blijven waar ze zijn.",
                     " Your old Ryujinx stays. Your saves, profiles, firmware and keys stay where they are."));
+        // Zelf Ryujinx openen moet daarna dezelfde versie geven: in dezelfde vraag.
+        var shortcuts = await FindShortcuts("", newer.Version, portable);
+        if (Stop())
+            return;
+        if (!shortcuts.Empty)
+            question += "\n\n" + shortcuts.Sentence();
         if (MessageBox.Show(this, question, caption, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
         {
             _s.RyujinxOnlineDeclined = key;
@@ -1650,7 +1878,10 @@ public sealed class MainForm : Form
             }
         }
         await (asked ? Install() : Busy(Install));
-        if (exe == null || _closeWhenDone || IsDisposed)
+        if (exe == null)
+            return;
+        await ApplyShortcuts(shortcuts, exe);
+        if (_closeWhenDone || IsDisposed)
             return;
         // Dezelfde controle als bij « Spelen »; hier alleen om te vertellen wat er nog moet.
         var dataDir = _s.RyujinxDataDir(_dataDirOverride);
@@ -1677,7 +1908,9 @@ public sealed class MainForm : Form
             }
         }
         if (!missing && !portable)
-            text += L.T($"\n\nTerug naar de oude? Kies bij Instellingen > Emulator:\n{current}", $"\n\nGo back to the old one? Choose this under Settings > Emulator:\n{current}");
+            text += L.T("\n\nOpen je Ryujinx zelf, gebruik dan een snelkoppeling. In de oude map zit nog de oude versie; laat die niet bijwerken, dat is niet nodig.",
+                "\n\nIf you open Ryujinx yourself, use a shortcut. The old folder still holds the old version; no need to update that one.")
+                + L.T($"\n\nTerug naar de oude? Kies bij Instellingen > Emulator:\n{current}", $"\n\nGo back to the old one? Choose this under Settings > Emulator:\n{current}");
         MessageBox.Show(this, text, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
@@ -1827,7 +2060,8 @@ public sealed class MainForm : Form
                 "The game is still running. Close it first, then try again."));
     }
 
-    async Task InstallAsync()
+    /// <summary>Installeert de mod. Onwaar = gestopt omdat het modarchief ontbreekt en niet opgehaald is.</summary>
+    async Task<bool> InstallAsync()
     {
         RequireGameClosed();
         await OfferRyujinx();
@@ -1835,6 +2069,8 @@ public sealed class MainForm : Form
         _s.Save();
         RequireConfigured();
         CheckPartyInputs();
+        if (Setup.ZipVersion(_localZip) == null && !await FetchMissingMod())
+            return false;
         // Een server van de oude versie zou anders blijven draaien (en weigert dan de nieuwe mod).
         StopRelay();
         await Task.Run(() => NewSetup().InstallAsync(new Setup.Options
@@ -1842,6 +2078,7 @@ public sealed class MainForm : Form
             Settings = _s, DataDirOverride = _dataDirOverride, LocalModZip = _localZip,
         }));
         Log(L.T("Installatie klaar.", "Installation finished."));
+        return true;
     }
 
     void RequireConfigured()
@@ -1902,9 +2139,11 @@ public sealed class MainForm : Form
             ? L.T($"Je gebruikt nu Ryujinx {cur}.", $"You are using Ryujinx {cur} now.")
             : current.Length == 0 ? L.T("Je hebt nog geen Ryujinx gekozen.", "You have not chosen a Ryujinx yet.")
             : L.T("Het gekozen Ryujinx-bestand bestaat niet meer.", "The chosen Ryujinx file no longer exists.");
+        var shortcuts = await FindShortcuts(exe, version, false);   // een portable Ryujinx wordt nooit aangeboden
+        var extra = shortcuts.Empty || (File.Exists(current) && RyujinxLocator.IsPortable(current)) ? "" : "\n\n" + shortcuts.Sentence();
         var answer = MessageBox.Show(this,
             L.T($"Op deze computer staat Ryujinx {version}:\n{exe}\n\n{now}\n\nWil je versie {version} gebruiken?",
-                $"Ryujinx {version} is on this computer:\n{exe}\n\n{now}\n\nDo you want to use version {version}?"),
+                $"Ryujinx {version} is on this computer:\n{exe}\n\n{now}\n\nDo you want to use version {version}?") + extra,
             L.T("BOTW Coop - nieuwere Ryujinx", "BOTW Coop - newer Ryujinx"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
         if (answer == DialogResult.Yes)
         {
@@ -1912,6 +2151,8 @@ public sealed class MainForm : Form
             _s.RyujinxExe = exe;
             Log(L.T($"Ryujinx {version} wordt nu gebruikt: {exe}", $"Now using Ryujinx {version}: {exe}"));
             OnRyujinxPicked();
+            if (extra.Length > 0)
+                await ApplyShortcuts(shortcuts, exe);
         }
         else
         {
@@ -1926,6 +2167,61 @@ public sealed class MainForm : Form
     {
         var exe = _ryujinx.Text.Trim().Trim('"');
         return File.Exists(exe) || Eden.IsEdenExe(exe) ? OfferNewerRyujinx() : OfferOnlineRyujinx(asked: true);
+    }
+
+    /// <summary>
+    /// Meer dan een speler ingesteld in Ryujinx: waarschuwen en aanbieden om de extra spelers uit te zetten. Bij Nee start het spel
+    /// gewoon en komt de vraag pas terug als de spelers veranderen. Alleen vlak voor het starten, als Ryujinx dicht is.
+    /// Staat Player 1 (of Handheld) zelf uit, dan heeft Zelda geen controller: ook waarschuwen. Onwaar = niet starten.
+    /// </summary>
+    bool CheckControllers(bool openGui)
+    {
+        var dataDir = _s.RyujinxDataDir(_dataDirOverride);
+        if (!openGui && RyujinxControllers.NoPlayerOne(dataDir, _s.RyujinxExe))
+        {
+            Log(L.T("Let op: in Ryujinx staat voor Player 1 geen controller of toetsenbord aan.", "Note: no controller or keyboard is turned on for Player 1 in Ryujinx."));
+            return MessageBox.Show(this,
+                L.T("In Ryujinx staat voor Player 1 geen controller of toetsenbord aan. Zelda heeft dan geen besturing en kan afsluiten.\n\nStel het in met de knop « Ryujinx openen »: Options > Settings > Input > Player 1.\n\nToch doorgaan?",
+                    "No controller or keyboard is turned on for Player 1 in Ryujinx. Zelda then has no controls and may close.\n\nSet it up with the « Open Ryujinx » button: Options > Settings > Input > Player 1.\n\nContinue anyway?"),
+                "BOTW Coop - controllers", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+        }
+        var extra = RyujinxControllers.Find(dataDir, _s.RyujinxExe);
+        if (extra != null)
+            OfferOneController(extra);
+        return true;
+    }
+
+    void OfferOneController(RyujinxControllers.Extra extra)
+    {
+        var names = RyujinxControllers.Names(extra.Remove);
+        Log(L.T($"Let op: in Ryujinx staan ook aan: {names}. Zelda kan dan om het controllerscherm vragen en afsluiten.",
+            $"Note: these are also turned on in Ryujinx: {names}. Zelda may then ask for the controller screen and close."));
+        if (_s.ControllersKept == extra.Key)
+            return;
+        if (MessageBox.Show(this,
+            L.T($"In Ryujinx staan meer spelers aan dan Zelda kan gebruiken: {names}.\n\nZelda vraagt dan soms om het controllerscherm en sluit af (zwart scherm). Je vriend speelt op zijn eigen pc en heeft hier geen controller nodig.\n\n{names} uitzetten? {RyujinxControllers.Names(new[] { extra.Keep })} blijft aan. ",
+                $"More players are turned on in Ryujinx than Zelda can use: {names}.\n\nZelda then sometimes asks for the controller screen and closes (black screen). Your friend plays on their own PC and needs no controller here.\n\nTurn off {names}? {RyujinxControllers.Names(new[] { extra.Keep })} stays on. ")
+              + (extra.ZeldaOnly ? L.T("Dit geldt alleen voor Zelda.", "This is only for Zelda.")
+                : L.T("Dit geldt ook voor je andere spellen; in Ryujinx zet je ze zo weer aan (Options > Settings > Input).", "This also affects your other games; you can turn them on again in Ryujinx (Options > Settings > Input)."))
+              + L.T(" Er wordt eerst een kopie van de instellingen gemaakt.\n\nBij Nee start het spel gewoon.", " A copy of the settings is made first.\n\nWith No the game just starts."),
+            L.T("BOTW Coop - controllers", "BOTW Coop - controllers"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            _s.ControllersKept = extra.Key;
+            _s.Save();
+            return;
+        }
+        string backup;
+        try
+        {
+            backup = RyujinxControllers.TurnOff(extra, RyujinxProfiles.RyujinxRunning(_s.RyujinxExe));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Bestand bezet of alleen-lezen: niets veranderd, en daar hoeft het spel niet op te wachten.
+            Log(L.T("Spelers niet uitgezet in Ryujinx: ", "Players not turned off in Ryujinx: ") + e.Message);
+            return;
+        }
+        Log(L.T($"Uitgezet in Ryujinx: {names}. Kopie van de oude instellingen: {backup}", $"Turned off in Ryujinx: {names}. Copy of the old settings: {backup}"));
     }
 
     async Task PlayAsync(bool openGui)
@@ -1957,17 +2253,31 @@ public sealed class MainForm : Form
             RequireConfigured();
         // Het profiel voor al het andere: niet eerst minuten installeren en dan pas weigeren (StartGame controleert nog eens).
         if (!Eden.IsEdenExe(_s.RyujinxExe))
+        {
+            if (ProfileMissing() && !AskProfile())
+            {
+                Log(L.T("Niet gestart: er is nog geen co-op-profiel gekozen.", "Not started: no co-op profile has been chosen yet."));
+                return;
+            }
             RyujinxProfiles.CheckCoopProfile(_s, _s.RyujinxDataDir(_dataDirOverride));
-        else if (!ConfirmEdenProfile())
+            if (!CheckControllers(openGui))
+                return;
+        }
+        else if ((!_s.EdenProfileExplained && !AskProfile()) || !ConfirmEdenProfile())
+        {
             return;
+        }
         if (string.IsNullOrEmpty(_s.InstalledVersion))
         {
-            await InstallAsync();
+            if (!await InstallAsync())
+                return;
         }
         else
         {
             CheckPartyInputs();
             var options = new Setup.Options { Settings = _s, DataDirOverride = _dataDirOverride, LocalModZip = _localZip };
+            if (Setup.NeedsArchive(options) && !await FetchMissingMod())
+                return;
             var updated = await Task.Run(() => NewSetup().UpdateIfNeededAsync(options));
             if (updated)
             {
@@ -1989,14 +2299,20 @@ public sealed class MainForm : Form
         var newRelay = _s.Host && (_relay == null || _relay.HasExited);
         if (newRelay)
         {
+            await Setup.RequireRelayPortFreeAsync();
             _relayKey = relayKey;
             _relayLogAt = File.Exists(Setup.RelayLogPath) ? new FileInfo(Setup.RelayLogPath).Length : 0;
             var setup = NewSetup();
             _relay = setup.StartRelay(_s);
             _relayIp = setup.RelayIp;
             _relayPassword = _s.Password;
+            _relayFriendlyFire = _s.FriendlyFire;
             UpdateTestmaatButton();
-            await CheckOwnRelayAsync();
+            if (!await CheckOwnRelayAsync())
+            {
+                StopRelay();
+                return;
+            }
         }
         else if (!_s.Host)
         {
@@ -2182,23 +2498,20 @@ public sealed class MainForm : Form
     /// Hote : le relais vient d'etre lance ; on verifie qu'il repond sur l'adresse donnee a l'autre joueur.
     /// Depuis ce PC, le pare-feu n'intervient pas : la premiere fois, on explique la demande de Windows.
     /// </summary>
-    async Task CheckOwnRelayAsync()
+    /// <returns>Onwaar = het spel niet starten: zonder server speel je niet samen en wordt er niets gedeeld.</returns>
+    async Task<bool> CheckOwnRelayAsync()
     {
-        await Task.Delay(1500);
         var address = Setup.RelayFor(_s);
         if (string.IsNullOrEmpty(address))
             address = "127.0.0.1:47800";
-        var (ok, message) = await Setup.TestRelayAsync(address);
-        // Antwoord, maar onze eigen server is al gestopt: er draait een andere op dezelfde poort (bv. een tweede launcher).
-        if (ok && _relay is { HasExited: true })
-            (ok, message) = (false, L.T($"Er draait al een andere server op poort {Setup.RelayPort}. Sluit eerst de andere launcher.",
-                $"Another server is already running on port {Setup.RelayPort}. Close the other launcher first."));
+        var (ok, message) = await Setup.WaitForRelayAsync(_relay, address);
         Log(ok ? L.T("Server van het spel: gestart en bereikbaar.", "Game server: started and reachable.")
             : L.T("Server van het spel: MISLUKT — ", "Game server: FAILED — ") + message);
         if (!ok)
         {
-            MessageBox.Show(this, L.T("De server van het spel antwoordt niet op deze pc.\n\n", "The game server does not answer on this PC.\n\n") + Privacy.Mask(message), "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            MessageBox.Show(this, L.T("De server van het spel antwoordt niet op deze pc. Het spel is niet gestart, want samen spelen kan zo niet.\n\n",
+                "The game server does not answer on this PC. The game was not started, because you cannot play together this way.\n\n") + Privacy.Mask(message), "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
         }
         if (!_s.LocalDuo && !_s.FirewallTipShown)
         {
@@ -2213,6 +2526,7 @@ public sealed class MainForm : Form
                     "The other player can check this with the « Test » button in their own launcher."),
                 "BOTW Coop", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+        return true;
     }
 
     /// <summary>Invite : verifie que le serveur de l'hote repond, avant de lancer le jeu.</summary>
@@ -2443,6 +2757,17 @@ public sealed class MainForm : Form
         var other = L.En ? L.Dutch : L.English;
         SwitchLanguage(other);
         SwitchLanguage(other);
+    }
+
+    Action<Form> _renderDialog;
+
+    /// <summary>Test (--render-test): het venster « Samenspel », zonder het te tonen of iets te bewaren.</summary>
+    public void RenderCoopOptionsForTest(bool guest, Action<Form> render)
+    {
+        SetRole(guest ? Role.Guest : Role.Host);
+        _renderDialog = render;
+        ConfigurePartnerHud();
+        _renderDialog = null;
     }
 
     /// <summary>Test (--render-test): de keuzelijst van het profiel, opengeklapt, als PNG (zonder iets te tonen).</summary>

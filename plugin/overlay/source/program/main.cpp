@@ -19,6 +19,8 @@
 #include "revive.hpp"
 #include "saves.hpp"
 #include "trees.hpp"
+#include "grass.hpp"
+#include "vanish.hpp"
 
 /*
  * Point d'entree du plugin botw-coop (module subsdk9 charge par le rtld du jeu).
@@ -60,6 +62,8 @@ extern "C" void exl_main(void* x0, void* x1) {
         coop::rune_share::Install();
         /* Valrichting van omgehakte bomen. */
         coop::trees::Install();
+        coop::grass::Install();
+        coop::vanish::Install();
         coop::champion_fx::Install();
         /* Partner in het pauzemenu, bij de minimap en als levensbalk boven zijn Link (partner_hud_ingame=). */
         coop::partner_ui::Install();

@@ -101,6 +101,7 @@ def group_of(r):
 # Les quatre Fléaux des Créatures jouent leur mort locale avant la libération.
 EXCLUDE = re.compile(
     r"^(?:" + MAPS + r"_Weapon_Sword_070|MainField_DgnObj_EntranceTerminal(?:_A_01|SP)"
+    r"|MainField_FldObj_DownloadTerminal_A_0[12]"  # volgt zijn toren (flags.cpp, RepairTerminals)
     r"|CDungeon_DgnObj_DownloadTerminal_A_01|MainFieldDungeon_FldObj_DownloadTerminal_A_01"
     r"|MainFieldDungeon_Enemy_SiteBoss_(?:Bow|Spear|Lsword|Sword))_\d+$"
 )

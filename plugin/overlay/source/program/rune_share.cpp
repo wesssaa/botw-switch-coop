@@ -1,9 +1,12 @@
 #include "rune_share.hpp"
 
+#include "bombs.hpp"
 #include "champion_fx.hpp"
 #include "clock.hpp"
 #include "config.hpp"
+#include "enemy_life.hpp"
 #include "game.hpp"
+#include "log_budget.hpp"
 #include "player_damage.hpp"
 #include "pvp.hpp"
 #include "rune_stream.hpp"
@@ -37,7 +40,7 @@ namespace coop::rune_share {
          * Een voorwerp staat stil zolang bit 6 van acteur+0x518 aan is ; het beheer (16 plekken) regelt daarnaast de
          * oplaadtijd en de klappen van onze eigen rune. Voor de partner zetten we alleen dat bit en het uiterlijk. */
         constexpr std::uintptr_t StasisMgr = 0x1e0d3a0;
-        constexpr std::uintptr_t StasisMgr_Active = 0x42, StasisMgr_Slots = 0x60, StasisSlotSize = 0x320;
+        constexpr std::uintptr_t StasisMgr_Slots = 0x60, StasisSlotSize = 0x320;
         constexpr int StasisSlots = 16;
         constexpr std::uintptr_t Actor_Flags = 0x518;
         constexpr std::uint32_t FrozenBit = 0x40;
@@ -90,11 +93,15 @@ namespace coop::rune_share {
             std::uint32_t m_Hash = 0;
             Kind m_Kind = Done;
             std::uintptr_t m_Actor = 0;
+            std::uint32_t m_Id = 0;            /* van m_Actor : na het laden kan er een andere acteur op dat adres staan */
             bool m_Thaw = false;               /* staat stil door de partner */
             bool m_Placed = false;
+            bool m_Enemy = false;
             std::uint64_t m_HeardMs = 0, m_EndMs = 0;
             coop::rune_stream::Stream m_Stream;
             float m_Offset[3] = {};
+            float m_Last[3] = {};              /* plek volgens de partner : de straal wijst daarheen, ook zonder kopie hier */
+            bool m_HasLast = false;
             float m_Fall = 0.0f;
             std::uint64_t m_ImpactMs = 0;
         };
@@ -102,12 +109,12 @@ namespace coop::rune_share {
         Local s_Local[MaxLocal];
         Remote s_Remote[MaxRemote];
         std::uint64_t s_Stage = 0;
-        std::uint32_t s_Logs = 0;
-        bool Log() { return s_Logs++ < 200; }
+        coop::log_budget::Budget s_Logs { 200 };
+        bool Log() { return s_Logs.Allow(); } /* alleen op de speldraad */
 
         /* Voor de haken op de actordraden. */
         std::atomic<std::uintptr_t> s_BlockMagne[MaxRemote] {};
-        std::atomic<std::uintptr_t> s_BlockedPart[MaxRemote] {};
+        std::atomic<std::uintptr_t> s_BlockedPart[MaxRemote] {}, s_BlockedActor[MaxRemote] {};
         std::atomic<std::uintptr_t> s_RemoteFrozen { 0 };
         std::atomic<std::uint32_t> s_RemoteFrozenHash { 0 };
         std::atomic<std::uintptr_t> s_OwnFrozen { 0 };
@@ -153,8 +160,10 @@ namespace coop::rune_share {
                 if (blocked && (At<std::uint32_t>(part + 0x10) & 1u) != 0) {
                     for (int i = 0; i < MaxRemote && slot == nullptr; i++) {
                         std::uintptr_t empty = 0;
-                        if (s_BlockedPart[i].compare_exchange_strong(empty, part))
+                        if (s_BlockedPart[i].compare_exchange_strong(empty, part)) {
                             slot = &s_BlockedPart[i];
+                            s_BlockedActor[i].store(actor, std::memory_order_release);
+                        }
                     }
                     if (slot != nullptr) {
                         Call(MagneSetEnabled, part, false); /* hielden wij hem vast, dan laat Orig hieronder netjes los */
@@ -164,7 +173,8 @@ namespace coop::rune_share {
                         return;
                     }
                 } else if (!blocked && slot != nullptr) {
-                    slot->store(0, std::memory_order_relaxed);
+                    s_BlockedActor[slot - s_BlockedPart].store(0, std::memory_order_relaxed);
+                    slot->store(0, std::memory_order_release);
                     Call(MagneSetEnabled, part, true);
                     GlowMagne(actor, false);
                 }
@@ -184,17 +194,27 @@ namespace coop::rune_share {
 
         HOOK_DEFINE_TRAMPOLINE(AddImpulseHook) {
             static void Callback(std::uintptr_t dm, const float* impulse, const float* point, int a, int b, int c, int d) {
-                Orig(dm, impulse, point, a, b, c, d);
                 const auto actor = At<std::uintptr_t>(dm + 0x18);
-                if (actor == 0 || impulse == nullptr || point == nullptr)
-                    return;
                 Impulse out;
-                if (actor == s_OwnFrozen.load(std::memory_order_acquire))
-                    out.m_Hash = s_OwnFrozenHash.load(std::memory_order_relaxed);
-                else if (actor == s_RemoteFrozen.load(std::memory_order_acquire))
-                    out.m_Hash = s_RemoteFrozenHash.load(std::memory_order_relaxed);
-                if (out.m_Hash == 0)
+                if (actor != 0 && impulse != nullptr && point != nullptr) {
+                    if (actor == s_OwnFrozen.load(std::memory_order_acquire))
+                        out.m_Hash = s_OwnFrozenHash.load(std::memory_order_relaxed);
+                    else if (actor == s_RemoteFrozen.load(std::memory_order_acquire))
+                        out.m_Hash = s_RemoteFrozenHash.load(std::memory_order_relaxed);
+                }
+                if (out.m_Hash == 0) {
+                    Orig(dm, impulse, point, a, b, c, d);
                     return;
+                }
+                if (d == -1 && coop::bombs::FromPartnerBlast(point, impulse) != 0) {
+                    /* De kopie van zijn bom : zijn eigen bom raakt het voorwerp ook in zijn wereld en die stoot krijgen wij als
+                       RIMP. Hier dus een klap zonder stoot, anders vliegt het bij allebei twee keer zo hard weg. */
+                    const float none[3] = {};
+                    Orig(dm, none, point, 0, b, c, d);
+                    return;
+                }
+                Orig(dm, impulse, point, a, b, c, d);
+                out.m_Scope.m_StageRevision = s_Stage;
                 std::memcpy(out.m_Impulse, impulse, sizeof(out.m_Impulse));
                 std::memcpy(out.m_Point, point, sizeof(out.m_Point));
                 out.m_Args[0] = a & 1;
@@ -211,6 +231,71 @@ namespace coop::rune_share {
             if (coop::game::GetActorState(actor) == 1)
                 Call(ActorEvent, actor, 9);
         }
+
+        /* Bit weg en meteen de natuurkunde los : dat laatste doet het spel alleen bij zijn eigen eindbericht. */
+        void Unfreeze(std::uintptr_t actor) {
+            SendEvent(actor);
+            At<std::uint32_t>(actor + Actor_Flags) &= ~FrozenBit;
+            coop::game::ReleaseActorBodies(actor);
+            GlowStasis(actor, false);
+        }
+
+#ifdef COOP_TEST_KIT
+        /* Proef : wat doet een voorwerp nadat de partner het losliet. */
+        struct Watch {
+            std::uint32_t m_Hash = 0, m_Id = 0;
+            std::uintptr_t m_Actor = 0;
+            const char* m_Why = "";
+            float m_From[3] = {};
+            std::uint64_t m_StartMs = 0;
+            bool m_Told = false;
+        };
+        Watch s_Watch[MaxRemote];
+
+        void LogBody(const char* when, std::uint32_t hash, std::uintptr_t actor) {
+            const auto b = coop::game::ReadActorBody(actor);
+            Logging.Log("[botw-coop] proef wekken : %08x %s : beweging=%d wakker=%d vast=%d", hash, when, b.m_Motion, b.m_Awake, b.m_Fixed);
+        }
+
+        void StartWatch(std::uint32_t hash, std::uintptr_t actor, std::uint32_t id, const char* why) {
+            Watch* w = nullptr;
+            for (Watch& x : s_Watch) {
+                if (x.m_Hash == hash)
+                    return; /* Stasis los en meteen daarna klaar : een keer meten */
+                if (x.m_Hash == 0)
+                    w = &x;
+            }
+            if (w == nullptr)
+                return;
+            *w = { hash, id, actor, why, {}, coop::clock::NowMs(), false };
+            coop::game::GetActorPos(actor, w->m_From);
+            LogBody(why, hash, actor);
+        }
+
+        void RunWatch(std::uint64_t now) {
+            for (Watch& w : s_Watch) {
+                if (w.m_Hash == 0)
+                    continue;
+                if (!coop::game::IsSameActor(w.m_Actor, w.m_Id)) {
+                    w = {};
+                    continue;
+                }
+                if (!w.m_Told && now - w.m_StartMs >= 100) {
+                    w.m_Told = true;
+                    LogBody("na 0,1 s", w.m_Hash, w.m_Actor);
+                }
+                if (now - w.m_StartMs < 1000)
+                    continue;
+                float at[3];
+                coop::game::GetActorPos(w.m_Actor, at);
+                const float d[3] = { at[0] - w.m_From[0], at[1] - w.m_From[1], at[2] - w.m_From[2] };
+                LogBody("na 1 s", w.m_Hash, w.m_Actor);
+                Logging.Log("[botw-coop] proef wekken : %08x (%s) na 1 s %.2f m verplaatst, waarvan %.2f m omhoog", w.m_Hash, w.m_Why,
+                    static_cast<double>(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])), static_cast<double>(d[1]));
+                w = {};
+            }
+        }
+#endif
 
         void Freeze(Remote& r) {
             Call(RecordReset, static_cast<void*>(s_Record));
@@ -238,17 +323,20 @@ namespace coop::rune_share {
                 Logging.Log("[botw-coop] Stasis samen : %08x stilgezet door de partner (kettingen=%d)", r.m_Hash, s_Chains.m_Effect != 0);
         }
 
-        /* alive : de acteur staat nog in de lijst. */
-        void Thaw(Remote& r, bool alive) {
+        /* Het voorwerp van deze volger bestaat nog, en het is nog hetzelfde. */
+        bool Here(const Remote& r) { return r.m_Actor != 0 && coop::game::IsSameActor(r.m_Actor, r.m_Id); }
+
+        void Thaw(Remote& r) {
             r.m_Thaw = false;
-            if (alive) {
+            if (Here(r)) {
                 /* Volgorde van main+0xb3db40 : kleur van de stoot weg, eind-effect, en pas dan los ; de bewaarde klappen
                    geeft het spel daarna zelf aan het voorwerp. */
                 if (const auto models = At<std::uintptr_t>(r.m_Actor + Actor_Models); models != 0)
                     Call(RecordEnd, static_cast<void*>(s_Record), models);
-                SendEvent(r.m_Actor);
-                At<std::uint32_t>(r.m_Actor + Actor_Flags) &= ~FrozenBit;
-                GlowStasis(r.m_Actor, false);
+#ifdef COOP_TEST_KIT
+                StartWatch(r.m_Hash, r.m_Actor, r.m_Id, "Stasis los");
+#endif
+                Unfreeze(r.m_Actor);
             }
             coop::champion_fx::Fade(s_Chains);
             s_RemoteFrozen.store(0, std::memory_order_release);
@@ -338,8 +426,15 @@ namespace coop::rune_share {
 
         void EndRemote(Remote& r, const char* why) {
             if (r.m_Thaw)
-                Thaw(r, coop::game::IsActorListed(r.m_Actor));
+                Thaw(r);
             Unblock(r.m_Actor);
+            if (!r.m_Enemy && Here(r)) {
+                /* Hing het stil in de lucht, dan slaapt het ; de zwaartekracht pakt het pas als het wakker is. */
+#ifdef COOP_TEST_KIT
+                StartWatch(r.m_Hash, r.m_Actor, r.m_Id, "losgelaten");
+#endif
+                coop::game::WakeActorBody(r.m_Actor);
+            }
             if (Log())
                 Logging.Log("[botw-coop] rune samen : %08x volgt de partner niet meer (%s)", r.m_Hash, why);
             r = {};
@@ -366,8 +461,9 @@ namespace coop::rune_share {
                 return;
             }
             if (Remote* r = FindRemote(info.m_HashId)) {
-                if (r->m_EndMs == 0 && (r->m_Kind == Held || r->m_Kind == Frozen))
-                    return; /* de partner was eerst */
+                /* De partner was eerst ; alleen onze Stasis gaat voor zijn Magnesis, anders staat het hier stil en daar niet. */
+                if (r->m_EndMs == 0 && (r->m_Kind == Frozen || (r->m_Kind == Held && kind == Held)))
+                    return;
                 EndRemote(*r, "wij nemen het over");
             }
             for (Local& l : s_Local) {
@@ -395,17 +491,71 @@ namespace coop::rune_share {
             return actor != 0 && coop::game::IsActorListed(actor) ? actor : 0;
         }
 
-        std::uintptr_t OwnFrozenActor() {
-            const auto mgr = Manager(StasisMgr);
-            if (mgr == 0 || (At<std::uint8_t>(mgr + StasisMgr_Active) == 0 && s_OwnFrozen.load(std::memory_order_relaxed) == 0))
-                return 0;
-            for (int i = 0; i < StasisSlots; i++) {
-                const auto actor = coop::game::ReadLinkedActor(mgr + StasisMgr_Slots + StasisSlotSize * i);
-                if (actor != 0 && s_RemoteFrozen.load(std::memory_order_relaxed) != actor && coop::game::IsActorListed(actor) && IsFrozen(actor))
-                    return actor;
-            }
-            return 0;
+        bool LookOwnFrozen(const coop::game::ActorInfo& info, void* user) {
+            if (!IsFrozen(info.m_Actor) || s_RemoteFrozen.load(std::memory_order_relaxed) == info.m_Actor)
+                return false;
+            *static_cast<std::uintptr_t*>(user) = info.m_Actor;
+            return true;
         }
+
+        std::uintptr_t OwnFrozenActor(std::uint64_t now) {
+            const auto mgr = Manager(StasisMgr);
+            if (mgr != 0)
+                for (int i = 0; i < StasisSlots; i++) {
+                    const auto actor = coop::game::ReadLinkedActor(mgr + StasisMgr_Slots + StasisSlotSize * i);
+                    if (actor != 0 && s_RemoteFrozen.load(std::memory_order_relaxed) != actor && coop::game::IsActorListed(actor) && IsFrozen(actor))
+                        return actor;
+                }
+            /* In de speelsessie van 22-12-2026 is geen enkele Stasis gedeeld. Staat er niets in het beheer, dan telt het bit van
+             * het voorwerp zelf : dat is waarmee het spel het stilzet. */
+            static std::uint64_t s_Next = 0;
+            static std::uintptr_t s_Found = 0;
+            if (now >= s_Next) {
+                s_Next = now + 100;
+                s_Found = 0;
+                coop::game::ForEachListedActor(LookOwnFrozen, &s_Found);
+                static std::uintptr_t s_Told = 0;
+                if (s_Found != 0 && s_Told != s_Found && Log())
+                    Logging.Log("[botw-coop] rune samen : Stasis gevonden aan het voorwerp zelf, niet in het beheer");
+                s_Told = s_Found;
+            }
+            return s_Found != 0 && coop::game::IsActorListed(s_Found) && IsFrozen(s_Found) ? s_Found : 0;
+        }
+
+#ifdef COOP_TEST_KIT
+        bool LookFrozen(const coop::game::ActorInfo& info, void* user) {
+            if (IsFrozen(info.m_Actor)) {
+                Logging.Log("[botw-coop] proef stasis : %s %08x staat stil (acteur %lx)", info.m_Name, info.m_HashId, static_cast<unsigned long>(info.m_Actor));
+                ++*static_cast<int*>(user);
+            }
+            return false; /* doorzoeken */
+        }
+
+        /* Meetregel : wat staat er stil volgens de acteurs, en wat zegt het Stasis-beheer ? */
+        void ProbeStasis(std::uint64_t now) {
+            static std::uint64_t s_Next = 0;
+            static int s_Left = 200;
+            if (now < s_Next || s_Left <= 0)
+                return;
+            s_Next = now + 700;
+            int count = 0;
+            coop::game::ForEachListedActor(LookFrozen, &count);
+            if (count == 0)
+                return;
+            s_Left--;
+            const auto mgr = Manager(StasisMgr);
+            if (mgr == 0) {
+                Logging.Log("[botw-coop] proef stasis : geen beheer");
+                return;
+            }
+            const auto b = [&](int o) { return static_cast<unsigned>(At<std::uint8_t>(mgr + o)); };
+            Logging.Log("[botw-coop] proef stasis : beheer %lx, +40: %02x %02x %02x %02x %02x %02x %02x %02x", static_cast<unsigned long>(mgr),
+                b(0x40), b(0x41), b(0x42), b(0x43), b(0x44), b(0x45), b(0x46), b(0x47));
+            for (int i = 0; i < StasisSlots; i++)
+                if (const auto actor = coop::game::ReadLinkedActor(mgr + StasisMgr_Slots + StasisSlotSize * i))
+                    Logging.Log("[botw-coop] proef stasis : plek %d acteur %lx", i, static_cast<unsigned long>(actor));
+        }
+#endif
 
         void UpdateLocal(std::uint64_t now, bool partner) {
             const auto grabbed = GrabbedActor();
@@ -415,7 +565,7 @@ namespace coop::rune_share {
                 s_OwnFrozen.store(0, std::memory_order_release);
                 return;
             }
-            const auto frozen = OwnFrozenActor();
+            const auto frozen = OwnFrozenActor(now);
             if (grabbed != 0)
                 Take(grabbed, Held);
             if (frozen != 0)
@@ -444,8 +594,8 @@ namespace coop::rune_share {
                     std::memcpy(l.m_Ref, mtx, sizeof(mtx));
                 }
                 if (l.m_Actor == frozen && l.m_Kind == Frozen) {
-                    shared = frozen;
                     s_OwnFrozenHash.store(l.m_Hash, std::memory_order_relaxed);
+                    shared = frozen;
                 }
                 if (Change(mtx, l.m_Ref) > 0.02f) {
                     std::memcpy(l.m_Ref, mtx, sizeof(mtx));
@@ -456,20 +606,28 @@ namespace coop::rune_share {
                         continue;
                     if (Log())
                         Logging.Log("[botw-coop] rune samen : %08x ligt stil, leiding losgelaten", l.m_Hash);
+                    coop::enemy_life::NoteRuneMoved(l.m_Hash); /* de gewone regels bewaken de eindplaats */
                     l = {};
                     continue;
                 }
                 if (now - l.m_SentMs >= RepeatMs || (now - l.m_SentMs >= MinSendMs && Change(mtx, l.m_Sent) > 0.002f))
                     Publish(l, l.m_Kind, mtx, now);
             }
+            /* Zette hij het ook stil, maar de partner was eerst : onze klappen tellen bij hem mee. */
+            if (shared == 0 && frozen != 0)
+                for (const Remote& r : s_Remote)
+                    if (r.m_Hash != 0 && r.m_Actor == frozen && r.m_Kind == Frozen) {
+                        s_OwnFrozenHash.store(r.m_Hash, std::memory_order_relaxed);
+                        shared = frozen;
+                    }
             s_OwnFrozen.store(shared, std::memory_order_release);
         }
 
         void Accept(const Move& m, std::uint64_t now) {
             const bool holds = m.m_Kind == Held || m.m_Kind == Frozen;
             if (Local* l = FindLocal(m.m_Hash)) {
-                if (!holds && l->m_Kind != Loose)
-                    return; /* wij namen het over terwijl het bij hem nog bewoog */
+                if (l->m_Kind != Loose && (!holds || (m.m_Kind == Held && l->m_Kind == Frozen)))
+                    return; /* wij namen het over ; dit was nog onderweg */
                 if (Log())
                     Logging.Log("[botw-coop] rune samen : %08x is van de partner, wij laten los", m.m_Hash);
                 *l = {};
@@ -491,6 +649,12 @@ namespace coop::rune_share {
                     Logging.Log("[botw-coop] rune samen : %08x volgt de partner (soort %u)", m.m_Hash, m.m_Kind);
             }
             r->m_HeardMs = now;
+            if (!holds && r->m_Kind == Frozen && !r->m_Thaw && Here(*r) && IsFrozen(r->m_Actor)) {
+                /* Onze eigen Stasis zat er ook nog op : zijn einde telt voor allebei, anders blijft het hier in de lucht staan. */
+                Unfreeze(r->m_Actor);
+                if (Log())
+                    Logging.Log("[botw-coop] Stasis samen : %08x ook hier los, de partner was eerst", r->m_Hash);
+            }
             r->m_Stream.Push(m.m_TimeMs, m.m_Mtx, now);
             if (m.m_Kind == Done) {
                 if (r->m_EndMs == 0)
@@ -535,15 +699,24 @@ namespace coop::rune_share {
             const bool ended = r.m_EndMs != 0 && now >= r.m_EndMs;
             bool enemy = false;
             const auto actor = FindByHash(r.m_Hash, enemy);
-            if (actor != r.m_Actor) {
+            const auto id = actor != 0 ? coop::game::GetActorId(actor) : 0;
+            r.m_Enemy = enemy;
+            if (actor != r.m_Actor || id != r.m_Id) {
                 if (r.m_Thaw)
-                    Thaw(r, coop::game::IsActorListed(r.m_Actor));
+                    Thaw(r);
                 Unblock(r.m_Actor);
                 r.m_Actor = actor;
+                r.m_Id = id;
                 r.m_Placed = false;
             }
             float target[12], velocity[3];
-            if (!r.m_Stream.At(now, target, velocity) || actor == 0) {
+            const bool known = r.m_Stream.At(now, target, velocity);
+            if (known) {
+                for (int i = 0; i < 3; i++)
+                    r.m_Last[i] = target[i * 4 + 3];
+                r.m_HasLast = true;
+            }
+            if (!known || actor == 0) {
                 if (ended)
                     EndRemote(r, "klaar");
                 return;
@@ -559,7 +732,7 @@ namespace coop::rune_share {
             }
             const bool freeze = r.m_Kind == Frozen && r.m_EndMs == 0;
             if (!freeze && r.m_Thaw)
-                Thaw(r, true);
+                Thaw(r);
             if (!enemy) {
                 float have[12];
                 coop::game::GetActorMtx(actor, have);
@@ -588,7 +761,7 @@ namespace coop::rune_share {
             if (freeze && !r.m_Thaw && !IsFrozen(actor)) {
                 for (Remote& other : s_Remote)
                     if (&other != &r && other.m_Thaw)
-                        Thaw(other, coop::game::IsActorListed(other.m_Actor)); /* een klappenlijst, dus een tegelijk */
+                        Thaw(other); /* een klappenlijst, dus een tegelijk */
                 Freeze(r);
             } else if (r.m_Thaw && !IsFrozen(actor)) {
                 At<std::uint32_t>(actor + Actor_Flags) |= FrozenBit; /* onze eigen Stasis liet net alles los */
@@ -605,7 +778,7 @@ namespace coop::rune_share {
                 std::uintptr_t actor = 0;
                 if (const Local* l = FindLocal(in.m_Hash); l != nullptr && l->m_Kind == Frozen)
                     actor = l->m_Actor;
-                else if (const Remote* r = FindRemote(in.m_Hash); r != nullptr && r->m_Thaw)
+                else if (const Remote* r = FindRemote(in.m_Hash); r != nullptr && r->m_Kind == Frozen && Here(*r))
                     actor = r->m_Actor;
                 if (actor == 0 || !coop::game::IsActorListed(actor) || !IsFrozen(actor))
                     continue;
@@ -664,15 +837,26 @@ namespace coop::rune_share {
             s_Stage = stage.m_Revision;
             for (auto& p : s_BlockedPart)
                 p.store(0, std::memory_order_relaxed);
+            for (auto& a : s_BlockedActor)
+                a.store(0, std::memory_order_relaxed);
             Reset();
             return;
         }
+        for (int i = 0; i < MaxRemote; i++) /* weg terwijl de partner het vasthield : de plek komt weer vrij */
+            if (const auto a = s_BlockedActor[i].load(std::memory_order_acquire); a != 0 && !coop::game::IsActorListed(a)) {
+                s_BlockedActor[i].store(0, std::memory_order_relaxed);
+                s_BlockedPart[i].store(0, std::memory_order_release);
+            }
         if (!coop::config::g_RuneShare || stage.m_Revision == 0 || !coop::game::IsWorldReady()) {
             Reset();
             return;
         }
         const auto now = coop::clock::NowMs();
         const auto scope = coop::session::g_Remote.ScopeInStage(stage);
+#ifdef COOP_TEST_KIT
+        ProbeStasis(now);
+        RunWatch(now);
+#endif
         Move m;
         while (g_Incoming.Pop(m))
             if (m.m_Scope.Matches(scope))
@@ -687,7 +871,7 @@ namespace coop::rune_share {
     void OnFramePuppet(const float puppetMtx[12]) {
         const Remote* held = nullptr;
         for (const Remote& r : s_Remote)
-            if (r.m_Hash != 0 && r.m_Kind == Held && r.m_EndMs == 0 && r.m_Actor != 0)
+            if (r.m_Hash != 0 && r.m_Kind == Held && r.m_EndMs == 0 && (r.m_Actor != 0 || r.m_HasLast))
                 held = &r;
         if (held == nullptr)
             return; /* OnFrame laat de straal doven */
@@ -700,12 +884,17 @@ namespace coop::rune_share {
             for (int i = 0; i < 3; i++)
                 slate[i * 4 + 3] += puppetMtx[i * 4 + 1] * 0.8f + puppetMtx[i * 4 + 2] * 0.5f;
         }
-        float mtx[12];
-        coop::game::GetActorMtx(held->m_Actor, mtx);
+        float to[3] = { held->m_Last[0], held->m_Last[1], held->m_Last[2] };
+        if (held->m_Actor != 0) {
+            float mtx[12];
+            coop::game::GetActorMtx(held->m_Actor, mtx);
+            for (int i = 0; i < 3; i++)
+                to[i] = mtx[i * 4 + 3];
+        }
         float from[3], dir[3], up[3], length = 0.0f;
         for (int i = 0; i < 3; i++) {
             from[i] = slate[i * 4 + 3] + slate[i * 4 + 1] * 0.5f;
-            dir[i] = mtx[i * 4 + 3] - from[i];
+            dir[i] = to[i] - from[i];
             up[i] = slate[i * 4 + 2];
             length += dir[i] * dir[i];
         }

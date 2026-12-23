@@ -3,7 +3,6 @@
 #include <cstdint>
 
 #include "seqvalue.hpp"
-#include "spatial_scope.hpp"
 
 /*
  * Paard onder de partner-pop : lijf, manen, zadel en teugels (losse acteurs, zoals in het spel).
@@ -17,10 +16,14 @@
  *
  * Een oudere plugin of relay negeert HORS, en zonder de gemaakte acteurs is er alleen geen paard te zien.
  *
- * Afgestapt (nl.7.9) : het laatst bereden paard wordt onthouden (acteur en procesnummer). Zolang dat acteur bestaat :
+ * Afgestapt (nl.7.9) : het laatst bereden paard wordt onthouden (acteur en procesnummer) en gevolgd :
  *   HPRK <lijf> <vacht> <manen> <zadel> <teugels> <12 waarden : wereldmatrix> <scene>, 1 keer per seconde en tot 5 keer
  *   per seconde als het loopt ; lijf 0 = weg. De ander ziet een los model zonder botsing en zonder knoppen : opstappen
  *   kan niet, en zijn eigen paard (GameRomHorse*) blijft onaangeraakt.
+ *
+ * nl.7.12 : is het paard niet geladen (ver weg, na het laden), dan blijft de laatste plek gelden (horse_follow.hpp). De
+ *   ontvanger onthoudt hem ook als de partner even in een andere scene is, tot lijf 0 of tot de partner weg is. Onder de
+ *   ruiter en losgelaten is het een en hetzelfde model : bij op- en afstappen wordt niets gewist en opnieuw gemaakt.
  */
 namespace coop::horse {
 
@@ -51,8 +54,10 @@ namespace coop::horse {
     }
 
     struct Parked {
-        coop::session::SpatialScope m_Scope;   /* lokaal : alleen de scene ; van de partner : ook zijn bezoek */
+        std::uint64_t m_StageRevision = 0;     /* alleen lokaal */
         std::uint64_t m_TimeMs = 0;            /* ontvangst */
+        int m_From = 0;                        /* alleen van de partner : zijn nummer en de scene */
+        char m_Stage[64] = {};
         Look m_Look;
         float m_Mtx[12] = {};                  /* matrix 3x4 (rijen) in de wereld */
     };
@@ -70,6 +75,9 @@ namespace coop::horse {
     /* Netwerkthread : laatste waarde, met een begrensd aantal pogingen. */
     Pose ReadLocal();
 
+    /* Netwerkthread : HPRK van de partner, al gecontroleerd. */
+    void ReceiveParked(const Parked& p);
+
     /* Spelthread, elk beeld (lokale speler). */
     void OnFrameLocal();
 
@@ -77,7 +85,7 @@ namespace coop::horse {
        (opnieuw). true : er kwam een onderdeel bij, laat ruiter en paard samen opnieuw beginnen. */
     bool OnFramePuppet(const float puppetMtx[12], const char* riderSequence, bool restart);
 
-    /* Spelthread, elk beeld : het achtergelaten paard van de partner, ook als de pop er niet is. */
+    /* Spelthread, elk beeld, na de pop : het achtergelaten paard van de partner, en de overgang van en naar rijden. */
     void OnFrameParked();
 
     /* Pop weg : onderdelen ook weg, of vergeten als de wereld ze al heeft gewist. */

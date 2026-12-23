@@ -137,6 +137,9 @@ namespace coop::saves {
         Marker s_SnapMarkers[MaxMarkers];
         int s_SnapCount = 0;
         std::atomic<bool> s_SnapValid { false };
+        /* Kenmerk van de teruggezette Koroks (saves.hpp, KorokMark), onder hetzelfde slot. */
+        std::uint32_t s_KorokMark = 0, s_SnapKorokMark = 0, s_KorokLoad = 0;
+        std::uint64_t s_Owed[MaxOwed] = {}, s_SnapOwed[MaxOwed] = {};   /* 0 : leeg */
         std::atomic<std::uint64_t> s_BusySinceUs { 0 };  /* 0 : aucune sauvegarde en cours */
 
         void WriteAnnex(int slot);   /* definies apres les crochets dont elles appellent les fonctions d'origine */
@@ -174,6 +177,8 @@ namespace coop::saves {
                 s_SnapCount = s_MarkerCount;
                 for (int i = 0; i < s_MarkerCount; i++)
                     s_SnapMarkers[i] = s_Markers[i];
+                s_SnapKorokMark = s_KorokMark;
+                std::memcpy(s_SnapOwed, s_Owed, sizeof(s_Owed));
             }
             s_SnapValid.store(true, std::memory_order_release);
             s_BusySinceUs.store(coop::clock::NowUs() | 1, std::memory_order_release);
@@ -526,12 +531,24 @@ namespace coop::saves {
                 return;
             LoadRevisionMax();
             const std::uint64_t revision = s_RevisionMax + 1;
-            int len = std::snprintf(s_AnnexBuf, sizeof(s_AnnexBuf), "COOPTX 1\nprofile %.32s\nrev %lu\n", s_Profile,
-                                    static_cast<unsigned long>(revision));
+            int len = 0;
             {
                 /* Marqueurs figes a la demande de sauvegarde ; a defaut (demande non vue), la liste courante. */
                 MarkerLock lock;
                 const bool snap = s_SnapValid.load(std::memory_order_acquire);
+                /* Kenmerk en wachtende beloningen staan achter de revisie : daar leest een oudere versie overheen. */
+                char extra[40 + MaxOwed * 17] = {};
+                int used = 0;
+                if (const auto mark = snap ? s_SnapKorokMark : s_KorokMark; mark != 0)
+                    used += std::snprintf(extra, sizeof(extra), " korok %08x", static_cast<unsigned>(mark));
+                for (bool first = true; const std::uint64_t key : snap ? s_SnapOwed : s_Owed) {
+                    if (key == 0)
+                        continue;
+                    used += std::snprintf(extra + used, sizeof(extra) - used, first ? " quest %016lx" : " %016lx", static_cast<unsigned long>(key));
+                    first = false;
+                }
+                len = std::snprintf(s_AnnexBuf, sizeof(s_AnnexBuf), "COOPTX 1\nprofile %.32s\nrev %lu%s\n", s_Profile,
+                                    static_cast<unsigned long>(revision), extra);
                 const Marker* list = snap ? s_SnapMarkers : s_Markers;
                 const int count = snap ? s_SnapCount : s_MarkerCount;
                 for (int i = 0; i < count && len > 0 && len < static_cast<int>(sizeof(s_AnnexBuf)) - 130; i++)
@@ -552,6 +569,12 @@ namespace coop::saves {
         }
 
         void ReadAnnex(int slot) {
+            {
+                MarkerLock lock;
+                s_KorokMark = 0; /* zonder leesbare bijlage : niet teruggezet */
+                std::memset(s_Owed, 0, sizeof(s_Owed));
+                s_KorokLoad++;
+            }
             LoadRevisionMax();
             char path[64];
             std::snprintf(path, sizeof(path), "save:/coop/%d/coop_tx.txt", slot);
@@ -565,6 +588,8 @@ namespace coop::saves {
             char* line = s_AnnexBuf;
             int index = 0;
             unsigned long revision = 0;
+            unsigned korok = 0;
+            std::uint64_t owed[MaxOwed] = {};
             static Marker parsed[MaxMarkers];
             int count = 0;
             bool ok = true;
@@ -577,7 +602,21 @@ namespace coop::saves {
                 else if (index == 1)
                     ok = std::strncmp(line, "profile ", 8) == 0 && std::strlen(line + 8) == 32 && std::memcmp(line + 8, profile, 32) == 0;
                 else if (index == 2)
+                {
                     ok = std::sscanf(line, "rev %lu", &revision) == 1 && revision > 0;
+                    if (const char* mark = std::strstr(line, " korok "))
+                        std::sscanf(mark, " korok %8x", &korok);
+                    if (const char* list = std::strstr(line, " quest ")) {
+                        list += 7;
+                        for (std::uint64_t& key : owed) {
+                            char* end = nullptr;
+                            key = std::strtoull(list, &end, 16);
+                            if (end == list)
+                                break;
+                            list = end;
+                        }
+                    }
+                }
                 else if (*line != '\0') {
                     /* « D|C <transfert> [<objet> [<quantite> <durabilite> <bonus hex> <valeur>]] » (formes plus courtes :
                        annexes des versions precedentes, un exemplaire sans durabilite ni bonus). */
@@ -625,6 +664,9 @@ namespace coop::saves {
                 s_MarkerCount = count;
                 for (int i = 0; i < count; i++)
                     s_Markers[i] = parsed[i];
+                s_KorokMark = korok;
+                std::memcpy(s_Owed, owed, sizeof(s_Owed));
+                s_KorokLoad++;
             }
             PublishReport(true, revision, "point charge");
         }
@@ -862,6 +904,35 @@ namespace coop::saves {
             if (s_Markers[i].m_Kind == kind && std::memcmp(s_Markers[i].m_Id, id, 32) == 0)
                 return true;
         return false;
+    }
+
+    std::uint32_t KorokMark(std::uint32_t& load) {
+        MarkerLock lock;
+        load = s_KorokLoad;
+        return s_KorokMark;
+    }
+
+    bool SetKorokMark(std::uint32_t mark, std::uint32_t load) {
+        MarkerLock lock;
+        if (load != s_KorokLoad)
+            return false;
+        s_KorokMark = mark;
+        return true;
+    }
+
+    void SetOwed(const std::uint64_t* keys, int count) {
+        MarkerLock lock;
+        for (int i = 0; i < MaxOwed; i++)
+            s_Owed[i] = i < count ? keys[i] : 0;
+    }
+
+    int ReadOwed(std::uint64_t (&out)[MaxOwed]) {
+        MarkerLock lock;
+        int count = 0;
+        for (const std::uint64_t key : s_Owed)
+            if (key != 0)
+                out[count++] = key;
+        return count;
     }
 
     bool ProvenanceKnown() {

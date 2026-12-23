@@ -58,60 +58,18 @@ namespace coop::config {
             if (std::strncmp(line, "nickname_hex=", 13) == 0 && IsNicknameHex(line + 13))
                 std::strcpy(g_NicknameHex, line + 13);
             unsigned flag = 0;
-            if (std::sscanf(line, "partner_enemy_safe=%u", &flag) == 1)
-                g_PartnerEnemySafe = flag != 0;
-            if (std::sscanf(line, "enemy_pos=%u", &flag) == 1)
-                g_EnemyPos = flag != 0;
-            if (std::sscanf(line, "puzzle_pos=%u", &flag) == 1)
-                g_PuzzlePos = flag != 0;
-            if (std::sscanf(line, "fire=%u", &flag) == 1)
-                g_FireSync = flag != 0;
-            if (std::sscanf(line, "fires_placed=%u", &flag) == 1)
-                g_PlacedFireSync = flag != 0;
-            if (std::sscanf(line, "ice=%u", &flag) == 1)
-                g_IceSync = flag != 0;
-            if (std::sscanf(line, "rune_share=%u", &flag) == 1)
-                g_RuneShare = flag != 0;
-            if (std::sscanf(line, "switch=%u", &flag) == 1)
-                g_SwitchSync = flag != 0;
-            if (std::sscanf(line, "vanish=%u", &flag) == 1)
-                g_VanishSync = flag != 0;
-            if (std::sscanf(line, "trees=%u", &flag) == 1)
-                g_TreeSync = flag != 0;
-            if (std::sscanf(line, "tree_fall=%u", &flag) == 1)
-                g_TreeFall = flag != 0;
-            if (std::sscanf(line, "raft=%u", &flag) == 1)
-                g_RaftSync = flag != 0;
-            if (std::sscanf(line, "torch=%u", &flag) == 1)
-                g_TorchSync = flag != 0;
-            if (std::sscanf(line, "gyro=%u", &flag) == 1)
-                g_GyroSync = flag != 0;
-            if (std::sscanf(line, "switch_ai=%u", &flag) == 1)
-                g_SwitchAiSync = flag != 0;
-            if (std::sscanf(line, "night_enemies=%u", &flag) == 1)
-                g_NightEnemies = flag != 0;
-            if (std::sscanf(line, "enemy_copies=%u", &flag) == 1)
-                g_EnemyCopies = flag != 0;
+            /* Wat de spelers samen doen staat altijd aan (wens van de gebruiker, 22-12-2026) : regels als night_enemies=0 of raft=0 uit een
+               oudere botw-coop.txt tellen niet meer. Elkaar raken blijft een keuze van de host (RULE FF). */
             if (std::sscanf(line, "enemy_anim=%u", &flag) == 1 && flag <= 2)
                 g_EnemyAnim = flag;
-            if (std::sscanf(line, "cutscene=%u", &flag) == 1)
-                g_Cutscene = flag != 0;
             if (std::sscanf(line, "beast_eyes=%u", &flag) == 1 && flag <= 1)
                 g_BeastEyes = flag != 0;
             if (std::sscanf(line, "beast_intercycle=%u", &flag) == 1 && flag <= 1)
                 g_BeastIntercycle = flag != 0;
             if (std::sscanf(line, "dialogue=%u", &flag) == 1 && flag <= 2)
                 g_Dialogue = flag;
-            if (std::sscanf(line, "beast_rotate=%u", &flag) == 1)
-                g_BeastRotate = flag != 0;
             if (std::sscanf(line, "cutscene_range=%u", &flag) == 1 && flag <= 1000)
                 g_CutsceneRangeM = static_cast<int>(flag);
-            if (std::sscanf(line, "cutscene_tp=%u", &flag) == 1)
-                g_CutsceneTeleport = flag != 0;
-            if (std::sscanf(line, "beast_invite=%u", &flag) == 1)
-                g_BeastInvite = flag != 0;
-            if (std::sscanf(line, "rewards=%u", &flag) == 1)
-                g_ShareRewards = flag != 0;
             if (std::sscanf(line, "partner_range=%u", &flag) == 1 && flag >= 30 && flag <= 2000)
                 g_PartnerRangeM = static_cast<int>(flag);
             if (std::sscanf(line, "partner_hide=%u", &flag) == 1)
@@ -121,23 +79,15 @@ namespace coop::config {
                 g_Meal = flag != 0;
             if (std::sscanf(line, "extra_messages=%u", &flag) == 1)
                 g_ExtraMessages = flag != 0;
-            if (std::sscanf(line, "map=%u", &flag) == 1)
-                g_Map = flag != 0;
             if (std::sscanf(line, "starter_kit=%u", &flag) == 1)
                 g_StarterKit = flag != 0;
             if (std::sscanf(line, "minimap_edge=%u", &flag) == 1 && flag >= 40 && flag <= 1000)
                 g_MinimapEdgeM = static_cast<int>(flag);
-            if (std::sscanf(line, "share_map=%u", &flag) == 1)
-                g_MapShare = flag != 0;
             /* pvp= uit een oudere launcher telt niet meer : de host kiest (RULE FF, pvp.hpp). */
             if (std::sscanf(line, "share_armor=%u", &flag) == 1)
                 g_ShareArmor = flag != 0;
-            if (std::sscanf(line, "share_keyitems=%u", &flag) == 1)
-                g_ShareKeyItems = flag != 0;
             if (std::sscanf(line, "tp_consent=%u", &flag) == 1)
                 g_TpConsent = flag != 0;
-            if (std::sscanf(line, "far_jump=%u", &flag) == 1)
-                g_FarJump = flag != 0;
             if (std::sscanf(line, "share_rupees=%u", &flag) == 1)
                 coop::rupees::g_ShareRupees = flag != 0;
             if (std::sscanf(line, "partner_hud_ingame=%u", &flag) == 1)
@@ -146,8 +96,6 @@ namespace coop::config {
                 g_English = (line[5] == 'e' || line[5] == 'E') && (line[6] == 'n' || line[6] == 'N');
             if (std::sscanf(line, "desktop_hud_port=%u", &flag) == 1 && flag <= 65535)
                 g_DesktopHudPort.store(static_cast<std::uint16_t>(flag));
-            if (std::sscanf(line, "revive=%u", &flag) == 1)
-                g_Revive = flag != 0;
             if (std::sscanf(line, "revive_delay=%u", &flag) == 1 && flag <= 3600)
                 g_ReviveDelayS = static_cast<int>(flag);
             if (std::strncmp(line, "share_groups=", 13) == 0) {
@@ -533,6 +481,14 @@ namespace coop::config {
                 hi = mid - 1;
         }
         return 0;
+    }
+
+    int SyncFlagsOfGroup(int group, std::uint32_t* out, int max) {
+        int n = 0;
+        for (int i = 0; i < g_SyncFlagCount; i++)
+            if (s_SyncGroups[i] == group && n++ < max)
+                out[n - 1] = s_SyncHashes[i];
+        return n;
     }
 
     void Load() {

@@ -122,4 +122,112 @@ namespace coop::partner_ui_text {
         return len;
     }
 
+    /* ---- Naam boven het hoofd ---- */
+
+    constexpr int NameChars = 16; /* het "…" telt mee */
+
+    /* Volgend teken uit UTF-8 ; kapotte of afgebroken tekens geven 0xfffd. Leest nooit voorbij de afsluitende 0. */
+    constexpr char32_t NextChar(const char*& p) {
+        const auto lead = static_cast<unsigned char>(*p++);
+        if (lead < 0x80)
+            return lead;
+        const int more = lead >= 0xF0 && lead < 0xF5 ? 3 : lead >= 0xE0 && lead < 0xF0 ? 2 : lead >= 0xC2 && lead < 0xE0 ? 1 : 0;
+        if (more == 0)
+            return 0xFFFD;
+        char32_t c = lead & (0x3F >> more);
+        for (int i = 0; i < more; i++) {
+            if ((static_cast<unsigned char>(*p) & 0xC0) != 0x80)
+                return 0xFFFD;
+            c = c << 6 | (static_cast<unsigned char>(*p++) & 0x3F);
+        }
+        return c;
+    }
+
+    /*
+     * Leesbare letters voor een teken : zelf als het spel het in zijn Europese talen gebruikt, anders zonder accent (Å -> A,
+     * ł -> l) of in gewone letters (Ж -> Zh). nullptr : weglaten (emoji, tekens die het lettertype niet zeker heeft).
+     */
+    constexpr const char16_t* Readable(char32_t c, char16_t (&one)[2]) {
+        constexpr const char16_t* Same = u"ÀÁÂÄÇÈÉÊËÌÍÎÏÑÒÓÔÖÙÚÛÜßàáâäçèéêëìíîïñòóôöùúûüŒœ°…";
+        constexpr const char16_t* Latin1From = u"ÃÅÆÐÕØÝÞãåæðõøýþÿ";
+        constexpr const char16_t* Latin1To[] = { u"A", u"A", u"AE", u"D", u"O", u"O", u"Y", u"Th", u"a", u"a", u"ae", u"d", u"o", u"o",
+                                                 u"y", u"th", u"y" };
+        /* U+0100..U+017F zonder accent, en U+0430..U+044F (Russisch, kleine letters). */
+        constexpr const char16_t* ExtendedA = u"AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLl"
+                                              u"LlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+        constexpr const char16_t* Russian[] = { u"a", u"b", u"v", u"g", u"d", u"e", u"zh", u"z", u"i", u"y", u"k", u"l", u"m", u"n", u"o",
+                                                u"p", u"r", u"s", u"t", u"u", u"f", u"kh", u"ts", u"ch", u"sh", u"shch", u"", u"y", u"",
+                                                u"e", u"yu", u"ya" };
+        constexpr const char16_t* RussianCapital[] = { u"A", u"B", u"V", u"G", u"D", u"E", u"Zh", u"Z", u"I", u"Y", u"K", u"L", u"M", u"N",
+                                                       u"O", u"P", u"R", u"S", u"T", u"U", u"F", u"Kh", u"Ts", u"Ch", u"Sh", u"Shch", u"",
+                                                       u"Y", u"", u"E", u"Yu", u"Ya" };
+        if (c >= 0xFF01 && c <= 0xFF5E) /* brede letters */
+            c -= 0xFEE0;
+        if (c == 0xA0 || c == 0x3000)
+            c = ' ';
+        if (c == 0x2018 || c == 0x2019)
+            c = '\'';
+        if (c == 0x201C || c == 0x201D)
+            c = '"';
+        if (c >= 0x2010 && c <= 0x2015)
+            c = '-';
+        bool same = c >= 0x20 && c < 0x7F;
+        for (const char16_t* p = Same; *p != 0 && !same; ++p)
+            same = *p == c;
+        if (same) {
+            one[0] = static_cast<char16_t>(c);
+            one[1] = 0;
+            return one;
+        }
+        for (int i = 0; Latin1From[i] != 0; i++)
+            if (Latin1From[i] == c)
+                return Latin1To[i];
+        if (c >= 0x100 && c <= 0x17F) {
+            one[0] = ExtendedA[c - 0x100];
+            one[1] = 0;
+            return one;
+        }
+        if (c >= 0x410 && c <= 0x42F)
+            return RussianCapital[c - 0x410];
+        if (c >= 0x430 && c <= 0x44F)
+            return Russian[c - 0x430];
+        return c == 0x401 ? u"Yo" : c == 0x451 ? u"yo" : nullptr;
+    }
+
+    /* Naam van UTF-8 naar tekens die het spel kan tonen, zonder dubbele spaties, hoogstens NameChars lang (dan met "…").
+       Geeft de lengte terug, of 0 als er geen letter of cijfer overblijft : dan hoort er "Speler N" te staan. */
+    constexpr int PartnerName(const char* utf8, char16_t (&out)[NameChars + 1]) {
+        int len = 0;
+        bool space = false, letter = false, cut = false;
+        while (*utf8 != '\0' && !cut) {
+            char16_t one[2] = {};
+            const char16_t* text = Readable(NextChar(utf8), one);
+            for (; text != nullptr && *text != 0 && !cut; ++text) {
+                if (*text == u' ') {
+                    space = len > 0;
+                    continue;
+                }
+                if (len + (space ? 2 : 1) > NameChars) {
+                    cut = true;
+                    break;
+                }
+                if (space)
+                    out[len++] = u' ';
+                space = false;
+                out[len++] = *text;
+                letter |= (*text >= u'0' && *text <= u'9') || (*text >= u'A' && *text <= u'Z') || (*text >= u'a' && *text <= u'z')
+                    || (*text >= 0xC0 && *text != 0x2026);
+            }
+        }
+        if (cut) {
+            if (len == NameChars)
+                len--;
+            if (out[len - 1] == u' ')
+                len--;
+            out[len++] = 0x2026;
+        }
+        out[letter ? len : 0] = 0;
+        return letter ? len : 0;
+    }
+
 }

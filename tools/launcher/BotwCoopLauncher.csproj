@@ -12,7 +12,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BotwCoopLauncher</AssemblyName>
     <RootNamespace>BotwCoopLauncher</RootNamespace>
-    <Version>0.99.1</Version>
+    <Version>0.99.4</Version>
     <!-- Wat Windows en virusscanners bij Eigenschappen > Details tonen: eerlijk zeggen wat dit programma is. -->
     <AssemblyTitle>BOTW Coop launcher</AssemblyTitle>
     <Product>BOTW Coop</Product>
@@ -37,8 +37,17 @@
     <DebugSymbols>false</DebugSymbols>
     <PathMap>$(MSBuildProjectDirectory)=/launcher</PathMap>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <!-- botw.ico staat niet in git (spelicoon). Ontbreekt hij, dan het eigen reserve-icoon, met een waarschuwing: 0.99.3 ging
+         zonder icoon de deur uit omdat dit stil gebeurde. -->
     <ApplicationIcon Condition="Exists('botw.ico')">botw.ico</ApplicationIcon>
+    <ApplicationIcon Condition="!Exists('botw.ico')">reserve.ico</ApplicationIcon>
+    <!-- Ander icoon = opnieuw compileren: anders houdt een tussenbuild het vorige icoon. -->
+    <DefineConstants Condition="!Exists('botw.ico')">$(DefineConstants);RESERVE_ICON</DefineConstants>
   </PropertyGroup>
+
+  <Target Name="WarnIcon" BeforeTargets="CoreCompile;Publish" Condition="!Exists('botw.ico')">
+    <Warning Code="BOTW001" Text="tools\launcher\botw.ico ontbreekt: de launcher krijgt het reserve-icoon. Kopieer botw.ico voor een uitgave." />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="Ryujinx.LibHac" Version="0.21.0-alpha.133" />

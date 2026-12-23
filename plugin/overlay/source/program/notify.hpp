@@ -21,6 +21,14 @@ namespace coop::notify {
        jeu (vtable des SafeString inconnue) ou si le libelle n'existe pas. */
     bool LookupMessage(const char* file, const char* label, char* out, std::size_t cap, bool preserveLines = false);
 
+    /* Naam van een voorwerp zoals de tas van het spel hem toont, in de taal van het spel (main+0xe84d90). effect :
+       CookData::m_Effect van een gerecht, dan staat ook "(kracht)" of "Mighty" erbij. Kent het spel hem niet, dan de
+       namenlijst en anders een algemeen woord ; nooit de interne naam. Fil du jeu. Blijft 32 namen lang geldig. */
+    const char* ItemName(const char* actor, int effect = -1);
+
+    /* De banner houdt zoveel tekens ; Post kort langere tekst af met "…". */
+    constexpr int BannerChars = 46;
+
     /* Lecture du curseur de la dernière boîte locale acceptée, sur 1000. */
     int DialogueReveal();
 
@@ -34,7 +42,7 @@ namespace coop::notify {
         TagExtra = 5,     /* wat de partner doet, geen antwoord nodig : alleen in beeld met extra_messages=1 */
     };
 
-    /* Met un message en file (UTF-8, tronque a 46 caracteres). Tout fil. Dezelfde tekst met dezelfde soort die al in
+    /* Met un message en file (UTF-8, tronque a BannerChars, met "…"). Tout fil. Dezelfde tekst met dezelfde soort die al in
        de wachtrij staat, wordt niet nog eens toegevoegd. */
     void Post(const char* text, int tag = TagNone);
 

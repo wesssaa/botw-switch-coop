@@ -1,5 +1,6 @@
 #pragma once
 
+#include <initializer_list>
 #include <string_view>
 
 /*
@@ -22,6 +23,20 @@ namespace coop::aggro_rules {
             if (n.starts_with(prefix))
                 return true;
         return false;
+    }
+
+    /* Animatiereeks waaraan te zien is dat een vijand een speler gezien heeft of vecht : dezelfde woorden als in de server
+       (AGGRO_RULES : gevecht, aanval en gezien). */
+    constexpr bool IsFightSequence(const char* sequence) {
+        if (sequence == nullptr)
+            return false;
+        const std::string_view n(sequence);
+        for (const std::string_view part : { "Attack", "Battle", "DrawWeapon", "Howl", "FireBall", "ArrowReload", "ArrowDraw", "ArrowShoot",
+                 "Rebound", "GrabAndShoot", "BeamSmall", "Throw_Ice_Bullet", "Thunder", "Notice", "Angry", "ViewTerror", "WaitThreat",
+                 "BlownOff", "Damage" })
+            if (n.find(part) != std::string_view::npos)
+                return true;
+        return n == "Find";
     }
 
 }

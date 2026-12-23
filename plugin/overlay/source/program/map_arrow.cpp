@@ -27,9 +27,13 @@ namespace coop::map_arrow {
         constexpr std::uintptr_t DrawQuad = 0xed4ecc;
         constexpr const char* StampPane = "P_StampIcon_00";
         constexpr std::uint8_t ArrowFrame = 34 - 27;
+        constexpr std::uint8_t DotFrame = 35 - 27;
 
         std::atomic<int> s_Index { -1 };              /* nummer van onze pijl, -1 : geen */
-        std::atomic<std::uint64_t> s_Turn { 0 };      /* Turn, in een keer geschreven en gelezen */
+        std::atomic<std::uint64_t> s_Turn { 0 };      /* Turn, in een keer geschreven en gelezen : stand op het scherm */
+        std::atomic<bool> s_Edge { false };           /* de punt aan de rand (schuiven) in plaats van de pijl (draaien) */
+
+        Turn s_Up;                                    /* wat boven ligt, in de wereld (speldraad) */
 
         /* Alleen tijdens het tekenen (een tekenthread). */
         int s_Ours = -1;    /* hoeveelste vierkant van dit paneel */
@@ -47,7 +51,8 @@ namespace coop::map_arrow {
             const auto on = Read<const std::uint8_t*>(pane + 0x1f8);
             const auto frames = Read<const std::uint8_t*>(pane + 0x208);
             if (index < 0 || static_cast<std::uint32_t>(index) >= count || Read<std::uint32_t>(pane + 0x200) < count
-                || on == nullptr || frames == nullptr || on[index] == 0 || frames[index] != ArrowFrame
+                || on == nullptr || frames == nullptr || on[index] == 0
+                || frames[index] != (s_Edge.load(std::memory_order_relaxed) ? DotFrame : ArrowFrame)
                 || std::strncmp(reinterpret_cast<const char*>(pane + 0xb8), StampPane, 24) != 0)
                 return -1;
             int before = 0;
@@ -69,7 +74,11 @@ namespace coop::map_arrow {
             static void Callback(void* context, void* texture, float* matrix, void* projection, void* uvScale, void* uvOffset,
                                  void* color, float value) {
                 if (s_Ours >= 0 && s_Drawn++ == s_Ours) {
-                    Rotate(matrix, std::bit_cast<Turn>(s_Turn.load(std::memory_order_relaxed)));
+                    const Turn turn = std::bit_cast<Turn>(s_Turn.load(std::memory_order_relaxed));
+                    if (s_Edge.load(std::memory_order_relaxed))
+                        Push(matrix, turn);
+                    else
+                        Rotate(matrix, turn);
                     s_Turned.fetch_add(1, std::memory_order_relaxed);
                 }
                 Orig(context, texture, matrix, projection, uvScale, uvOffset, color, value);
@@ -82,6 +91,14 @@ namespace coop::map_arrow {
         MassDrawHook::InstallAtOffset(MassDraw);
         DrawQuadHook::InstallAtOffset(DrawQuad);
         Logging.Log("[botw-coop] kaart : hooks voor de draaiende pijl geplaatst (main+0x%lx en main+0x%lx)", MassDraw, DrawQuad);
+    }
+
+    void SetUp(bool minimap) {
+        float x = 0.0f, z = -1.0f;
+        if (!minimap)
+            s_Up = {};
+        else if (coop::game::ReadCameraHeading(x, z))
+            FromForward(x, z, s_Up);
     }
 
     void Set(std::uintptr_t stamp, float forwardX, float forwardZ) {
@@ -99,7 +116,8 @@ namespace coop::map_arrow {
         s_Now = s_Shown ? Toward(s_Now, s_Want, 1.0f - std::exp(-static_cast<float>(now - s_LastMs) / SmoothMs)) : s_Want;
         s_Shown = known || s_Shown;
         s_LastMs = now;
-        s_Turn.store(std::bit_cast<std::uint64_t>(s_Now), std::memory_order_relaxed);
+        s_Edge.store(false, std::memory_order_relaxed);
+        s_Turn.store(std::bit_cast<std::uint64_t>(OnScreen(s_Now, s_Up)), std::memory_order_relaxed);
         const int index = Read<std::int32_t>(stamp + 0x40);
         s_Index.store(index, std::memory_order_release);
         if (now - s_LogAt >= 30000) {
@@ -108,6 +126,18 @@ namespace coop::map_arrow {
             Logging.Log("[botw-coop] kaart : pijl van de partner draait mee, nu %d graden (0 = noord, 90 = oost), icoon nr.%d, %d keer gedraaid getekend",
                 degrees, index, s_Turned.exchange(0, std::memory_order_relaxed));
         }
+    }
+
+    void SetEdge(std::uintptr_t stamp, float x, float z) {
+        if (stamp == 0 || !coop::game::CanReadMemory(stamp, 0x44)) {
+            s_Index.store(-1, std::memory_order_release);
+            return;
+        }
+        Turn outward;
+        FromForward(x, z, outward);
+        s_Turn.store(std::bit_cast<std::uint64_t>(OnScreen(outward, s_Up)), std::memory_order_relaxed);
+        s_Edge.store(true, std::memory_order_relaxed);
+        s_Index.store(Read<std::int32_t>(stamp + 0x40), std::memory_order_release);
     }
 
 }

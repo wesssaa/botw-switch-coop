@@ -148,6 +148,8 @@ namespace coop::enemy_life {
     /* Vrai si cet objet de carte (ennemi, objet d'enigme) suit ici la copie de l'autre joueur : son mouvement vient
        du reseau, pas de notre monde (pvp.cpp ne compte pas ses chocs). Fil du jeu. */
     bool IsFollowingPartner(std::uint32_t hashId);
+    /* Vecht deze vijand nu (aggro_rules::IsFightSequence), hier of bij de partner ? Fil du jeu. */
+    bool IsFighting(std::uint32_t hashId);
 
     /*
      * De partner heeft deze vijand verslagen (zijn vlag kwam ageFrames beelden geleden binnen) : waar als onze kopie
@@ -162,6 +164,10 @@ namespace coop::enemy_life {
         int           m_Leader = 0;   /* speler die nu leidt, 0 = onbekend */
     };
     PartnerView ViewPartner(std::uint32_t hashId);
+
+    /* Onze speler liet dit voorwerp net los na Magnesis of Stasis (rune_share.cpp) : is het een los voorwerp, dan zijn wij
+       leidend tot het echt stilligt en melden wij de eindplaats. Speldraad. */
+    void NoteRuneMoved(std::uint32_t hashId);
     /* Verslagen sinds de laatste bloedmaan, hier of bij de partner. Fil du jeu. */
     bool IsDead(std::uint32_t hashId);
     /* Waar als onze vijanden nu niet bewegen (menu, tussenfilm, game over, spel hangt). Elke draad. */

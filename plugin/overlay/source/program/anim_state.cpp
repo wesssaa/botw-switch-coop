@@ -5,7 +5,7 @@
 #include "config.hpp"
 #include "enemy_life.hpp"
 #include "game.hpp"
-
+#include "puppet_pose.hpp"
 #include "pvp.hpp"
 
 #include "lib.hpp"
@@ -99,7 +99,8 @@ namespace coop::anim_state {
                 return Swim;
             if (std::strcmp(n, "ParashawlGlide") == 0 || std::strcmp(n, "SurfingOnPara") == 0)
                 return Glide;
-            if (std::strcmp(n, "Fall") == 0 || StartsWith(n, "SlippingDown"))
+            if (std::strcmp(n, "Fall") == 0 || StartsWith(n, "SlippingDown")
+                || std::strcmp(n, "JumpHorseRide") == 0) /* van het zadel gesprongen : hij hangt al in de lucht */
                 return Fall;
             if (StartsWith(n, "Surfing"))
                 return Surf;
@@ -288,20 +289,22 @@ namespace coop::anim_state {
         /*
          * Rijden (paard, motor) : een rit duurt lang zonder nieuwe reeks, dus de toestand blijft staan tot een reeks
          * die duidelijk "niet meer rijden" betekent. Namen uit de ASList Player (Player.baslist, 1.9.0) : de motor deelt
-         * veel reeksen met het paard (JumpHorseRide, AimHorse*, Cut*HorseRide, RideonAboveHorse...) ; die houden de
-         * toestand zoals hij is.
+         * veel reeksen met het paard (AimHorse*, Cut*HorseRide...) ; die houden de toestand zoals hij is. Op- en afstappen
+         * (On, Off) gaan pas een paar beelden later in, als de kant bekend is (StepRide).
          */
-        enum class Ride : std::uint8_t { None, Horse, Bike, Wheelie, Keep, Exit };
+        enum class Ride : std::uint8_t { None, Horse, Bike, Wheelie, Keep, Exit, On, Off };
 
         Ride RideClass(const char* n) {
             if (std::strcmp(n, "MotorcycleWheelie") == 0)
                 return Ride::Wheelie;
             if (StartsWith(n, "Motorcycle"))
                 return Ride::Bike;
-            if (StartsWith(n, "HorseRun") || std::strcmp(n, "HorseWait") == 0 || StartsWith(n, "Horse_")
-                || std::strcmp(n, "RideonWaitHorse") == 0 || std::strcmp(n, "RideonRunHorse") == 0
-                || std::strcmp(n, "RideonHorseJump") == 0)
+            if (StartsWith(n, "HorseRun") || std::strcmp(n, "HorseWait") == 0 || StartsWith(n, "Horse_"))
                 return Ride::Horse;
+            if (std::strcmp(n, "RideonWaitHorse") == 0 || std::strcmp(n, "RideonRunHorse") == 0 || std::strcmp(n, "RideonAboveHorse") == 0)
+                return Ride::On;
+            if (std::strcmp(n, "DismountHorse") == 0)
+                return Ride::Off;
             /* Eraf geslagen (zonder DismountHorse) of gewoon te voet bezig ; namen uit de ASList « Player » van 1.9.0. */
             static constexpr const char* OnFoot[] = {
                 "DamageL", "DamageLStand", "DamageM", "LandDamage", "LandDamageStand", "DeadRagdoll", "WaitAttention",
@@ -310,7 +313,7 @@ namespace coop::anim_state {
             for (const char* name : OnFoot)
                 if (std::strcmp(n, name) == 0)
                     return Ride::Exit;
-            if (std::strcmp(n, "DismountHorse") == 0 || std::strcmp(n, "Wait") == 0 || std::strcmp(n, "Move") == 0
+            if (std::strcmp(n, "JumpHorseRide") == 0 || std::strcmp(n, "Wait") == 0 || std::strcmp(n, "Move") == 0
                 || std::strcmp(n, "Dash") == 0 || std::strcmp(n, "Land") == 0 || std::strcmp(n, "Jump") == 0
                 || std::strcmp(n, "Fall") == 0 || std::strcmp(n, "Dead") == 0 || std::strcmp(n, "HorseDead") == 0)
                 return Ride::Exit;
@@ -346,7 +349,8 @@ namespace coop::anim_state {
             { "CutChargeLswordSpin", "CutCharge", 1500, ActionKind::ByState }, { "CutJustRush", "CutRush", 1300 },
             { "CutJustFinish", "CutSF", 900 },  { "CutAfterJust", "CutJust", 600 },
             { "CutS4", "CutS3", 700 },          { "CutNinja", "CutNinja", 800 },
-            { "CutReverse", "CutS1", 600 },     { "CutAfterJump", "CutJump", 900 },
+            { "CutReverse", "GuardBreak", 900, ActionKind::Standing }, /* wapen ketst af : terugslag, geen slag */
+            { "CutAfterJump", "CutJump", 900 },
             /* 28, 29 : slagen te paard. */
             { "CutHorseRide", "CutS1", 700, ActionKind::RideCut },   { "CutJumpHorseRide", "CutJump", 900, ActionKind::RideCut },
             /* 30..32 (21-12-2026) : achterwaartse salto, zijsprong (Z-targeting) en rol. De richting van de stap kiest
@@ -412,6 +416,34 @@ namespace coop::anim_state {
             { "CutChargeHorseRide", "CutS1", 900, ActionKind::RideCut },
             { "CutRodeoRush", "CutS1", 700, ActionKind::RideCut },
             { "CutRodeoFinish", "CutS1", 900, ActionKind::RideCut }, { "WakeBoardOn", "SealOn", 1500 },
+            /* nl.7.12 : op- en afstappen (geen reeks van de speler : StepRide kiest de kant), eraf springen, het paard zelf. */
+            { "#RideOnL", "RideOnL", 1500, ActionKind::Standing },   { "#RideOnR", "RideOnR", 1500, ActionKind::Standing },
+            { "#RideOnLF", "RideOnLF", 1500, ActionKind::Standing }, { "#RideOnRF", "RideOnRF", 1500, ActionKind::Standing },
+            { "#RideOnF", "RideOnF", 1300, ActionKind::Standing },   { "#RideOnB", "RideOnB", 1500, ActionKind::Standing },
+            { "#RideOnU", "RideOnU", 700, ActionKind::Standing },    { "#BikeOnL", "BikeOnL", 1200, ActionKind::Standing },
+            { "#BikeOnR", "BikeOnR", 1200, ActionKind::Standing },   { "#BikeOnB", "BikeOnB", 1500, ActionKind::Standing },
+            { "#BikeOnU", "BikeOnU", 700, ActionKind::Standing },
+            { "#RideOffL", "RideOffL", 1000 }, { "#RideOffR", "RideOffR", 1000 }, { "#RideOffB", "RideOffB", 1000 },
+            { "#BikeOffL", "BikeOffL", 1000 }, { "#BikeOffR", "BikeOffR", 1000 },
+            { "#RideJump", "RideJump", 700 },   { "JumpWaitHorseRide", "RideReady", 500 },
+            { "Horse_Crash", "HorseCrash", 1560 }, { "Horse_Move_Slip", "HorseSlip", 800 },
+            { "Horse_Courbette", "HorseRear", 1900 }, { "HorseDead", "RideDead", 8000 },
+            { "MotorcycleFall", "BikeFall", 500 }, { "MotorcycleLand", "BikeLand", 400 },
+            /* Rust : het lijf heet gewoon "Wait", maar het gezicht (sleuf 3) heeft per beweging een eigen reeks. */
+            { "FaceRandomNemui", "IdleYawn", 15000, ActionKind::Soft }, { "FaceRandomRelaxUpper", "IdleStretch", 7300, ActionKind::Soft },
+            { "FaceRandomKinnikujiman", "IdleFlex", 6300, ActionKind::Soft }, { "FaceRandomWipeHand", "SneakWipe", 5400, ActionKind::Soft },
+            /* Remmen, omdraaien en neerkomen na een zijsprong, salto of glijpartij. */
+            { "Brake", "Brake", 270, ActionKind::Standing }, { "Turn", "Brake", 270, ActionKind::Standing },
+            { "StepLand", "StepEdB", 460, ActionKind::Standing }, { "BackJumpLand", "BackJumpEd", 860, ActionKind::Standing },
+            { "SlideLand", "SlideEd", 400, ActionKind::Standing },
+            /* De Sheikah Slate pakken en weer aan de riem hangen (sleuf 2 : alleen de arm). */
+            { "ItemEquipLeftOn", "SlateOn", 400, ActionKind::Upper }, { "ItemEquipLeftOff", "SlateOff", 930, ActionKind::Upper },
+            /* nl.7.14 : lichte klap in de beweging (ook te paard) en gehurkt, uitglijden op een natte wand, over de rand naar
+               beneden klimmen, ladder af en omhoog springen, tegen een wand op rennen. */
+            { "DamageSUpper", "HitUp", 560, ActionKind::Upper }, { "SquatDamage", "SneakHit", 560 },
+            { "ClimbSlip", "ClimbSlip", 900 },  { "GroundDownToWall", "ClimbDown", 760 },
+            { "LadderLand", "LadderLand", 440 }, { "LadderJump", "LadderJump", 1000 },
+            { "WallDashSt", "WallDash", 500 },
         };
         constexpr int ActionCount = sizeof(Actions) / sizeof(Actions[0]);
         static_assert(std::string_view(Actions[ActBowCharge - 1].m_Player) == "BowCharge"
@@ -419,7 +451,18 @@ namespace coop::anim_state {
             && std::string_view(Actions[ActThrow - 1].m_Player) == "GrabThrow"
             && std::string_view(Actions[ActPutDown - 1].m_Player) == "GrabPut");
         static_assert(std::string_view(Actions[ActEat - 1].m_Player) == "#Eat"
-            && std::string_view(Actions[ActBikeJump - 1].m_Player) == "JumpHorseRide");
+            && std::string_view(Actions[ActBikeJump - 1].m_Player) == "JumpHorseRide"
+            && std::string_view(Actions[ActRideOnL - 1].m_Player) == "#RideOnL"
+            && std::string_view(Actions[ActBikeOnU - 1].m_Player) == "#BikeOnU"
+            && std::string_view(Actions[ActRideOffL - 1].m_Player) == "#RideOffL"
+            && std::string_view(Actions[ActBikeOffR - 1].m_Player) == "#BikeOffR"
+            && std::string_view(Actions[ActRideJump - 1].m_Player) == "#RideJump"
+            && std::string_view(Actions[ActRideReady - 1].m_Player) == "JumpWaitHorseRide"
+            && std::string_view(Actions[ActRideDead - 1].m_Player) == "HorseDead"
+            && std::string_view(Actions[ActBrake - 1].m_Player) == "Brake" && std::string_view(Actions[ActTurn - 1].m_Player) == "Turn"
+            && std::string_view(Actions[ActStepLand - 1].m_Player) == "StepLand"
+            && std::string_view(Actions[ActClimbJump - 1].m_Player) == "ClimbJump" && std::string_view(Actions[ActHitUpper - 1].m_Player) == "DamageSUpper"
+            && std::string_view(Actions[ActHitSneak - 1].m_Player) == "SquatDamage");
         static_assert(ActionCount < HoldCode);
 
         /* Boog, runes en gooien zitten bij Link in sleuf 1 of 2 ; de eerste codes horen bij sleuf 0 (anders dubbel). */
@@ -437,7 +480,8 @@ namespace coop::anim_state {
                 const std::uint32_t last = s_LastFrame[a].exchange(frame, std::memory_order_relaxed);
                 if (ActionInSlot(a, 1) && last != 0 && frame - last < 3)
                     return;
-                NoteLocalAction(static_cast<std::uint8_t>(a + 1));
+                /* Van een paard springen is dezelfde reeks als van de motor ; hier rijdt hij nog. */
+                NoteLocalAction(a + 1 == ActBikeJump && s_Ride == Horse ? ActRideJump : static_cast<std::uint8_t>(a + 1));
                 return;
             }
         }
@@ -470,6 +514,58 @@ namespace coop::anim_state {
             }
         }
 
+        /*
+         * Op- of afstappen loopt : de reeks zegt niet aan welke kant, de heup van Link wel. Links plek is bij het opstappen meteen
+         * die van het zadel (de Sheikah Slate hing dan 1,2 m lager, sessie 22-12-2026) en blijft daar bij het afstappen tot
+         * beeld 17 (clips Horse_Rideon_* en Horse_Dismount_*). Tot de kant bekend is blijft de stand zoals hij was.
+         */
+        enum class Step : std::uint8_t { None, On, OnAbove, Off };
+        std::atomic<Step> s_Step { Step::None };
+        std::atomic<std::uint32_t> s_StepFrame { 0 };
+
+        void BeginStep(Step step) {
+            s_StepFrame.store(s_Frames.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            s_Step.store(step, std::memory_order_release);
+        }
+
+        void StepRide(std::uintptr_t player, const coop::game::PlayerState& st) {
+            const Step step = s_Step.load(std::memory_order_acquire);
+            if (step == Step::None)
+                return;
+            static coop::game::Bone s_Hip;
+            const std::uint32_t age = s_Frames.load(std::memory_order_relaxed) - s_StepFrame.load(std::memory_order_relaxed);
+            float hip[12] = {};
+            const bool known = age >= 2 && player != 0 && coop::game::ReadBone(player, "Skl_Root", s_Hip, hip);
+            std::uint8_t code = 0;
+            bool bike = s_Ride == Bike || s_Ride == Wheelie;
+            if (step == Step::Off) {
+                if (known)
+                    code = coop::puppet_pose::RideOffCode(hip[3], hip[7], bike);
+                if (code == 0 && age >= 8)
+                    code = bike ? ActBikeOffL : ActRideOffL;
+            } else if (age >= 2) {
+                bike = coop::game::FindActor("GameROMMotorcycle", st.m_Pos, 2.5f) != 0;
+                if (step == Step::OnAbove)
+                    code = bike ? ActBikeOnU : ActRideOnU;
+                else if (known)
+                    code = coop::puppet_pose::RideOnCode(hip[3], hip[11], bike);
+                if (code == 0 && age >= 4)
+                    code = bike ? ActBikeOnL : ActRideOnL;
+            }
+            if (code == 0)
+                return;
+            Step expected = step;
+            if (!s_Step.compare_exchange_strong(expected, Step::None))
+                return; /* intussen begon er al iets anders */
+            s_Ride = step == Step::Off ? Ground : bike ? Bike : Horse;
+            s_Local.store(s_Ride, std::memory_order_relaxed);
+            NoteLocalAction(code);
+            static int s_Logs = 0;
+            if (s_Logs++ < 60)
+                Logging.Log("[botw-coop] lokale animatie : %s %s (code %u, na %u beelden, heup %.2f %.2f %.2f)", step == Step::Off ? "stapt af van" : "stapt op",
+                    bike ? "de motor" : "het paard", code, age, static_cast<double>(hip[3]), static_cast<double>(hip[7]), static_cast<double>(hip[11]));
+        }
+
         std::atomic<std::uint32_t> s_GuardLogs { 0 };
 
         HOOK_DEFINE_TRAMPOLINE(StartSequenceHook) {
@@ -482,8 +578,11 @@ namespace coop::anim_state {
                     && !g_LocalGuard.exchange(true, std::memory_order_relaxed)
                     && s_GuardLogs.fetch_add(1, std::memory_order_relaxed) < 60)
                     Logging.Log("[botw-coop] lokale animatie : schild omhoog");
-                if (slot >= 3 && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed) && name != nullptr && name->m_Str != nullptr)
+                if (slot >= 3 && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed) && name != nullptr && name->m_Str != nullptr) {
                     NoteWeather(name->m_Str);
+                    if (slot == 3 && StartsWith(name->m_Str, "FaceRandom"))
+                        NoteAction(name->m_Str, 0);
+                }
                 if (slot >= BodySlots && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed) && name != nullptr
                     && name->m_Str != nullptr && IsCall(name->m_Str) && FirstTime(name->m_Str, slot))
                     Logging.Log("[botw-coop] lokale animatie : fluiten \"%s\" in sleuf %d, bank %d", name->m_Str, slot, bank);
@@ -497,7 +596,15 @@ namespace coop::anim_state {
                     NoteDrawn(buf);
                     NoteAction(buf, 0);
                     std::uint8_t c = Classify(buf);
-                    switch (RideClass(buf)) {
+                    const Ride ride = RideClass(buf);
+                    if (ride != Ride::Keep || c != Ground)
+                        s_Step = Step::None;
+                    switch (ride) {
+                        case Ride::On: BeginStep(std::strcmp(buf, "RideonAboveHorse") == 0 ? Step::OnAbove : Step::On); break;
+                        case Ride::Off:
+                            if (s_Ride != Ground)
+                                BeginStep(Step::Off);
+                            break;
                         case Ride::Horse: s_Ride = Horse; break;
                         case Ride::Bike: s_Ride = Bike; break;
                         case Ride::Wheelie: s_Ride = Wheelie; break;
@@ -714,9 +821,11 @@ namespace coop::anim_state {
         if (list != 0 && list != s_LastList) {
             s_LastList = list;
             s_Ride = Ground;
+            s_Step = Step::None;
             s_Local.store(Ground, std::memory_order_relaxed);
             s_Drawn = Drawn::None;
         }
+        StepRide(actor, st);
         s_PlayerList.store(list, std::memory_order_relaxed);
         UpdateShown(list, st);
         const std::uint8_t shown = Shown();

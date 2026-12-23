@@ -11,6 +11,10 @@ public sealed class Settings
     public string RyujinxDeclined { get; set; } = "";
     /// <summary>Online gevonden nieuwere Ryujinx die de speler heeft afgeslagen ("bijwerken|versie"): niet opnieuw vragen.</summary>
     public string RyujinxOnlineDeclined { get; set; } = "";
+    /// <summary>Ryujinx.exe waarvoor de snelkoppelingen al zijn aangepast of afgeslagen: niet opnieuw vragen.</summary>
+    public string RyujinxShortcutsAsked { get; set; } = "";
+    /// <summary>Extra spelers in Ryujinx die van de speler mogen blijven (RyujinxControllers.Extra.Key): niet opnieuw vragen.</summary>
+    public string ControllersKept { get; set; } = "";
     /// <summary>GitHub-release die de speler heeft afgeslagen (etiket): pas weer vragen bij een volgende release.</summary>
     public string UpdateDeclined { get; set; } = "";
     /// <summary>
@@ -84,17 +88,11 @@ public sealed class Settings
     /// (RULE FF, plugin pvp.hpp). De oude instelling Pvp (stond standaard aan) telt niet meer.
     /// </summary>
     public bool FriendlyFire { get; set; }
-    /// Nieuwe kleding ook aan de ander geven (ligne share_armor=, plugin item_share.hpp).
-    public bool ShareArmor { get; set; } = true;
     /// Teleporteren naar de ander alleen met toestemming (tpa) (ligne tp_consent=, plugin tpa.hpp).
     public bool TpConsent { get; set; } = true;
-    /// Rupees delen: een portemonnee voor allebei (ligne share_rupees=, plugin rupees.hpp).
-    public bool ShareRupees { get; set; } = true;
     /// Partner in het spel zelf tonen: naam en online/offline onderaan het pauzemenu, afstand en richting onder de
     /// klok bij de minimap, levensbalk met harten boven zijn Link (ligne partner_hud_ingame=, plugin partner_ui.hpp).
     public bool PartnerHudInGame { get; set; } = true;
-    /// Proeffuncties die de gebruiker zelf heeft omgezet, per sleutel van botw-coop.txt (Experiments.cs).
-    public Dictionary<string, bool> Experiments { get; set; } = new();
 
     /// <summary>
     /// Startpakket (ligne starter_kit= de botw-coop.txt, plugin gear.cpp) : eenmalig per save wapens, runen,
@@ -103,10 +101,14 @@ public sealed class Settings
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool StarterKit { get; set; }
-    /// <summary>Taal van de launcher: "nl" (Nederlands, standaard) of "en" (English). Zie Lang.cs.</summary>
+    /// <summary>Taal van de launcher: "nl" of "en". De eerste keer Engels (Load); een bestand zonder dit veld is Nederlands, zoals het was.</summary>
     public string Language { get; set; } = L.Dutch;
-    /// <summary>Ryujinx-profiel dat bij co-op gekozen wordt ("" = niet wisselen, laatst gebruikte).</summary>
-    public string RyujinxProfile { get; set; } = "botw met vriend";
+    /// <summary>Ryujinx-profiel dat bij co-op gekozen wordt ("" = nog niet gekozen: het venster ProfileSetup vraagt het).</summary>
+    public string RyujinxProfile { get; set; } = "";
+    /// <summary>De uitleg over profielen is bij Eden gelezen (daar kiest de speler het profiel in Eden zelf).</summary>
+    public bool EdenProfileExplained { get; set; }
+    /// <summary>Exe waarvoor Windows al gevraagd is het icoon opnieuw te lezen (versie en tijd van het bestand).</summary>
+    public string IconRefreshedFor { get; set; } = "";
     /// <summary>Profiel van voor de co-op, terug te zetten na het spelen (leeg = niets te doen).</summary>
     public string ProfileRestoreId { get; set; } = "";
     public string ProfileRestoreDataDir { get; set; } = "";
@@ -133,7 +135,7 @@ public sealed class Settings
             {
                 if (File.Exists(FilePath))
                     return JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? new Settings();
-                return new Settings();
+                return new Settings { Language = L.English };   // de launcher voor het eerst open
             }
             catch (IOException) when (attempt < 5)
             {

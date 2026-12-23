@@ -157,6 +157,24 @@ public sealed class Setup
     }
 
     /// <summary>
+    /// Staat de mod niet (goed) in de emulator, dan is het modarchief nodig om te kunnen spelen. Vorige installatie afgebroken,
+    /// of een andere emulator gekozen waar de mod nog niet in staat: anders start het spel met een halve mod of zonder mod.
+    /// </summary>
+    static bool ModMissing(Options o)
+    {
+        var dataDir = o.Settings.RyujinxDataDir(o.DataDirOverride);
+        return o.Settings.InstallPending || !File.Exists(Path.Combine(ModTarget(dataDir), "exefs", "subsdk9"))
+            || (!string.IsNullOrEmpty(o.Settings.InstalledDataDir) && !PathEquals(o.Settings.InstalledDataDir, dataDir));
+    }
+
+    /// <summary>De host heeft ook de server nodig (kan weggehaald zijn door een virusscanner of opruimprogramma).</summary>
+    static bool RelayMissing(Options o) => o.Settings.Host && !RelayFilesPresent();
+
+    /// <summary>Moet er voor het spelen geïnstalleerd worden, terwijl het modarchief ontbreekt?</summary>
+    public static bool NeedsArchive(Options o) =>
+        ZipVersion(o.LocalModZip) == null && (string.IsNullOrEmpty(o.Settings.InstalledVersion) || ModMissing(o) || RelayMissing(o));
+
+    /// <summary>
     /// Avant de jouer : installe la derniere version du mod si celle installee est differente
     /// (le relais refuse deux versions differentes). Renvoie vrai si une mise a jour a ete installee.
     /// Sans reseau, on garde la version installee.
@@ -165,13 +183,15 @@ public sealed class Setup
     {
         // Versie lokaal: alleen het archief naast de launcher telt, er wordt niets gedownload.
         var zipVersion = ZipVersion(o.LocalModZip);
-        // Vorige installatie afgebroken, of een andere emulator gekozen waar de mod nog niet in staat: opnieuw installeren
-        // (anders start het spel met een halve mod of zonder mod).
-        var dataDir = o.Settings.RyujinxDataDir(o.DataDirOverride);
-        if (o.Settings.InstallPending || !File.Exists(Path.Combine(ModTarget(dataDir), "exefs", "subsdk9"))
-            || (!string.IsNullOrEmpty(o.Settings.InstalledDataDir) && !PathEquals(o.Settings.InstalledDataDir, dataDir)))
+        if (ModMissing(o))
         {
             _log(L.T("De mod staat niet volledig in de emulator: opnieuw installeren.", "The mod is not fully installed in the emulator: installing again."));
+            await InstallAsync(o);
+            return true;
+        }
+        if (RelayMissing(o))
+        {
+            _log(L.T("De server van het spel (of Python) is weg: opnieuw installeren.", "The game server (or Python) is gone: installing again."));
             await InstallAsync(o);
             return true;
         }
@@ -251,7 +271,16 @@ public sealed class Setup
             return dest;
         _log(L.T($"Downloaden: {file.Url}", $"Downloading: {file.Url}"));
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        await SelfUpdate.DownloadAsync(file.Url, file.Sha256, dest + ".part", null);
+        try
+        {
+            await Net.RetryAsync(async () => { await SelfUpdate.DownloadAsync(file.Url, file.Sha256, dest + ".part", null); return true; }, _log);
+        }
+        catch (Exception e)
+        {
+            throw new InvalidOperationException(L.T("Voor de eerste installatie moet de launcher Python ophalen, en dat lukt nu niet. ",
+                "The first installation needs to download Python, and that does not work right now. ") + Net.Explain(e)
+                + L.T(" Klik daarna opnieuw op « Spelen »; wat al binnen is, wordt bewaard.", " Then click « Play » again; what was already downloaded is kept."), e);
+        }
         File.Move(dest + ".part", dest, true);
         return dest;
     }
@@ -384,6 +413,8 @@ public sealed class Setup
         else
         {
             _log(L.T("Modbestanden zijn al gemaakt voor deze versie en dit spel.", "Mod files were already built for this version and this game."));
+            if (!File.Exists(PythonExe))
+                await EnsurePythonAsync();   // de server draait er ook op
         }
         _progress(90);
 
@@ -529,7 +560,7 @@ public sealed class Setup
             lines.Add($"relay={relay}");
         if (!string.IsNullOrEmpty(s.Password))
             lines.Add($"password={s.Password}");
-        lines.AddRange(Experiments.Lines(s));
+        lines.AddRange(Together.Lines);
         var cfg = Path.Combine(target, "romfs", "botw-coop.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(cfg)!);
         File.WriteAllLines(cfg, lines, new UTF8Encoding(false));
@@ -778,10 +809,15 @@ public sealed class Setup
 
     // ---- Python portable ----
 
+    static string PythonExe => Path.Combine(Work, "python", "python.exe");
+
+    /// <summary>Staat alles er wat de host nodig heeft om de server te starten?</summary>
+    internal static bool RelayFilesPresent() => File.Exists(PythonExe) && File.Exists(Path.Combine(Work, "mod", "scripts", "relay.py"));
+
     async Task<string> EnsurePythonAsync()
     {
-        var dir = Path.Combine(Work, "python");
-        var exe = Path.Combine(dir, "python.exe");
+        var exe = PythonExe;
+        var dir = Path.GetDirectoryName(exe)!;
         if (File.Exists(exe) && await TryRunAsync(exe, "-I -c \"import oead, rstb.util\""))
             return exe;
         _log(L.T("Draagbare Python (python.org) en de pakketten oead, rstb (PyPI) installeren…", "Installing portable Python (python.org) and the packages oead, rstb (PyPI)…"));
@@ -1111,12 +1147,61 @@ public sealed class Setup
         var link = shell.CreateShortcut(path);
         link.TargetPath = target;
         link.WorkingDirectory = Path.GetDirectoryName(target);
+        link.IconLocation = target + ",0";
         link.Save();
+        IconChanged(path);
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern void SHChangeNotify(int what, uint flags, string item1, IntPtr item2);
+
+    /// <summary>Zegt Windows dat dit bestand veranderd is (SHCNE_UPDATEITEM): Verkenner leest dan ook het icoon opnieuw.</summary>
+    public static void IconChanged(string path) => SHChangeNotify(0x2000, 0x0005, path, IntPtr.Zero);
+
+    /// <summary>
+    /// Een keer per nieuwe launcher-exe: Windows onthoudt iconen per pad, dus na een update kan het oude (of lege) icoon in
+    /// beeld blijven. SHCNE_ASSOCCHANGED laat Verkenner alle iconen opnieuw opvragen, ook van snelkoppelingen en de taakbalk.
+    /// </summary>
+    public static void RefreshIconAfterUpdate(Settings s, string exe)
+    {
+        var key = $"{LauncherVersion}|{File.GetLastWriteTimeUtc(exe).Ticks}";
+        if (s.IconRefreshedFor == key)
+            return;
+        IconChanged(exe);
+        SHChangeNotify(0x08000000, 0, null, IntPtr.Zero);
+        s.IconRefreshedFor = key;
+        s.Save();
     }
 
     /// <summary>Luistert er op deze pc al een server van het spel (ook die van een andere launcher)?</summary>
     public static bool RelayPortInUse() => System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
         .GetActiveTcpListeners().Any(x => x.Port == RelayPort);
+
+    /// <summary>
+    /// Voor het starten van de server: staat er nog een op de poort (die van een launcher die net dichtging, slaat eerst op),
+    /// dan even wachten. Blijft hij staan, dan is het een andere launcher; daarmee zou het spel in de verkeerde partij komen.
+    /// </summary>
+    internal static async Task RequireRelayPortFreeAsync(int waitMs = 4000)
+    {
+        for (var until = Environment.TickCount64 + waitMs; RelayPortInUse(); await Task.Delay(250))
+            if (Environment.TickCount64 >= until)
+                throw new InvalidOperationException(L.T($"Er draait op deze pc al een andere server van het spel (poort {RelayPort}). Sluit de andere launcher en klik opnieuw op « Spelen ». Zie je er geen, start de pc dan opnieuw op.",
+                    $"Another game server is already running on this PC (port {RelayPort}). Close the other launcher and click « Play » again. If you do not see one, restart the PC."));
+    }
+
+    /// <summary>Wacht tot de net gestarte server antwoordt. Een trage pc krijgt de tijd; is de server al gestopt, dan meteen klaar.</summary>
+    internal static async Task<(bool Ok, string Message)> WaitForRelayAsync(Process relay, string address, int waitMs = 15000)
+    {
+        for (var until = Environment.TickCount64 + waitMs; ; await Task.Delay(250))
+        {
+            var (ok, message) = await TestRelayAsync(address);
+            if (relay.HasExited)
+                return (false, L.T($"De server stopte meteen weer (code {relay.ExitCode}). Kijk of je virusscanner Python tegenhoudt, en klik bij Instellingen op « Installeren / bijwerken ».",
+                    $"The server stopped right away (code {relay.ExitCode}). Check whether your antivirus blocks Python, and click « Install / update » in Settings."));
+            if (ok || Environment.TickCount64 >= until)
+                return (ok, message);
+        }
+    }
 
     /// <summary>Poort van de server van het spel (relay.py).</summary>
     public const int RelayPort = 47800;
@@ -1141,7 +1226,7 @@ public sealed class Setup
 
     public Process StartRelay(Settings s, string modDirOverride = null)
     {
-        var python = Path.Combine(Work, "python", "python.exe");
+        var python = PythonExe;
         var relay = Path.Combine(modDirOverride ?? Path.Combine(Work, "mod"), "scripts", "relay.py");
         if (!File.Exists(python) || !File.Exists(relay))
             throw new InvalidOperationException(L.T("Installeer eerst de mod (Python en de server ontbreken).", "Install the mod first (Python and the server are missing)."));
@@ -1159,9 +1244,9 @@ public sealed class Setup
         args += FriendlyFireArgument(relay, s, _log);
         var save = ReadCoopSave();
         _log(s.LocalDuo
-            ? L.T($"Server gestart op {ip}:47800 voor de twee vensters op deze pc.", $"Server started on {ip}:47800 for the two windows on this PC.")
-            : L.T($"Server gestart op {ip}:47800 (thuisnetwerk). Geef dit adres aan de andere speler als die bij jou thuis is.",
-                $"Server started on {ip}:47800 (home network). Give this address to the other player if they are at your home."));
+            ? L.T($"Server start op {ip}:47800 voor de twee vensters op deze pc.", $"Server starting on {ip}:47800 for the two windows on this PC.")
+            : L.T($"Server start op {ip}:47800 (thuisnetwerk). Geef dit adres aan de andere speler als die bij jou thuis is.",
+                $"Server starting on {ip}:47800 (home network). Give this address to the other player if they are at your home."));
         if (vpn != null)
             _log(L.T($"Via internet: server ook op {vpn}:47800 (VPN). Geef dit adres aan de andere speler als die van thuis speelt.",
                 $"Over the internet: server also on {vpn}:47800 (VPN). Give this address to the other player if they play from their own home."));
@@ -1481,23 +1566,19 @@ public sealed class Setup
             && !line.StartsWith("nickname_hex=", StringComparison.Ordinal)
             && !line.StartsWith("dialogue=", StringComparison.Ordinal)
             && !line.StartsWith("pvp=", StringComparison.Ordinal)
-            && !line.StartsWith("share_armor=", StringComparison.Ordinal)
             && !line.StartsWith("tp_consent=", StringComparison.Ordinal)
             && !line.StartsWith("lang=", StringComparison.Ordinal)
-            && !line.StartsWith("share_rupees=", StringComparison.Ordinal)
             && !line.StartsWith("partner_hud_ingame=", StringComparison.Ordinal)
             && !line.StartsWith("starter_kit=", StringComparison.Ordinal)
-            && !Experiments.IsLine(line)).ToList();
+            && !Together.IsLine(line)).ToList();
         lines.Add($"dialogue={Math.Clamp(settings.DialogueMode, 0, 2)}");
-        lines.Add($"share_armor={(settings.ShareArmor ? 1 : 0)}");
         lines.Add($"tp_consent={(settings.TpConsent ? 1 : 0)}");
-        lines.Add($"share_rupees={(settings.ShareRupees ? 1 : 0)}");
         lines.Add($"partner_hud_ingame={(settings.PartnerHudInGame ? 1 : 0)}");
         // Startpakket is een ontwikkelaarsoptie: alleen met ontwikkelaarsmodus aan, en alleen voor deze ene start.
         lines.Add($"starter_kit={(settings.DeveloperMode && settings.StarterKit ? 1 : 0)}");
         // Taal van de meldingen in het spel volgt de launcher (NL | EN).
         lines.Add($"lang={(L.En ? "en" : "nl")}");
-        lines.AddRange(Experiments.Lines(settings));
+        lines.AddRange(Together.Lines);
         return lines;
     }
 

@@ -33,7 +33,7 @@ namespace coop::weapons {
     struct Pose {
         std::uint32_t m_Crc = 0;   /* CRC32 du nom de l'acteur Weapon_*, 0 = emplacement vide */
         float m_Rel[12] = {};      /* matrice 3x4 (lignes) de l'objet dans le repere de Link */
-        std::uint8_t m_Hand = 0;   /* 1 linkerhand, 2 rechterhand : de ontvanger hangt hem in de hand van de pop */
+        std::uint8_t m_Hand = 0;   /* 1 linkerhand, 2 rechterhand, 3 riem (Slate) : de ontvanger hangt hem daar aan de pop */
     };
 
     /*
@@ -133,6 +133,9 @@ namespace coop::weapons {
 
     /* Waar de Slate van de pop nu getekend wordt (wereldmatrix) ; false als hij er niet is. Speldraad. */
     bool PuppetSlate(float out[12]);
+
+    /* Naam van de pijl die Link nu op zijn boog heeft (acteurnaam) ; nullptr : geen. Speldraad. */
+    const char* NockedArrow();
 
     /* Schild onder de voeten van de partner (surfen) : zijn normaal in het referentiekader van de partner, y omhoog.
        Vals als er geen schild onder zijn voeten ligt. */

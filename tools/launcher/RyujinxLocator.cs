@@ -15,7 +15,7 @@ namespace BotwCoopLauncher;
 /// </summary>
 static class RyujinxLocator
 {
-    static readonly string[] ExeNames = { "Ryujinx.exe", "Ryujinx.Ava.exe" };
+    public static readonly string[] ExeNames = { "Ryujinx.exe", "Ryujinx.Ava.exe" };
 
     public static Version VersionOf(string exe)
     {
@@ -61,10 +61,13 @@ static class RyujinxLocator
         return roots.Where(r => !string.IsNullOrEmpty(r) && Directory.Exists(r)).Distinct(StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>Ryujinx-exe's in de mappen hierboven, tot twee mappen diep (map\Ryujinx.exe, map\publish\Ryujinx.exe).</summary>
+    /// <summary>
+    /// Ryujinx-exe's in de mappen hierboven, tot twee mappen diep (map\Ryujinx.exe, map\publish\Ryujinx.exe), en waar de
+    /// snelkoppelingen van de gebruiker naar wijzen.
+    /// </summary>
     public static List<string> Candidates(string current)
     {
-        var found = new List<string>();
+        var found = RyujinxShortcuts.Targets(RyujinxShortcuts.Folders());
         foreach (var root in Roots(current))
         {
             IEnumerable<string> dirs;

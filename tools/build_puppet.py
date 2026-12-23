@@ -90,6 +90,7 @@ SEQUENCES = {
     "HorseG2": "Horse_Move_Gear_2",
     "HorseG3": "Horse_Move_Gear_3",
     "HorseTop": "Horse_Move_Gear_Top",
+    "HorseBack": "Horse_Move_Back",
     # Sprong te paard : Link heeft in het spel ook bij topsnelheid de Gear_3-clips (Player.baslist).
     "HorseJump3": "Horse_Jump_Gear_3",
     "HorseJump3S": "Horse_Jump_Gear_3_S",
@@ -101,6 +102,7 @@ SEQUENCES = {
     "BikeWheelie": "Motorcycle_Wheelie",
     "SneakWait": "Squat_Wait_FootL",
     "Sneak": "Squat_Move_Walk",
+    "SneakRun": "Squat_Move_Run",
     "Slide": "Slide_F_0",
     "BackJump": "Nml_Lockon_Jump_B_St",
     "StepL": "Nml_Lockon_Step_L_St",
@@ -129,6 +131,13 @@ SEQUENCES = {
     "SneakAim": "Squat_Bow_Wait",
     # Klimmen, zwemmen, vallen, gooien, kist, koken, fluiten.
     "ClimbJump": "Climb_Wall_Jump_U_FootL",
+    "ClimbJumpL": "Climb_Wall_Jump_L_FootL",
+    "ClimbJumpR": "Climb_Wall_Jump_R_FootR",
+    "ClimbSlip": "Climb_Slip_FootL",
+    "ClimbDown": "Climb_Wall_DownToWall",
+    "WallDash": "Wall_Dash_FootL",
+    "LadderLand": "Ladder_DownToWait",
+    "LadderJump": "Ladder_Jump_FootL",
     "ClimbEd": "Climb_Wall_Ed_Edge_L",
     "ClimbOff": "Climb_Jump_Off_FootL",
     "SwimJump": "Swim_Jump_St",
@@ -200,6 +209,37 @@ SEQUENCES = {
     "HorseSoothe": "Horse_Move_Soothe",
     "HorseRodeo": "Horse_Rodeo",
     "BikeJump": "Motorcycle_Jump_St",
+    # Op- en afstappen (nl.7.12), per kant : L links, R rechts, LF en RF schuin voor, F voor, B achter, U van boven. In die clips
+    # staat de plek van Link stil op het zadel ; de heup begint ernaast (zie puppet_pose.hpp, RideOnCode).
+    **{f"RideOn{k}": f"Horse_Rideon_WaitHorse_Ed_{c}" for k, c in (("L", "L90"), ("R", "R90"), ("LF", "L45"), ("RF", "R45"), ("F", "F"), ("B", "B"))},
+    "RideOnU": "Horse_Rideon_WaitHorse_U",
+    **{f"BikeOn{k}": f"Motorcycle_Rideon_WaitMotorcycle_{c}" for k, c in (("L", "Ed_L90"), ("R", "Ed_R90"), ("B", "Ed_B"), ("U", "U"))},
+    "RideOffL": "Horse_Dismount_L90",
+    "RideOffR": "Horse_Dismount_R90",
+    "RideOffB": "Horse_Dismount_B",
+    "BikeOffL": "Motorcycle_Dismount_L90",
+    "BikeOffR": "Motorcycle_Dismount_R90",
+    # Van het zadel springen (hurken, afzet), steigeren, botsen, uitglijden, dood op het paard, motor in de lucht.
+    "RideReady": "Horse_Jump_Charge",
+    "RideJump": "Horse_Jump_St",
+    "BikeReady": "Motorcycle_Jump_Charge",
+    "HorseRear": "Horse_Courbette_Gear_3",
+    "HorseCrash": "Horse_Crash",
+    "HorseSlip": "Horse_Move_Slip",
+    "RideDead": "Nml_Die_Horse_L",
+    "BikeFall": "Motorcycle_Fall_N",
+    "BikeLand": "Motorcycle_Land_N",
+    # Rust : gapen, uitrekken, spierballen (Player_Wait.bas) en handen afvegen (Player_SquatWait.bas).
+    "IdleYawn": "Random_Nml_Wait_Nemui",
+    "IdleStretch": "Random_Nml_Wait_RelaxUpper",
+    "IdleFlex": "Random_Nml_Wait_Kinnikujiman",
+    "SneakWipe": "Random_Squat_Wait_WipeHand_FootL",
+    # Remmen, neerkomen na een zijsprong, salto of glijpartij.
+    "Brake": "Nml_Move_Run_Brake_FootL",
+    "BrakeDash": "Nml_Move_Dash_Brake_FootL",
+    **{f"StepEd{d}": f"Nml_Lockon_Step_{d}_Ed" for d in "BLR"},
+    "BackJumpEd": "Nml_Lockon_Jump_B_Ed",
+    "SlideEd": "Slide_Land_F",
     # Ton, en potten of een Kokko, in plaats van de steen of de bom.
     "LiftUpBarrel": "Lift_Up_Barrel",
     "LiftThrowBarrel": "Lift_Throw_Barrel",
@@ -267,11 +307,17 @@ BLENDS["SneakAimWalk"] = ("Squat_Move_Walk", "Bow_Attack_Charge", "Upper")
 BLENDS["SneakWhistle"] = ("Squat_Wait_FootL", "Horse_Call_Squat", "Upper")
 BLENDS["SneakWhistleWalk"] = ("Squat_Move_Walk", "Horse_Call_Squat", "Upper")
 BLENDS["SneakShot"] = ("Squat_Bow_Wait", "Bow_Attack_Shoot", "Upper")
+# Lichte klap terwijl hij hurkt of rijdt : alleen het bovenlijf (Player_SquatDamage.bas en Player_DamageSUpper.bas).
+BLENDS["SneakHit"] = ("Squat_Wait_FootL", "Nml_Damage_S_F", "Upper")
+BLENDS["RideHit"] = ("Horse_Move_Gear_2", "Nml_Damage_S_F", "Upper")
+BLENDS["BikeHit"] = ("Motorcycle_Move_F", "Nml_Damage_S_F", "Upper")
 
 # Bewegingen van het bovenlijf (een keer) die Link ook lopend doet : zelfde drie vormen. Zij beginnen vooraan.
 SHOTS = {
     "RuneUse": "Item_IceMaker_Start_F_HandL",
     "GuardHit": "Shield_Guard_Hit",
+    "HitUp": "Nml_Damage_S_F",
+    "SlateOn": "Equip_Item_L_On", "SlateOff": "Equip_Item_L_Off",  # Sheikah Slate van de riem en terug
     "Toss_S": "Sword_Throw_Throw", "Toss_L": "Lsword_Throw_Throw", "Toss_P": "Spear_Throw_Throw",
     **{f"EquipOn_{k}": f"Equip_{w}_On_Natural" for k, w in (("S", "Sword"), ("L", "Lsword"), ("P", "Spear"), ("B", "Bow"))},
     **{f"EquipOff_{k}": f"Equip_{w}_Off_Natural" for k, w in (("S", "Sword"), ("L", "Lsword"), ("P", "Spear"), ("B", "Bow"))},
@@ -306,7 +352,7 @@ for name, clip in (("Charge_S", "Sword_Charge_Wait"), ("Charge_L", "Lsword_Uchiw
 # Wapen in de hand bij gewoon staan, lopen en sluipen : armen van het wapen (Player_WaitUpper.bas en Player_MoveUpper.bas).
 HELD = {"S": ("A_Pose_Sword_Wait", "ArmR"), "L": ("A_Pose_Lsword_Wait", "ArmLR"), "P": ("A_Pose_Spear_Wait", "ArmLR"),
         "B": ("A_Pose_Bow_Wait", "ArmLR")}
-for base in ("Wait", "Walk", "Run", "Dash", "SneakWait", "Sneak"):
+for base in ("Wait", "Walk", "Run", "Dash", "SneakWait", "Sneak", "SneakRun"):
     BLENDS.update({f"{base}_{k}": (SEQUENCES[base], clip, group) for k, (clip, group) in HELD.items()})
 
 # Te paard en op de motor : bovenlijf op de gang van het paard (horse.cpp HorseSequence leest het deel voor de _).
@@ -317,7 +363,13 @@ for gait in ("HorseWait", "HorseG1", "HorseG2", "HorseG3", "HorseTop", "BikeWait
 SEQUENCES.update({name: legs for name, (legs, _, _) in BLENDS.items()})
 # Beeld waarop een clip begint : de tilclips worden op hun laatste beeld vastgehouden (Player_GrabWait.bas).
 CLIP_STARTS = {"Lift_Up_Rock": 30.0, "Lift_Up_Bomb": 13.0, "Lift_Up_Barrel": 30.0, "Lift_Up_Pot": 13.0,
-               "Item_IceMaker_Start_F_HandL": 18.0, "Lsword_Attack_S1": 9.0}
+               "Item_IceMaker_Start_F_HandL": 18.0, "Lsword_Attack_S1": 9.0,
+               # Opstappen begint op beeld 10 (Player_RideonWaitHorse.bas) ; van voren 4.
+               **{f"Horse_Rideon_WaitHorse_Ed_{k}": 10.0 for k in ("L90", "R90", "L45", "R45", "B")}, "Horse_Rideon_WaitHorse_Ed_F": 4.0,
+               # Afstappen : de melding komt als de heup al beweegt (beeld 4 of 5), de plek loopt twee beelden achter.
+               **{f"{k}_Dismount_{d}90": 2.0 for k in ("Horse", "Motorcycle") for d in "LR"}}
+# Laatste beeld : daarna zet de clip Link naast het paard neer. De pop wacht daar tot zijn plek echt zakt (remote_actor.cpp).
+SEQUENCE_ENDS = {name: 17.0 for name in ("RideOffL", "RideOffR", "BikeOffL", "BikeOffR")}
 # Wie al loopt of rijdt terwijl de boog gespannen is, begint niet telkens opnieuw met spannen.
 SEQUENCE_STARTS = {name: 17.0 for name in BLENDS if name in ("AimAir", "SneakAimWalk") or name.endswith("_Aim") or (name.startswith("Aim") and name != "Aim")}
 
@@ -326,6 +378,7 @@ SEQUENCE_STARTS = {name: 17.0 for name in BLENDS if name in ("AimAir", "SneakAim
 CLIP_RATES = {
     "HorseG1": (0.7, False), "HorseG3": (1.4, False), "HorseTop": (1.6, False),
     "Spin": (1.5, False), "LadderL": (0.7, False), "LadderR": (0.7, False), "Push": (0.5, False), "SwimJump": (1.5, False),
+    "HorseRear": (0.9, True), "HorseCrash": (None, True), "HorseRodeo": (None, True),
     "HorseJump3": (1.4, True), "HorseJump3S": (1.4, True), "HorseJumpT": (1.6, True), "HorseJumpTS": (1.6, True),
 }
 
@@ -355,10 +408,12 @@ def morph_for(name):
         return 2.0
     if name.startswith(("GetUp", "Dead")):
         return 4.0
-    if name in ("GuardJust", "GuardHit", "LadderL", "LadderR"):
+    if name in ("GuardJust", "GuardHit", "LadderL", "LadderR") or name.startswith(("RideOff", "BikeOff")):
         return 1.0
-    if name.startswith(("Lift", "SurfJump", "SurfLand", "ClimbJump", "RuneUse", "AimAir")):
+    if name.startswith(("Lift", "SurfJump", "SurfLand", "ClimbJump", "RuneUse", "AimAir", "Slate", "Brake", "StepEd", "BackJumpEd", "SlideEd", "RideReady", "RideJump")):
         return 3.0
+    if name in ("HitUp", "SneakHit", "RideHit", "BikeHit"):
+        return 2.0
     if name in STANCES or name in BLENDS:
         return 4.0
     if name in ("BackJump", "StepL", "StepR", "StepB", "Roll"):
@@ -382,7 +437,7 @@ def frame_ctrl(el, **values):
     el.lists["Extend"] = extend
 
 
-def one_clip_as(clip, morph=0.0, rate=None, once=False, shader=None, start=None):
+def one_clip_as(clip, morph=0.0, rate=None, once=False, shader=None, start=None, end=None):
     """Fichier AS a un seul element : TypeIndex 67 (clip squelettique, comme les .bas de Link).
     shader = (materiaalclip, beeld) : speelt tegelijk die kleur, stilgezet op dat beeld (TypeIndex 80 met 67 en 62,
     zoals Dm_Npc_*_HeroSoul_Kago_Gift.bas ; Rate 0 zoals Horse_Link_Mane_Collar.bas)."""
@@ -399,6 +454,9 @@ def one_clip_as(clip, morph=0.0, rate=None, once=False, shader=None, start=None)
         ctrl["StartFrame"] = start
     if rate is not None:
         ctrl["Rate"] = rate
+    if end is not None:
+        ctrl["EndFrame"] = end
+        once = True
     if once:
         ctrl["AnmLoop"] = 1
     if ctrl:
@@ -467,7 +525,7 @@ def puppet_as(seq, plain=False):
         clip = SEQUENCES[seq]
     rate, once = CLIP_RATES.get(seq, (None, False))
     start = None if seq.startswith("LiftUp") else CLIP_STARTS.get(clip)  # het optillen zelf speelt de hele clip
-    return one_clip_as(clip, morph_for(seq), rate, once, start=start)
+    return one_clip_as(clip, morph_for(seq), rate, once, start=start, end=SEQUENCE_ENDS.get(seq))
 
 
 def as_list(owner=NAME):
@@ -503,7 +561,7 @@ def aslist_size(romfs, table, ours_len):
     return max(base, -(-base * ours_len // pause_len) + 1024)
 
 
-def actor_link(template, model_user, as_user=NAME, player_fx=False, *, slink_user="Dummy"):
+def actor_link(template, model_user, as_user=NAME, player_fx=False, *, slink_user="Dummy", elink_user=None):
     pio = oead.aamp.ParameterIO.from_binary(template)
     lt = pio.objects["LinkTarget"]
     for key in ("PhysicsUser", "AttentionUser", "ChemicalUser", "ElinkUser", "XlinkUser"):
@@ -511,10 +569,21 @@ def actor_link(template, model_user, as_user=NAME, player_fx=False, *, slink_use
     if player_fx:
         lt.params["ElinkUser"] = oead.aamp.Parameter("Player_GameRom")
         lt.params["XlinkUser"] = oead.aamp.Parameter("Player")
+    if elink_user:
+        lt.params["ElinkUser"] = oead.aamp.Parameter(elink_user)
     lt.params["SlinkUser"] = oead.aamp.Parameter(slink_user)
     lt.params["ModelUser"] = oead.aamp.Parameter(model_user)
     lt.params["ASUser"] = oead.aamp.Parameter(as_user)  # par defaut, les sequences du pantin (pieces d'armure)
     lt.params["ActorScale"] = oead.aamp.Parameter(1.0)
+    return pio.to_binary()
+
+
+def shot_link(template, name, info):
+    """ActorLink van een vliegende pijl ; info : de regel van de echte pijl in ActorInfo."""
+    pio = oead.aamp.ParameterIO.from_binary(actor_link(template, name, slink_user=str(info["slink"])))
+    params = pio.objects["LinkTarget"].params
+    params["ElinkUser"] = oead.aamp.Parameter(str(info["elink"]))
+    params["XlinkUser"] = oead.aamp.Parameter(str(info["xlink"]))
     return pio.to_binary()
 
 
@@ -572,6 +641,11 @@ HORSE_CLIPS = {  # reeks -> clip ; snelheid volgens CLIP_RATES van de ruiterreek
     "Jump3S": ("Jump_Gear_3_S", "HorseJump3S"),
     "JumpT": ("Jump_Gear_Top", "HorseJumpT"),
     "JumpTS": ("Jump_Gear_Top_S", "HorseJumpTS"),
+    "Rear": ("Courbette_Gear_3", "HorseRear"),
+    "Crash": ("Crash", "HorseCrash"),
+    "Slip": ("Move_Slip_F", "HorseSlip"),
+    "Rodeo": ("Rodeo", "HorseRodeo"),
+    "Back": ("Move_Back", "HorseBack"),
 }
 HORSE_COATS = 30  # beelden van Horse_Link_Collar_Docile en _Touchy
 # Kleur van de manen : 30 beelden per aard, maar maar zes echt verschillende kleuren (Horse_Link_Mane_Animation 1.9.0),
@@ -627,6 +701,15 @@ SLATE = "Item_Conductor"
 
 # Pijlen op de gespannen boog (plugin weapons.cpp, ArrowActors) : ook die staan in TitleBG.pack.
 ARROWS = ("NormalArrow", "FireArrow", "IceArrow", "ElectricArrow", "BombArrow_A", "AncientArrow", "BrightArrow", "BrightArrowTP")
+# Licht aan de punt (vuur, ijs, stroom, lont) : de kopie krijgt alleen de effecten van de echte pijl (ELink), geen vuur of
+# stroom die iets doet (ChemicalUser blijft Dummy). weapons.cpp, ArrowGlow, start het effect.
+GLOWING_ARROWS = tuple(a for a in ARROWS if a != "NormalArrow")
+
+# Pijlen van de partner in de vlucht (plugin arrows.cpp) : zelfde kale model, maar met de effecten (ELink) en geluiden (SLink)
+# van de echte pijl. Geen AI, natuurkunde of chemie van de pijl : hij raakt niets, brandt niets aan en is niet op te rapen.
+# Eigen namen : weapons.cpp zoekt en ruimt CoopWeapon_* zelf op.
+SHOT = "CoopShot_"
+SHOT_ARROWS = ARROWS[:6]
 
 # Boog bij de partner : de pees en bladen bewegen mee (plugin weapons.cpp, BowSequence). Clips van de eigen reeksen van het
 # spel (Bow_Equiped, Bow_Draw, Bow_Shoot.bas) ; reeks -> (clip, eenmalig, snelheid).
@@ -900,9 +983,20 @@ def main(romfs, out, *, experimental_player_audio=False):
                     posed[name] = (src_list, bas_name)
                 else:
                     gfiles = dict(common)
-                    gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(monk_link, name)
+                    gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(
+                        monk_link, name, elink_user=str(by_name[piece]["elink"]) if piece in GLOWING_ARROWS else None)
                 gfiles[f"Actor/ModelList/{name}.bmodellist"] = mlist
                 gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
+    for piece in SHOT_ARROWS:
+        if piece not in pieces_by_kind["Weapon_"]:
+            print(f"LET OP : {piece} ontbreekt in {romfs}, geen vliegende pijl van die soort bij de partner")
+            continue
+        model, mlist = pieces_by_kind["Weapon_"][piece]
+        name = SHOT + piece
+        gfiles = dict(common)
+        gfiles[f"Actor/ActorLink/{name}.bxml"] = shot_link(monk_link, name, by_name[piece])
+        gfiles[f"Actor/ModelList/{name}.bmodellist"] = mlist
+        gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
     # Voertuigen onder de pop (motor) : alleen het model van het voertuig van het spel, zelfde recept
     # als een wapen. De plugin (vehicle.cpp) zet het elke beeld op de plek die de partner doorgeeft.
     vehicle_as = []         # voertuigen met een eigen sequentielijst, voor de groottes
@@ -989,6 +1083,12 @@ def main(romfs, out, *, experimental_player_audio=False):
         for k in ("bfres", "mainModel", "aabbMin", "aabbMax", "boundingForTraverse"):
             if k in by_name[piece]:
                 gentry[k] = by_name[piece][k]
+        # ActorLink en ActorInfo noemen dezelfde gebruikers, zoals bij de pop.
+        users = ("elink", "slink", "xlink") if gear.startswith(SHOT) else ("elink",) if piece in GLOWING_ARROWS else ()
+        for k in users:
+            gentry[k] = by_name[piece][k]
+        if users:
+            gentry["instSize"] = oead.S32(INST_SIZE + CHAMPION_FX_HEAP_EXTRA)
         gentry["name"] = gear
         insert_actor(actors, hashes, gentry)
     info["Actors"], info["Hashes"] = actors, hashes
@@ -1042,7 +1142,7 @@ def main(romfs, out, *, experimental_player_audio=False):
         sizes[f"Actor/ASList/{name}.baslist"] = table.get_size("Actor/ASList/PauseMenuPlayer.baslist")
         sizes[f"Actor/AS/{name}_Wait.bas"] = one_as
     for name in horse_as:
-        # Ruim genoeg : 9 reeksen tegen 53 in Horse_Link.baslist ; one_as is groter dan de .bas met 80 + 67 + 62 van het spel.
+        # Ruim genoeg : 13 reeksen tegen 53 in Horse_Link.baslist ; one_as is groter dan de .bas met 80 + 67 + 62 van het spel.
         sizes[f"Actor/ASList/{name}.baslist"] = table.get_size("Actor/ASList/Horse_Link.baslist")
         sizes[f"Actor/ModelList/{name}.bmodellist"] += 256  # namen van de vachtclip
         for seq in HORSE_CLIPS:

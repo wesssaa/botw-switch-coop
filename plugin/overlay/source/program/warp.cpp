@@ -202,7 +202,7 @@ namespace coop::warp {
         std::uintptr_t s_Body = 0;
 
         /*
-         * Verre sprong (far_jump=0 zet hem uit ; NIET gemeten in het spel) : partner op 250 tot 1100 m, in een keer
+         * Verre sprong (NIET gemeten in het spel) : partner op 250 tot 1100 m, in een keer
          * recht naar hem toe. Tussen twee reispunten ligt hooguit 1044 m (tools/travel_gaps.py). De grond daar is dan
          * vaak nog niet geladen. Daarom :
          * - Hold : elk beeld op het doel gezet, tot het terrein er is en het spel FarSteadyMs lang nergens op wacht. Het

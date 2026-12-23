@@ -31,6 +31,15 @@ namespace coop::champion_fx {
     void Create(std::uintptr_t user, const char* name, Handle& handle);
     void Fade(Handle& handle);                       /* mag ook als het effect al weg is */
 
+    /* Beeld (ELink) en geluid (SLink) van een acteur met dezelfde sleutel, zoals het spel ze zelf start. */
+    enum Part : int { Visual = 0, Sound = 1, Both = 2 };
+    struct Pair {
+        Handle m_Visual, m_Sound;
+    };
+    void Emit(std::uintptr_t actor, const char* name, Part part, Pair& pair); /* onbekende sleutel of geen gebruiker : niets */
+    bool Playing(const Pair& pair);
+    void Stop(Pair& pair);
+
 #ifdef COOP_TEST_CHAMPION_FX
     void DebugEmit(Effect effect);
 #endif

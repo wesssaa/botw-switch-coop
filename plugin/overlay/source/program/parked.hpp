@@ -38,9 +38,14 @@ namespace coop::parked {
         /* Na Check() == Ready. present : de partner meldt het ; riding : hij zit erop, dan staat het onder de pop.
            De scope vervalt vanzelf : andere scene, laden bij een van beiden, BYE of een nieuwe verbinding. */
         bool Visible(bool present, bool riding, const coop::session::SpatialScope& scope, std::uint64_t timeMs, const float mtx[12]) {
+            return Near(present && !riding, coop::clock::NowMs() - timeMs <= LifetimeMs
+                && scope.Matches(coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage())), mtx);
+        }
+
+        /* Alleen het bereik. present : het staat er ; fresh : en de melding geldt nu ook. */
+        bool Near(bool present, bool fresh, const float mtx[12]) {
             bool show = false;
-            if (present && !riding && coop::clock::NowMs() - timeMs <= LifetimeMs
-                && scope.Matches(coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage()))) {
+            if (present && fresh) {
                 /* Te ver weg houdt het spel een acteur niet vast (zie de pop, partner_range). */
                 const float dx = mtx[3] - m_Local.m_Pos[0], dy = mtx[7] - m_Local.m_Pos[1], dz = mtx[11] - m_Local.m_Pos[2];
                 const float range = static_cast<float>(coop::config::g_PartnerRangeM) * (m_Visible ? KeepFactor : 1.0f);
@@ -49,12 +54,18 @@ namespace coop::parked {
             }
             if (show)
                 m_Gone = 0;
-            else if (m_Visible && present && !riding && ++m_Gone < GoneFrames)
+            else if (m_Visible && present && ++m_Gone < GoneFrames)
                 show = true;
             if (m_Visible && !show)
                 m_HiddenAt = m_ReadyFrames;
             m_Visible = show;
             return show;
+        }
+
+        /* Het acteur staat er al om een andere reden (paard onder de ruiter) : straks niet opnieuw laten wachten. */
+        void Hold() {
+            m_Visible = true;
+            m_Gone = 0;
         }
 
     private:

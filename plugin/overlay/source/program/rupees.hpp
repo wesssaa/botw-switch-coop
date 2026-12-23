@@ -31,8 +31,9 @@
  *   - Binnenkomst (nieuwe verbinding, of terug in de wereld met een andere stand dan E, bv. na een save laden) :
  *     onbevestigd leeg, E = G, RUPJ G met een nieuw volgnr. Een RUPT met ack lager dan dat volgnr is van voor de
  *     binnenkomst en wordt genegeerd. Berichten van een oude verbinding gaan niet meer de deur uit (sessienummer).
- *   - Een delta die bij een verbreking verloren gaat : verdiend geld komt via de max-regel terug; een uitgave kan
- *     terugkomen. Nooit geld kwijt.
+ *   - Storing, zelfde spel : RUPJ met het laatste gedeelde totaal (dat kent de relay, dus zijn totaal blijft staan) en
+ *     daarna RUP met alles wat er zonder verbinding bij kwam of af ging. Zo telt ook dat precies een keer.
+ *   - Vlak voor een laadscherm wordt de stand nog een keer gelezen. De boekhouding zelf staat in rupee_rules.hpp.
  *
  * Instelling : share_rupees=0 in botw-coop.txt zou dit uitzetten. De regel wordt (nog) niet hier gelezen :
  * config.cpp is van een andere module ; g_ShareRupees staat klaar om daar gezet te worden.

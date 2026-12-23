@@ -5,6 +5,7 @@
 
 #include "session.hpp"
 
+#include "blast_rules.hpp"
 #include "seqvalue.hpp"
 
 /*
@@ -52,6 +53,22 @@ namespace coop::bombs {
 
     /* Fil du jeu, chaque image. */
     void OnFrame();
+
+    /* Bompijl van de partner (arrows.cpp, spelthread) : elk beeld hoeveel bommen klaar moeten liggen (0 : ruim op) en waar ze
+       wachten ; StartBlast laat er een ontploffen op at. Onwaar : er ligt er nog geen klaar. */
+    void PrepareBlasts(int count, const float (&park)[3]);
+    bool StartBlast(const float (&at)[3]);
+
+    /* Bommen die nu in onze wereld ontploffen, van ons en van de partner. Geschreven op de speldraad, elke draad leest. */
+    inline SeqValue<coop::blast_rules::List> g_Blasts;
+    /* Kwam deze klap van een bom van de partner ? Zijn nummer, anders 0 (blast_rules.hpp). Elke draad. */
+    inline std::uint32_t FromPartnerBlast(const float* at, const float* push) {
+        coop::blast_rules::List list;
+        for (int i = 0; i < 4; i++)
+            if (g_Blasts.TryLoad(list))
+                return coop::blast_rules::FromPartner(list, at, push);
+        return 0;
+    }
 
     /* Essai (COOP_TEST_BOMB_SELF) : nombre d'appuis du bouton d'essai, lu par le fil du jeu. */
     inline std::atomic<int> g_TestStep { 0 };

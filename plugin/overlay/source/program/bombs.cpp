@@ -1,7 +1,10 @@
 #include "bombs.hpp"
 
+#include "clock.hpp"
 #include "game.hpp"
+#include "horse_follow.hpp"
 #include "leftovers.hpp"
+#include "log_budget.hpp"
 #include "player_damage.hpp"
 #include "pvp.hpp"
 #include "remote_actor.hpp"
@@ -61,9 +64,31 @@ namespace coop::bombs {
         int            s_ExplodeScans[Slots] = {};
         /* Derniere bombe du partenaire dont l'explosion a ete montree (une seule fois par bombe). */
         std::uint32_t  s_ShownExplosion[Slots] = {};
-        int            s_Logs = 0;
+        coop::log_budget::Budget s_Logs { 80 };
 
-        bool Log() { return s_Logs++ < 80; }
+        bool Log() { return s_Logs.Allow(); }
+
+        /* De plek komt 10 keer per seconde binnen : elk beeld een tussenstand, anders rolt en vliegt de kopie in stapjes. */
+        coop::horse_follow::Glide s_Glide[Slots];
+        float s_GlideLast[Slots][3] = {};
+        std::uint64_t s_GlideMs[Slots] = {};
+
+        void PlaceCopy(int s, std::uint64_t now) {
+            float at[12], velocity[3] = {};
+            s_Glide[s].At(now, at);
+            const auto dt = static_cast<float>(now - s_GlideMs[s]);
+            for (int i = 0; i < 3; i++) {
+                if (dt > 0.0f && dt < 200.0f)
+                    velocity[i] = (at[i * 4 + 3] - s_GlideLast[s][i]) * 1000.0f / dt;
+                s_GlideLast[s][i] = at[i * 4 + 3];
+            }
+            s_GlideMs[s] = now;
+            const auto actor = s_Copies[s].m_Actor;
+            if (coop::game::SetActorBodyTransform(actor, at) != 0)
+                coop::game::SetActorMtx(actor, at);
+            else
+                coop::game::SetActorBodyVelocity(actor, velocity); /* anders telt de zwaartekracht elk beeld op */
+        }
 
         /* Copies dont le retrait est demande (deleteLater) : encore listees quelques images. Sans cette liste,
            la copie retiree etait prise pour notre propre bombe et renvoyee a l'autre, qui la recreait, et ainsi
@@ -93,8 +118,10 @@ namespace coop::bombs {
         constexpr std::uint64_t DetonateFallback = 40;
         struct Exploding {
             std::uintptr_t m_Actor = 0;
+            std::uint32_t  m_Id = 0;
             std::uint64_t  m_Since = 0;
             bool           m_Detonated = false; /* en attente de l'explosion chimique du jeu */
+            std::uint32_t  m_Blast = 0;         /* blast_rules.hpp */
         };
         Exploding s_Exploding[4];
         int s_DetonateLogs = 0;
@@ -103,7 +130,15 @@ namespace coop::bombs {
             for (Exploding& x : s_Exploding) {
                 if (x.m_Actor == 0)
                     continue;
-                if (x.m_Detonated && coop::game::IsActorListed(x.m_Actor)) {
+#ifdef COOP_TEST_KIT
+                if (const auto frame = s_Frames - x.m_Since; (frame == 5 || frame == 15) && coop::game::IsSameActor(x.m_Actor, x.m_Id)) {
+                    float m[12];
+                    coop::game::GetActorMtx(x.m_Actor, m);
+                    Logging.Log("[botw-coop] test bom : ontploffing van de partner beeld %lu : vlaggen %08x, plek (%.1f, %.1f, %.1f)", frame,
+                        coop::game::RemoteBombFlags(x.m_Actor), static_cast<double>(m[3]), static_cast<double>(m[7]), static_cast<double>(m[11]));
+                }
+#endif
+                if (x.m_Detonated && coop::game::IsSameActor(x.m_Actor, x.m_Id)) {
                     if (coop::game::IsRemoteBombExploding(x.m_Actor)) {
                         x.m_Detonated = false;
                         if (s_DetonateLogs++ < 20)
@@ -117,7 +152,7 @@ namespace coop::bombs {
                                 DetonateFallback, rc);
                     }
                 }
-                if (!coop::game::IsActorListed(x.m_Actor)) {
+                if (!coop::game::IsSameActor(x.m_Actor, x.m_Id)) {
                     if (Log())
                         Logging.Log("[botw-coop] bom van de partner : onze kopie is verdwenen na %lu frames (explosie klaar)",
                             s_Frames - x.m_Since);
@@ -130,6 +165,144 @@ namespace coop::bombs {
                     x = Exploding {};
                 }
             }
+        }
+
+        /* Kopie van de partner aansteken zoals de tablet (NOTES 6.22), of direct als dat geweigerd wordt. 0 : hij gaat af en
+           wordt hierboven verder gevolgd. */
+        int Ignite(std::uintptr_t actor, bool& detonated) {
+            int rc = coop::game::DetonateRemoteBomb(actor);
+            detonated = rc == 0;
+            if (!detonated)
+                rc = coop::game::ExplodeRemoteBomb(actor);
+            if (rc != 0)
+                return rc;
+            Exploding* slot = &s_Exploding[0];
+            for (Exploding& x : s_Exploding) {
+                if (x.m_Actor == 0) {
+                    slot = &x;
+                    break;
+                }
+                if (x.m_Since < slot->m_Since)
+                    slot = &x;
+            }
+            if (slot->m_Actor != 0 && coop::game::IsSameActor(slot->m_Actor, slot->m_Id))
+                coop::game::DeleteActor(slot->m_Actor);
+            *slot = Exploding { actor, coop::game::GetActorId(actor), s_Frames, detonated, 0 };
+            MarkDying(actor); /* jamais reprise comme notre bombe */
+            return 0;
+        }
+
+        /*
+         * Bommen voor de inslag van een bompijl van de partner (arrows.cpp). Het ontploffingseffect van de pijl zelf blijft op een
+         * kopie onzichtbaar, en ook een bom onder een eigen naam (proeven 23-12-2026) ; een echte RemoteBomb is altijd te zien. Ze
+         * wachten onder de grond, want maken duurt te lang. Ze horen niet bij s_Copies : ze worden nooit gemeld en hebben geen nummer.
+         */
+        struct Spare {
+            CopyState m_State = CopyState::None;
+            std::uintptr_t m_Actor = 0;
+            std::uint32_t m_Id = 0;
+            int m_Missing = 0;
+            std::uint64_t m_Since = 0;
+            int m_Step = -1;            /* beelden op de plek van de inslag, -1 : wacht nog */
+            float m_At[3] = {};
+        };
+        constexpr int SpareCount = 3;
+        constexpr int IgniteStep = 3;   /* eerst even op zijn plek, zoals de bom van de partner die hier al lag */
+        constexpr const char* SpareName = Names[1];
+        Spare s_Spares[SpareCount];
+        coop::game::ActorHandle s_SpareHandles[SpareCount];
+        int s_SparesWanted = 0, s_SpareFailures = 0;
+        float s_SparePark[3] = {};
+
+        void RemoveSpare(int i) {
+            Spare& b = s_Spares[i];
+            if (b.m_State == CopyState::Requested)
+                coop::game::CancelActorRequest(s_SpareHandles[i]);
+            else if (b.m_State == CopyState::Alive) {
+                if (coop::leftovers::Check(b.m_Actor, b.m_Id, b.m_Missing, SpareName) == coop::leftovers::Seen::Here) {
+                    coop::game::DeleteActor(b.m_Actor);
+                    MarkDying(b.m_Actor);
+                } else
+                    coop::leftovers::Add(b.m_Actor, b.m_Id, SpareName);
+            }
+            b = Spare {};
+        }
+
+        void HoldSpare(const Spare& b, const float (&at)[3]) {
+            constexpr float Still[3] = {};
+            const float m[12] = { 1, 0, 0, at[0], 0, 1, 0, at[1], 0, 0, 1, at[2] };
+            if (coop::game::SetActorBodyTransform(b.m_Actor, m) != 0)
+                coop::game::SetActorMtx(b.m_Actor, m);
+            else
+                coop::game::SetActorBodyVelocity(b.m_Actor, Still);
+        }
+
+        void UpdateSpares() {
+            if (s_SparesWanted == 0)
+                s_SpareFailures = 0;
+            int waiting = 0, empty = -1;
+            for (int i = 0; i < SpareCount; i++) {
+                Spare& b = s_Spares[i];
+                if (b.m_State == CopyState::None) {
+                    empty = i;
+                    continue;
+                }
+                if (b.m_Step < 0 && s_SparesWanted == 0) {
+                    RemoveSpare(i);
+                    continue;
+                }
+                waiting += b.m_Step < 0;
+                if (b.m_State == CopyState::Requested) {
+                    const int status = coop::game::GetHandleStatus(s_SpareHandles[i]);
+                    const std::uintptr_t actor = status == 2 ? coop::game::ReleaseAndWakeActor(s_SpareHandles[i]) : 0;
+                    if (actor != 0) {
+                        coop::leftovers::Forget(actor);
+                        b.m_Actor = actor;
+                        b.m_State = CopyState::Alive;
+                        s_SpareFailures = 0;
+                        if (Log())
+                            Logging.Log("[botw-coop] bom voor een bompijl van de partner : GEMAAKT na %lu frames", s_Frames - b.m_Since);
+                    } else if (s_SpareHandles[i].m_Failed || status == 3 || status == 5 || s_Frames - b.m_Since > RequestTimeout) {
+                        RemoveSpare(i);
+                        s_SpareFailures++;
+                        if (Log())
+                            Logging.Log("[botw-coop] bom voor een bompijl van de partner : aanmaken mislukt (status %d, %d/3)", status, s_SpareFailures);
+                    }
+                    continue;
+                }
+                const auto seen = coop::leftovers::Check(b.m_Actor, b.m_Id, b.m_Missing, SpareName);
+                if (seen == coop::leftovers::Seen::Gone)
+                    RemoveSpare(i);
+                if (seen != coop::leftovers::Seen::Here)
+                    continue;
+                coop::game::DisableActorAttention(b.m_Actor); /* niet op te pakken, zie BlockGrab */
+                if (b.m_Step < 0) {
+                    HoldSpare(b, { s_SparePark[0] + 1.5f * static_cast<float>(i), s_SparePark[1], s_SparePark[2] });
+                    continue;
+                }
+                if (b.m_Step++ < IgniteStep) {
+                    HoldSpare(b, b.m_At);
+                    continue;
+                }
+                bool detonated = false;
+                const int rc = Ignite(b.m_Actor, detonated);
+                if (Log())
+                    Logging.Log("[botw-coop] bompijl van de partner : ontploft op (%.1f, %.1f, %.1f), %s (rc=%d)", static_cast<double>(b.m_At[0]),
+                        static_cast<double>(b.m_At[1]), static_cast<double>(b.m_At[2]), rc != 0 ? "niet te zien" : detonated ? "bom aangestoken" : "bom direct ontploft", rc);
+                if (rc != 0)
+                    RemoveSpare(i);
+                else
+                    b = Spare {};   /* ontploft nu, CheckExplosions volgt hem */
+            }
+            if (waiting >= s_SparesWanted || empty < 0 || s_SpareFailures >= 3)
+                return;
+            Spare& b = s_Spares[empty];
+            s_SpareHandles[empty] = coop::game::ActorHandle {};
+            if (coop::game::RequestCreateActor(SpareName, s_SparePark, s_SpareHandles[empty])) {
+                b.m_State = CopyState::Requested;
+                b.m_Since = s_Frames;
+            } else
+                s_SpareFailures++;
         }
 
         /* Kopie : de enige interactie van een RemoteBomb is Grab (AttClientList SimpleCarriable). Zonder pakt Link hem niet
@@ -184,6 +357,36 @@ namespace coop::bombs {
             }
         }
 
+        /* Welke bommen nu ontploffen, voor de stoot op voorwerpen in Stasis en het leven van vijanden. */
+        std::uint32_t s_NextBlast = 1;
+        std::uint32_t s_OwnBlast[Slots] = {};
+
+        void PublishBlasts() {
+            static_assert(sizeof(s_Exploding) / sizeof(s_Exploding[0]) + Slots <= coop::blast_rules::Max);
+            static bool s_Published = false;
+            coop::blast_rules::List list;
+            int n = 0;
+            const auto add = [&](std::uintptr_t actor, std::uint32_t& id, bool partner) {
+                if (id == 0 && (id = s_NextBlast++) == 0)
+                    id = s_NextBlast++;
+                auto& b = list.m_Items[n++];
+                b.m_Id = id;
+                b.m_Partner = partner;
+                coop::game::GetActorPos(actor, b.m_Pos);
+            };
+            for (Exploding& x : s_Exploding)
+                if (x.m_Actor != 0 && coop::game::IsSameActor(x.m_Actor, x.m_Id))
+                    add(x.m_Actor, x.m_Blast, true);
+            for (int s = 0; s < Slots; s++)
+                if (s_Own[s] != 0 && coop::game::IsActorListed(s_Own[s]) && coop::game::IsRemoteBombExploding(s_Own[s]))
+                    add(s_Own[s], s_OwnBlast[s], false);
+                else
+                    s_OwnBlast[s] = 0;
+            if (n != 0 || s_Published)
+                g_Blasts.Store(list);
+            s_Published = n != 0;
+        }
+
         void PruneDying() {
             for (Dying& d : s_Dying)
                 if (d.m_Actor != 0 && (s_Frames - d.m_Since > 300 || !coop::game::IsActorListed(d.m_Actor)))
@@ -206,6 +409,12 @@ namespace coop::bombs {
             for (const Copy& c : s_Copies)
                 if (c.m_Actor != 0 && c.m_Actor == actor)
                     return true;
+            for (const Spare& b : s_Spares)
+                if (b.m_Actor != 0 && b.m_Actor == actor)
+                    return true;
+            for (const Exploding& x : s_Exploding)
+                if (x.m_Actor != 0 && x.m_Actor == actor)
+                    return true;
             return false;
         }
 
@@ -213,7 +422,7 @@ namespace coop::bombs {
         void PublishPartnerBombs() {
             using coop::player_damage::g_PartnerBombs, coop::player_damage::MaxPartnerBombs;
             static_assert(sizeof(s_Copies) / sizeof(s_Copies[0]) + sizeof(s_Exploding) / sizeof(s_Exploding[0])
-                          + sizeof(s_Dying) / sizeof(s_Dying[0]) <= MaxPartnerBombs);
+                          + sizeof(s_Dying) / sizeof(s_Dying[0]) + SpareCount <= MaxPartnerBombs);
             int n = 0;
             for (const Copy& c : s_Copies)
                 g_PartnerBombs[n++].store(c.m_Actor, std::memory_order_relaxed);
@@ -221,6 +430,8 @@ namespace coop::bombs {
                 g_PartnerBombs[n++].store(x.m_Actor, std::memory_order_relaxed);
             for (const Dying& d : s_Dying)
                 g_PartnerBombs[n++].store(d.m_Actor, std::memory_order_relaxed);
+            for (const Spare& b : s_Spares)
+                g_PartnerBombs[n++].store(b.m_Actor, std::memory_order_relaxed);
         }
 
         struct ScanResult {
@@ -242,6 +453,10 @@ namespace coop::bombs {
             const bool known = info.m_Actor == s_Own[s];
             if (!known && s_Copies[s].m_State == CopyState::Requested)
                 return false;
+            if (!known && s == 0)
+                for (const Spare& b : s_Spares)
+                    if (b.m_State == CopyState::Requested)
+                        return false;
             auto* r = static_cast<ScanResult*>(user);
             if (r->m_Actor[s] != 0 && (r->m_Known[s] || !known))
                 return false;
@@ -397,6 +612,8 @@ namespace coop::bombs {
             if (count != s_RemoteCount[s]) {
                 s_RemoteCount[s] = count;
                 s_RemoteChanged[s] = s_Frames;
+                if (want.m_Kind != 0 && want.m_Serial == c.m_Serial)
+                    s_Glide[s].Push(want.m_Mtx, coop::clock::NowMs());
             }
             const bool wrongStage = !want.m_Scope.Matches(peerStage);
             const bool stale = wrongStage || s_Frames - s_RemoteChanged[s] > StaleFrames;
@@ -429,23 +646,8 @@ namespace coop::bombs {
                             coop::game::SetActorMtx(c.m_Actor, want.m_Mtx);
                         /* NOTES 6.22 : mise a feu comme par la tablette (la chimie du jeu fait l'explosion et sa sphere) ;
                            explosion directe si la mise a feu est refusee, ou plus tard en secours (CheckExplosions). */
-                        rc = coop::game::DetonateRemoteBomb(c.m_Actor);
-                        detonated = rc == 0;
-                        if (!detonated)
-                            rc = coop::game::ExplodeRemoteBomb(c.m_Actor);
+                        rc = Ignite(c.m_Actor, detonated);
                         if (rc == 0) {
-                            Exploding* slot = &s_Exploding[0];
-                            for (Exploding& x : s_Exploding)
-                                if (x.m_Actor == 0) {
-                                    slot = &x;
-                                    break;
-                                }
-                            if (slot->m_Actor != 0 && coop::game::IsActorListed(slot->m_Actor))
-                                coop::game::DeleteActor(slot->m_Actor);
-                            slot->m_Actor = c.m_Actor;
-                            slot->m_Since = s_Frames;
-                            slot->m_Detonated = detonated;
-                            MarkDying(c.m_Actor); /* jamais reprise comme notre bombe */
                             c.m_Actor = 0;        /* RemoveCopy ne la retire pas : elle explose */
                             c.m_State = CopyState::Lost; /* plus suivie ni recreee pour ce numero */
                         }
@@ -469,6 +671,7 @@ namespace coop::bombs {
                     c.m_Id = 0;
                     c.m_Missing = 0;
                     c.m_State = CopyState::Alive;
+                    s_Glide[s].Reset(want.m_Mtx);
                     BlockGrab(s);
                     if (Log())
                         Logging.Log("[botw-coop] bom van de partner : %s nr.%u GEMAAKT na %lu frames", Names[c.m_Kind], c.m_Serial,
@@ -537,12 +740,26 @@ namespace coop::bombs {
                         break;
                     }
                     BlockGrab(s);
-                    if (coop::game::SetActorBodyTransform(c.m_Actor, want.m_Mtx) != 0)
-                        coop::game::SetActorMtx(c.m_Actor, want.m_Mtx);
+                    PlaceCopy(s, coop::clock::NowMs());
                     break;
                 }
             }
         }
+    }
+
+    void PrepareBlasts(int count, const float (&park)[3]) {
+        s_SparesWanted = count;
+        std::memcpy(s_SparePark, park, sizeof(s_SparePark));
+    }
+
+    bool StartBlast(const float (&at)[3]) {
+        for (Spare& b : s_Spares)
+            if (b.m_State == CopyState::Alive && b.m_Step < 0 && b.m_Missing == 0) {
+                std::memcpy(b.m_At, at, sizeof(b.m_At));
+                b.m_Step = 0;
+                return true;
+            }
+        return false;
     }
 
     const char* KindName(std::uint32_t kind) { return kind < KindCount ? Names[kind] : nullptr; }
@@ -553,6 +770,9 @@ namespace coop::bombs {
         if (stage.m_Revision == 0) {
             for (Exploding& x : s_Exploding)
                 x = Exploding {}; /* disparues avec le monde */
+            for (Spare& b : s_Spares)
+                if (b.m_State == CopyState::Alive)
+                    b = Spare {};
             /* Chargement : les acteurs disparaissent avec le monde. Une creation en cours n'est pas abandonnee ici
                (sa poignee est encore attendue) ; elle finit ou echoue a la sortie du chargement. */
             for (Copy& c : s_Copies)
@@ -569,12 +789,14 @@ namespace coop::bombs {
                 g_Local[s].Store(st);
             }
             coop::game::SetShieldedBombs({}); /* adressen van de vorige wereld */
+            g_Blasts.Store({});
             return;
         }
         coop::game::PlayerState st;
         if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
             return;
         CheckExplosions();
+        UpdateSpares();
         PruneDying();
         if (s_Frames % ScanEvery == 0)
             ScanLocal(stage.m_Revision);
@@ -629,6 +851,7 @@ namespace coop::bombs {
         for (int s = 0; s < Slots; s++)
             ApplyRemote(s, st.m_Pos, peerStage);
         PublishPartnerBombs();
+        PublishBlasts();
         UpdateShields();
     }
 

@@ -9,7 +9,10 @@ namespace coop::transfers {
     inline void DescribeItem(char* out, std::size_t capacity, const char* label, int count,
                              int durability, std::uint32_t modFlags, int modValue, bool english = false) {
         if (durability <= 0) {
-            std::snprintf(out, capacity, "%d × %s", count, label);
+            if (count > 1)
+                std::snprintf(out, capacity, "%d × %s", count, label);
+            else
+                std::snprintf(out, capacity, "%s", label);
             return;
         }
         // Het spel bewaart de duurzaamheid van wapens x100 (2000 = 20) ; afgerond naar boven, zoals een treffer telt.
@@ -34,9 +37,9 @@ namespace coop::transfers {
             case 0x100: std::snprintf(bonus, sizeof(bonus), english ? "Defense %+d" : "Verdediging %+d", modValue); break;
             default: std::snprintf(bonus, sizeof(bonus), "Bonus %x/%d", type, modValue); break;
         }
-        // Le bonus et la durabilité restent visibles si le bandeau tronque un nom long.
-        std::snprintf(out, capacity, "%s%s · Dur. %d · %s", bonus,
-                      (modFlags & GoldTier) != 0 ? (english ? " (gold)" : " (or)") : "", durability, label);
+        // De naam voorop : een te lange regel verliest dan alleen het einde.
+        std::snprintf(out, capacity, "%s · %s%s · Dur. %d", label, bonus,
+                      (modFlags & GoldTier) != 0 ? (english ? " (gold)" : " (goud)") : "", durability);
     }
 
 }

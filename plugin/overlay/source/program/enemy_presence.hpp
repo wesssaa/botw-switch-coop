@@ -16,7 +16,7 @@
  * nachtvijanden. Komt de echte alsnog, dan gaat de kopie weg.
  *
  * Schrijft ook per vijand in het logboek ("vijandlijst") : hier, bij de partner, wie leidt, en hoeveel later.
- * enemy_copies=0 in botw-coop.txt : alleen het logboek, geen kopieen. Niet getest in het spel.
+ * Niet getest in het spel.
  */
 namespace coop::enemy_presence {
 
@@ -38,5 +38,9 @@ namespace coop::enemy_presence {
 
     /* Vult het nummer van de echte vijand in als deze acteur (HashId 0) onze kopie is. Spelthread. */
     bool Number(coop::game::ActorInfo& info);
+
+    /* Is deze acteur (HashId 0) onze kopie van een kaartvijand, ook net gemaakt of op weg naar buiten ? Dan is het geen losse
+       vijand voor night_enemies.cpp : die zou hem een tweede nummer geven, en de partner kreeg er een naast zijn echte. */
+    bool IsCopy(std::uintptr_t actor);
 
 }

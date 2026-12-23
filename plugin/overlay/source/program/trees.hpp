@@ -11,12 +11,14 @@
  * - melden : TREE <HashId> <valrichting x y z> ; gaf het spel geen richting, dan kiezen wij er een ;
  * - de ander dichtbij : dezelfde boom valt daar door de routine van het spel zelf, dezelfde kant op (game::FellTree) ;
  *   lukt dat niet binnen FallTimeout, dan gaat hij weg ;
- * - omgehakt blijft omgehakt, voor allebei : elke gemelde boom, ook de eigen, staat in een lijst. Een boom uit de lijst die
- *   (weer) geladen wordt, na doodgaan, laden, teleporteren of van ver, gaat meteen weg, zonder val. De relay bewaart de
- *   lijst en geeft hem bij elke STATE opnieuw. Fruit dat aan zo'n boom hing gaat mee ;
- * - de lijst wordt gewist bij een bloedmaan, zoals het spel zelf dan alles terugzet ;
- * - TRNK <HashId van de boom> : zijn stam is kapot, de ander haalt de zijne weg ; de houtbundels gaan als gewone
- *   voorwerpen op de grond naar de ander (weapons::ShareFromWorld), dus een keer op te pakken.
+ * - omgehakt blijft omgehakt, voor allebei : elke gemelde boom, ook de eigen, staat in een lijst. De relay bewaart de lijst
+ *   en geeft hem bij elke STATE opnieuw. Een boom uit de lijst die na doodgaan, laden of teleporteren weer gaaf staat, valt
+ *   dichtbij meteen opnieuw dezelfde kant op (stronk en stam, zoals de ander ze ziet) ; ver weg, of als onze speler onder de
+ *   val staat, gaat hij zonder val weg. Fruit dat aan zo'n boom hing gaat mee ;
+ * - terug wanneer het spel hem zelf terugzet (gebied opnieuw geladen), maar pas als de ander hem ook niet meer weg ziet
+ *   (world_list::Regrow, REGR en FRSH in relay.py) ; een bloedmaan wist de hele lijst ;
+ * - TRNK <HashId van de boom> : zijn stam is kapot, de ander haalt de zijne weg (de relay onthoudt het bij de boom) ;
+ *   de houtbundels gaan als gewone voorwerpen op de grond naar de ander (weapons::ShareFromWorld), dus een keer op te pakken.
  */
 namespace coop::trees {
 
@@ -24,6 +26,7 @@ namespace coop::trees {
         std::uint32_t m_Hash = 0;  /* 0 van de relay (niet m_Live) : lijst leegmaken */
         float         m_Dir[3] = {};
         bool          m_Live = false;  /* gebeurt nu bij de partner ; anders uit de lijst van de relay */
+        bool          m_Back = false;  /* REGR : staat er bij ons weer / mag er van de relay weer staan */
         bool          m_Trunk = false; /* TRNK : de stam van deze boom is kapot */
         std::uint64_t m_Frame = 0; /* vanish::g_GameFrame bij het melden */
     };

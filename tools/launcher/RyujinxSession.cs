@@ -27,7 +27,7 @@ static class RyujinxSession
     /// <summary>Nummer van de laatste start: een terugzetter van een oudere sessie doet dan niets meer.</summary>
     public static int Generation;
 
-    static void WriteJson(string file, JsonNode root)
+    public static void WriteJson(string file, JsonNode root)
     {
         var tmp = file + ".tmp";
         File.WriteAllText(tmp, root.ToJsonString(Indented), new UTF8Encoding(false));

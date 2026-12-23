@@ -17,7 +17,7 @@ namespace coop::puppet_pose {
     using namespace coop::anim_state;
 
     /* Grenzen in m/s (keuze, zie remote_actor.cpp). */
-    constexpr float Still = 0.5f, WalkMax = 2.8f, RunMax = 6.5f;
+    constexpr float Still = 0.5f, WalkMax = 2.8f, RunMax = 6.5f, SneakWalkMax = 1.8f;
 
     struct Input {
         std::uint8_t m_State = Ground;
@@ -68,6 +68,10 @@ namespace coop::puppet_pose {
     constexpr const char* BikeGait(float flat) { return flat < 0.5f ? "BikeWait" : flat < 18.0f ? "BikeMove" : "BikeTop"; }
 
     constexpr bool Riding(std::uint8_t state) { return state == Horse || state == Bike || state == Wheelie; }
+    /* Hangt, zwemt, zweeft, valt of surft : een wankel van een staande Link past daar niet. */
+    constexpr bool OffFeet(std::uint8_t state) {
+        return (state >= Climb && state <= Surf) || (state >= SurfAir && state <= LadderWait) || state == Waterfall || state == SandSeal;
+    }
 
     /* Houding zonder keuze op de snelheid : dezelfde naam als de stand. */
     constexpr const char* FixedSequence(std::uint8_t state) {
@@ -108,6 +112,8 @@ namespace coop::puppet_pose {
         if (s == Horse || s == Bike) {
             const char* act = in.m_Shot ? "_Shot" : in.m_Hold == HoldRideAim || in.m_Drawing ? "_Aim"
                 : in.m_Hold == HoldRideWhistle ? "_Whistle" : "";
+            if (s == Horse && *act == '\0' && in.m_Flat >= Still && in.m_Forward < -0.5f)
+                return { "HorseBack" };
             return { s == Horse ? HorseGait(in.m_Flat) : BikeGait(in.m_Flat), act };
         }
         /* Boog : ook als hij tussen twee berichten al gespannen en geschoten heeft. */
@@ -139,7 +145,7 @@ namespace coop::puppet_pose {
             case Scope: return { "Scope", PlainLegs(in.m_Flat) };
             case Whistle: return { "Whistle", in.m_Flat >= RunMax ? "Dash" : PlainLegs(in.m_Flat) };
             case SneakWhistle: return { "SneakWhistle", in.m_Flat < 0.3f ? "" : "Walk" };
-            case Sneak: return { in.m_Flat < 0.3f ? "SneakWait" : "Sneak", HoldTail(in.m_Hold) };
+            case Sneak: return { in.m_Flat < 0.3f ? "SneakWait" : in.m_Flat < SneakWalkMax ? "Sneak" : "SneakRun", HoldTail(in.m_Hold) };
             default: break;
         }
         if (in.m_Vy < -6.0f)
@@ -171,6 +177,36 @@ namespace coop::puppet_pose {
                 return melee == HoldSpear ? "_P" : melee == HoldLsword && c.m_Lsword ? "_L" : "";
         return "";
     }
+
+    /*
+     * Kant van op- en afstappen, uit de plek van Links heup (Skl_Root) t.o.v. zijn plek (x = links, y = omhoog, z = voor).
+     * Gemeten in de clips : hij begint 0,87 m opzij (Rideon_*_L90 en R90), schuin voor (45), 1,9 m ervoor of 1,6 m erachter ; het
+     * spel loopt er in 4 tot 6 beelden naartoe, dus alleen de verhouding telt. 0 = nog niet te zien.
+     */
+    constexpr std::uint8_t RideOnCode(float x, float z, bool bike) {
+        const float side = Abs(x), along = Abs(z);
+        if (side < 0.08f && along < 0.30f) /* gehurkt aansluipen zet de heup zelf al 0,25 m naar achteren */
+            return 0;
+        if (side < 0.5f * along) {
+            if (z < 0.0f)
+                return bike ? ActBikeOnB : ActRideOnB;
+            return bike ? ActBikeOnL : ActRideOnF; /* geen motorclip van voren */
+        }
+        if (bike)
+            return x > 0.0f ? ActBikeOnL : ActBikeOnR;
+        if (z > 0.4f * side)
+            return x > 0.0f ? ActRideOnLF : ActRideOnRF;
+        return x > 0.0f ? ActRideOnL : ActRideOnR;
+    }
+    /* Afstappen : opzij, of naar achteren (tijdens het rijden) : dan gaat de heup eerst recht omhoog. */
+    constexpr std::uint8_t RideOffCode(float x, float y, bool bike) {
+        if (Abs(x) > 0.06f)
+            return x > 0.0f ? (bike ? ActBikeOffL : ActRideOffL) : (bike ? ActBikeOffR : ActRideOffR);
+        const float up = y > 1.5f ? y - 2.07f : y; /* de clip telt vanaf de grond ; het spel haalt dat er normaal af */
+        return !bike && up > 0.40f ? ActRideOffB : 0;
+    }
+    constexpr bool StepsOn(std::uint8_t code) { return code >= ActRideOnL && code <= ActBikeOnU; }
+    constexpr bool StepsOff(std::uint8_t code) { return code >= ActRideOffL && code <= ActBikeOffR; }
 
     /* Volgende actie uit de rij : pas na genoeg tijd voor de vorige, tenzij hij geraakt wordt, doodgaat of opstaat. */
     constexpr bool Urgent(std::uint8_t code) { return code >= 12 && code <= 17; }

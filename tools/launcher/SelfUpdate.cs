@@ -36,6 +36,8 @@ static class SelfUpdate
         public bool NewerMod, NewerLauncher;
         /// <summary>De SHA-256 uit update.json en de digest van GitHub spreken elkaar tegen: niets downloaden.</summary>
         public bool Refused;
+        /// <summary>De mod van deze release is ouder dan <see cref="MinMod"/>: niet ophalen.</summary>
+        public bool TooOld;
     }
 
     /// <summary>SHA-256 die GitHub zelf bij een bestand van de release geeft ("digest": "sha256:..."), of null.</summary>
@@ -81,10 +83,14 @@ static class SelfUpdate
 
 #if UPDATE_TEST
     // Alleen in tools/launcher-test (nep-release op 127.0.0.1); de gewone build kent deze velden niet.
+    public static string MinMod = "v1.0.0-rc.5-nl.7.1", TempFolder;
     public static string ApiUrl, LatestFiles, ReleaseUrl, OwnExe;
     const int RenameWait = 10;
     public static TimeSpan StallLimit = TimeSpan.FromSeconds(60);
 #else
+    /// <summary>Oudste mod waar deze launcher mee klopt. Ophogen als de launcher iets nodig heeft dat pas in een nieuwere mod zit.</summary>
+    public const string MinMod = "v1.0.0-rc.5-nl.7.14";
+    static string TempFolder => Path.GetTempPath();
     // Op het vaste nummer van het depot en niet op de naam: dan blijft bijwerken werken als het depot ooit een andere naam
     // krijgt. (De launcher van nl.7.7 keek op naam naar een depot dat niet openbaar is en vindt daarom nooit iets.)
     const string ApiUrl = "https://api.github.com/repositories/1506161729/releases/latest";
@@ -216,11 +222,66 @@ static class SelfUpdate
 
     static Info Compare(Info info, string localModVersion)
     {
-        info.NewerMod = info.ZipUrl != null && !string.IsNullOrEmpty(info.ZipSha) && IsNewerMod(info.ModVersion, localModVersion);
+        info.TooOld = IsNewerMod(MinMod, info.ModVersion);
+        info.NewerMod = !info.TooOld && info.ZipUrl != null && !string.IsNullOrEmpty(info.ZipSha) && IsNewerMod(info.ModVersion, localModVersion);
         info.NewerLauncher = info.ExeUrl != null && !string.IsNullOrEmpty(info.ExeSha) && info.LauncherVersion != null
             && info.LauncherVersion > Setup.LauncherVersion;
         return info;
     }
+
+    /// <summary>
+    /// Waarom er in de map van de launcher niets opgehaald kan worden, of null als het kan. Uit een zipprogramma gestart staat
+    /// de launcher in een tijdelijke map: die wordt later gewist, met alles wat ernaast staat.
+    /// </summary>
+    public static string FolderProblem(string localZip)
+    {
+        var folder = Path.GetDirectoryName(Path.GetFullPath(localZip));
+        var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(TempFolder)) + Path.DirectorySeparatorChar;
+        if ((folder + Path.DirectorySeparatorChar).StartsWith(temp, StringComparison.OrdinalIgnoreCase))
+            return L.T("De launcher is gestart vanuit een zipbestand of een tijdelijke map. Windows wist die map later weer.\n\n"
+                    + @"Sluit de launcher, zet BotwCoopLauncher.exe in een gewone map, bijvoorbeeld C:\BOTW Coop, en start hem daar.",
+                "The launcher was started from inside a zip file or a temporary folder. Windows deletes that folder later.\n\n"
+                    + @"Close the launcher, put BotwCoopLauncher.exe in a normal folder, for example C:\BOTW Coop, and start it there.");
+        try
+        {
+            using (new FileStream(localZip + ".download", FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return L.T($"De launcher mag geen bestanden zetten in zijn eigen map:\n{folder}\n\n"
+                    + @"Sluit de launcher, zet BotwCoopLauncher.exe in een gewone map, bijvoorbeeld C:\BOTW Coop, en start hem daar.",
+                $"The launcher is not allowed to put files in its own folder:\n{folder}\n\n"
+                    + @"Close the launcher, put BotwCoopLauncher.exe in a normal folder, for example C:\BOTW Coop, and start it there.");
+        }
+    }
+
+    /// <summary>
+    /// Het modarchief ontbreekt: haalt dat van de nieuwste release op en zet het naast de launcher. Er staat nooit een half
+    /// archief. Een InvalidOperationException betekent dat opnieuw proberen niet helpt; de tekst zegt wat er wel moet gebeuren.
+    /// </summary>
+    /// <param name="installed">Al geïnstalleerde versie (of leeg): een oudere wordt niet opgehaald.</param>
+    public static async Task<string> FetchMissingModAsync(string localZip, string installed, Action<int> progress, Action<string> log = null)
+    {
+        if (FolderProblem(localZip) is { } problem)
+            throw new InvalidOperationException(problem);
+        var info = await Net.RetryAsync(() => LatestAsync(null), log).ConfigureAwait(false);
+        if (info.Refused)
+            throw new InvalidOperationException(RefusedText(info));
+        if (info.TooOld || IsNewerMod(installed, info.ModVersion))
+            throw new InvalidOperationException(TooOldText(info, info.TooOld ? MinMod : installed));
+        if (!info.NewerMod)
+            throw new InvalidDataException(L.T("De nieuwste versie op GitHub is niet compleet.", "The newest version on GitHub is not complete."));
+        return await UpdateModAsync(info, localZip, progress, log).ConfigureAwait(false);
+    }
+
+    public static string RefusedText(Info info) =>
+        L.T($"Versie {info.Tag} is niet gedownload: de controlegetallen (SHA-256) kloppen niet met elkaar. Zeg dit tegen de host.",
+            $"Version {info.Tag} was not downloaded: its checksums (SHA-256) do not match each other. Tell the host about this.");
+
+    public static string TooOldText(Info info, string needed) =>
+        L.T($"De nieuwste mod op GitHub ({info.ModVersion}) is ouder dan deze launcher nodig heeft ({needed}). Vraag de host om het bestand {ZipAsset} en zet het naast de launcher.",
+            $"The newest mod on GitHub ({info.ModVersion}) is older than this launcher needs ({needed}). Ask the host for the file {ZipAsset} and put it next to the launcher.");
 
     public static string FileSha256(string path)
     {

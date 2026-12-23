@@ -279,30 +279,11 @@ sealed class InputBox : Painted
     /// <summary>Het oogje van een geheim veld (null als het veld niet geheim is).</summary>
     public EyeToggle Eye => _eye;
 
-    bool _canReveal = true;
-
-    /// <summary>Onwaar: geheim veld zonder oogje, de inhoud is nooit te zien (adres van de host).</summary>
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanReveal
-    {
-        get => _canReveal;
-        set
-        {
-            _canReveal = value;
-            if (_eye != null)
-            {
-                _eye.Revealed = false;
-                _eye.Visible = value;
-            }
-            PerformLayout();
-        }
-    }
-
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
         var h = Box.PreferredHeight;
-        var eyeW = _eye == null || !_canReveal ? 0 : Math.Max(28, Height - 8);
+        var eyeW = _eye == null ? 0 : Math.Max(28, Height - 8);
         Box.SetBounds(12, Math.Max(0, (Height - h) / 2), Math.Max(10, Width - 24 - eyeW), h);
         _eye?.SetBounds(Width - eyeW - 6, 4, eyeW, Height - 8);
     }

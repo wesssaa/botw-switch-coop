@@ -66,6 +66,9 @@ namespace coop::fire {
     /* Fil du jeu, chaque image. */
     void OnFrame();
 
+    /* Onze vuurpijl is net ingeslagen (arrows.cpp) : de haard nu melden, niet pas als de acteur verdwijnt. Speldraad. */
+    void Announce(std::uintptr_t actor, const float pos[3], std::uint64_t stageRevision);
+
     /* Essai (COOP_TEST_FIRE_SEND) : nombre d'appuis du bouton d'essai, lu par le fil du jeu. */
     inline std::atomic<int> g_TestStep { 0 };
 

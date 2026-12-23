@@ -7,10 +7,10 @@ namespace BotwCoopLauncher;
 /// elke knop naar wat hij doet, en rechts de knopcombinaties van de co-op-mod. Oranje = van de mod, grijs = gewoon
 /// spel. Alles komt uit de mod zelf (plugin/overlay/source/program) :
 ///  - linker stick 1,5 s : warp.cpp FilterPad (HoldMs 1500, TapMs 350) + tpa.cpp OnHoldLeft (tpa, ja zeggen) ;
-///  - rechter stick 1,5 s : tpa.cpp FilterPad (tpahere, nee zeggen ; vraag vervalt na 30 s) ;
+///  - rechter stick 1,5 s : tpa.cpp FilterPad (tpahere, nee zeggen ; vraag vervalt na 2 minuten) ;
 ///  - linker stick bij een Divine Beast van de partner : warp.cpp AnnounceBeast (« Mee? Houd linker stick ingedrukt ») ;
-///  - L + R + Y/A/B/X/pijltjes : transfers.cpp TradeChord en ActionButtons (snel geven, aannemen, weigeren,
-///    terugnemen, voorwerp en aantal kiezen) ; L + R gaat dan niet naar het spel ;
+///  - geven : menu_give.cpp (« Aan … geven » in het keuzemenu van een voorwerp, daarna het aantal) ; ja en nee
+///    met de sticks (tpa.cpp FilterPad, transfers.cpp AnswerHeld ; vraag vervalt na 5 minuten) ;
 ///  - min (kaart) : map_marker.cpp (je vriend op de kaart) en map_share.cpp (gedeelde pins en stempels) ;
 ///  - ZL met schild : anim_state.cpp (Guard-pose op de pop) en pvp.cpp (blok van voren tegen klappen van de partner).
 /// </summary>
@@ -151,15 +151,13 @@ static class ControlsGuide
         {
             new(new(-112, -82), false, "ZL", L.T("Doel vastzetten", "Lock on"),
                 L.T("met schild: blokkeren, ook tegen je vriend", "with a shield: block, also against your friend")),
-            new(new(-120, -66), false, "L", L.T("Rune gebruiken", "Use rune"), L.T("met R erbij: geven (zie rechts)", "together with R: giving (see right)")),
+            new(new(-120, -66), false, "L", L.T("Rune gebruiken", "Use rune"), null),
             new(new(LStick.X - WellR, LStick.Y), false, L.T("Linker stick", "Left stick"), L.T("Lopen · klik: hurken", "Move · click: crouch"),
                 L.T("1,5 s indrukken: naar je vriend teleporteren, of ja zeggen", "Hold 1.5 s: teleport to your friend, or say yes")),
-            new(new(Dpad.X - 22, Dpad.Y), false, L.T("Pijltjes", "D-pad"), L.T("Runes, uitrusting, fluiten", "Runes, gear, whistle"),
-                L.T("met L+R: voorwerp en aantal kiezen", "with L+R: choose item and amount")),
+            new(new(Dpad.X - 22, Dpad.Y), false, L.T("Pijltjes", "D-pad"), L.T("Runes, uitrusting, fluiten", "Runes, gear, whistle"), null),
             new(new(112, -82), true, "ZR", L.T("Boog spannen", "Draw bow"), null),
-            new(new(120, -66), true, "R", L.T("Wapen gooien", "Throw weapon"), L.T("met L erbij: geven (zie rechts)", "together with L: giving (see right)")),
-            new(new(Face.X + FaceOff + FaceR, Face.Y), true, "A  B  X  Y", L.T("A actie · B rennen\nX springen · Y slaan", "A action · B sprint\nX jump · Y attack"),
-                L.T("met L+R: Y geven\nA aannemen · B weigeren\nX terugnemen", "with L+R: Y give\nA accept · B decline\nX take back")),
+            new(new(120, -66), true, "R", L.T("Wapen gooien", "Throw weapon"), null),
+            new(new(Face.X + FaceOff + FaceR, Face.Y), true, "A  B  X  Y", L.T("A actie · B rennen\nX springen · Y slaan", "A action · B sprint\nX jump · Y attack"), null),
             new(new(RStick.X + WellR, RStick.Y), true, L.T("Rechter stick", "Right stick"), L.T("Camera · klik: verrekijker", "Camera · click: scope"),
                 L.T("1,5 s indrukken: je vriend vragen te komen, of nee zeggen", "Hold 1.5 s: ask your friend to come, or say no")),
         };
@@ -437,20 +435,20 @@ static class ControlsGuide
             new(new[] { L.T("R-stick", "R-stick"), Stick },
                 L.T("Je vriend vragen: kom je naar mij?", "Ask your friend: will you come to me?")),
             new(new[] { L.T("L-stick", "L-stick"), "/", L.T("R-stick", "R-stick") },
-                L.T("Vraag gekregen: links (1,5 s) is ja, rechts is nee. Zonder antwoord vervalt hij na 30 s.",
-                    "Got a request: left (1.5 s) is yes, right is no. Without an answer it expires after 30 s.")),
+                L.T("Vraag gekregen: links (1,5 s) is ja, rechts is nee. Zonder antwoord vervalt hij na 2 minuten.",
+                    "Got a request: left (1.5 s) is yes, right is no. Without an answer it expires after 2 minutes.")),
             new(new[] { L.T("L-stick", "L-stick"), Stick },
                 L.T("Je vriend is in een Divine Beast: mee naar binnen.", "Your friend is in a Divine Beast: go in too.")),
-            new(null, L.T("Geven (houd L en R samen in)", "Giving (hold L and R together)")),
-            new(new[] { "L", "R", "◀ ▶" },
-                L.T("Voorwerp kiezen: wapen, boog, schild, materiaal, pijlen of rauw eten (niet wat je vasthebt).",
-                    "Choose an item: weapon, bow, shield, material, arrows or raw food (not what you have equipped).")),
-            new(new[] { "L", "R", "▲ ▼" }, L.T("Aantal kiezen bij een stapel.", "Choose the amount of a stack.")),
-            new(new[] { "L", "R", "Y" },
-                L.T("Geven aan je vriend. Wordt het niet binnen een minuut aangenomen, dan krijg je het terug.",
-                    "Give it to your friend. If they don't accept within a minute, you get it back.")),
-            new(new[] { "L", "R", "A", "/", "B" }, L.T("Aannemen of weigeren wat je vriend je geeft.", "Accept or decline what your friend gives you.")),
-            new(new[] { "L", "R", "X" }, L.T("Geweigerd voorwerp terugnemen, als de melding erom vraagt.", "Take a declined item back, when the message asks for it.")),
+            new(null, L.T("Geven", "Giving")),
+            new(new[] { "+", "A" },
+                L.T("Druk in je tas op een voorwerp (ook pijlen, eten en materiaal) en kies « Aan … geven ».",
+                    "Press any item in your bag (arrows, food and materials too) and choose « Give to … ».")),
+            new(new[] { "◀ ▶", "▲ ▼", "A" },
+                L.T("Heb je er meer? Kies hoeveel: ◀ ▶ is 1, ▲ ▼ is 10, ◀ vanaf 1 is alles. A geeft, B gaat terug.",
+                    "Have more than one? Choose how many: ◀ ▶ is 1, ▲ ▼ is 10, ◀ from 1 is all. A gives, B goes back.")),
+            new(new[] { L.T("L-stick", "L-stick"), "/", L.T("R-stick", "R-stick") },
+                L.T("Je krijgt iets: links (1,5 s) is ja, rechts is nee. Zonder antwoord gaat het na 5 minuten terug.",
+                    "You are given something: left (1.5 s) is yes, right is no. Without an answer it goes back after 5 minutes.")),
         };
 
         float K(float v) => v * _k;

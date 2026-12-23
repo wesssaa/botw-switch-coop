@@ -6,7 +6,7 @@
 #include "session.hpp"
 
 /*
- * Zelfgelegde kampvuren gedeeld (fires_placed=1 ; standaard uit, nog niet in het spel gezien). Een houtbundel wordt in
+ * Zelfgelegde kampvuren gedeeld (nog niet in het spel gezien). Een houtbundel wordt in
  * het spel een acteur FireWoodFromBundle (drop van Obj_FireWoodBundle, ActorInfo) zonder kaartnummer, dus die bestaat
  * alleen bij wie hem neerlegt.
  *

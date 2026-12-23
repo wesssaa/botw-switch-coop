@@ -1,8 +1,11 @@
 #include "night_enemies.hpp"
 
+#include "aggro_rules.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "enemy_life.hpp"
+#include "enemy_presence.hpp"
+#include "log_budget.hpp"
 #include "night_rules.hpp"
 #include "session.hpp"
 
@@ -26,6 +29,7 @@ namespace coop::night_enemies {
         constexpr std::uint64_t SlowCreateUs = 10000000;
         constexpr std::uint64_t DyingUs = 10000000;     /* zo lang mag een vijand met leven 0 hier zelf uitsterven */
         constexpr std::uint64_t AgainUs = 10000000;     /* kopie vanzelf verdwenen : zo lang wachten met een nieuwe */
+        constexpr std::uint64_t YieldUs = 3000000;      /* moest plaatsmaken : zo lang wachten met een nieuwe */
         constexpr int           MaxVanished = 3;        /* zo vaak vlakbij verdwenen : het spel wil hem hier niet */
 
         enum class Role : std::uint8_t {
@@ -43,20 +47,25 @@ namespace coop::night_enemies {
             bool           m_Created = false;  /* door ons aangevraagd : telt mee voor MaxCopies */
             bool           m_LifeSet = false;  /* leven van de partner overgenomen */
             bool           m_SlowLogged = false;
+            bool           m_GearRead = false;
             std::uintptr_t m_Actor = 0;
             std::uint32_t  m_Id = 0;           /* volgnummer van de acteur : zo valt een hergebruikt adres op */
             coop::game::ActorHandle m_Handle;  /* de tabel is statisch : het spel onthoudt dit adres */
             char           m_Name[48] = {};
             std::uint32_t  m_Number = 0;
-            std::uint32_t  m_Was = 0;          /* losgelaten bij een onderbreking : was gekoppeld aan dit nummer */
+            std::uint32_t  m_Was = 0;          /* losgelaten bij een onderbreking : was gekoppeld aan dit nummer. Blijft staan als
+                                                  hij intussen een eigen nummer kreeg : meldt de partner de zijne weer, dan zijn
+                                                  het niet ineens twee vijanden */
+            coop::game::EnemyGear m_Gear;
             int            m_LastLife = -1;    /* -1 = nog niet gelezen */
             float          m_Pos[3] = {};
+            std::uint64_t  m_FightUs = 0;      /* laatst gezien dat hij vocht of geraakt werd */
             std::uint64_t  m_SinceUs = 0;
             std::uint64_t  m_SeenUs = 0;
             std::uint64_t  m_SentUs = 0;
             std::uint64_t  m_RetryUs = 0;
         };
-        constexpr int MaxMobs = 32;
+        constexpr int MaxMobs = 48;
         Mob s_Mobs[MaxMobs];
 
         /* Vijand die de partner meldt. */
@@ -65,12 +74,17 @@ namespace coop::night_enemies {
             char          m_Name[48] = {};
             int           m_Life = 0;
             float         m_Mtx[12] = {};
+            coop::game::EnemyGear m_Gear;
             std::uint64_t m_FirstUs = 0, m_LastUs = 0;
+            bool          m_Fighting = false; /* laatste reeks van de partner hoort bij een gevecht */
+            std::uint64_t m_FightUs = 0;      /* laatst gehoord dat hij vocht of geraakt werd */
             bool          m_Done = false;     /* hier klaar : niet nog eens maken */
             std::uint64_t m_NotBeforeUs = 0;  /* eerder geen nieuwe kopie */
             int           m_Vanished = 0;     /* zo vaak verdween onze kopie vanzelf */
+            bool          m_Swapped = false;  /* onze eigen vijand maakte al eens plaats om zijn wapens */
+            const char*   m_WhyNot = nullptr; /* waarom er nog geen kopie is, al in het log gezet */
         };
-        constexpr int MaxRemotes = 24;
+        constexpr int MaxRemotes = 48; /* evenveel : zoveel kan de partner er melden */
         Remote s_Remotes[MaxRemotes];
 
         /*
@@ -97,8 +111,8 @@ namespace coop::night_enemies {
         std::uint32_t s_Serial = 0;
         float s_PlayerPos[3] = {};
         bool s_HavePlayer = false;
-        int s_Logs = 0;
-        constexpr int MaxLogs = 300;
+        float s_Time = 12.0f * 15.0f; /* TimeMgr::mTime ; onbekend telt als dag */
+        coop::log_budget::Budget s_Logs { 300 };
 
         float Distance(const float a[3], const float b[3]) {
             const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
@@ -106,9 +120,27 @@ namespace coop::night_enemies {
         }
 
         void LogMob(const char* name, std::uint32_t number, const char* what, const float pos[3]) {
-            if (s_Logs++ < MaxLogs)
+            if (s_Logs.Allow())
                 Logging.Log("[botw-coop] nachtvijand : %s %08x %s op (%.1f, %.1f, %.1f)", name, number, what,
                     static_cast<double>(pos[0]), static_cast<double>(pos[1]), static_cast<double>(pos[2]));
+        }
+
+        void LogGear(std::uint32_t number, const char* name, const coop::game::EnemyGear& gear) {
+            const auto& g = gear.m_Items;
+            if (s_Logs.Allow())
+                Logging.Log("[botw-coop] nachtvijand : %s %08x wapens %s %s %s %s, pijl %s", name, number, g[0], g[1], g[2], g[3], g[4]);
+        }
+
+        bool SameWeapons(const coop::game::EnemyGear& a, const coop::game::EnemyGear& b) {
+            return !a.m_Known || !b.m_Known || rules::SameWeapons(a.m_Items, b.m_Items, coop::game::EnemyGear::Arrow);
+        }
+
+        /* Een keer per reden : zo staat in het log waarom een gemelde vijand hier niet te zien is. */
+        void WhyNot(Remote& r, const char* why, const float pos[3]) {
+            if (r.m_WhyNot == why)
+                return;
+            r.m_WhyNot = why;
+            LogMob(r.m_Name, r.m_Number, why, pos);
         }
 
         Mob* MobByNumber(std::uint32_t number) {
@@ -159,7 +191,8 @@ namespace coop::night_enemies {
             return nullptr;
         }
 
-        bool Send(std::uint32_t number, const char (&name)[48], unsigned state, int life, const float mtx[12]) {
+        bool Send(std::uint32_t number, const char (&name)[48], unsigned state, int life, const float mtx[12],
+            const coop::game::EnemyGear& gear = {}) {
             if (s_Scope.m_PeerTrack == 0)
                 return false;
             Msg msg;
@@ -168,6 +201,7 @@ namespace coop::night_enemies {
             msg.m_Life = life;
             std::memcpy(msg.m_Name, name, sizeof(msg.m_Name));
             std::memcpy(msg.m_Mtx, mtx, sizeof(msg.m_Mtx));
+            msg.m_Gear = gear;
             msg.m_Scope = s_Scope;
             msg.m_TimeMs = coop::clock::NowMs();
             return g_Outgoing.Push(msg);
@@ -241,13 +275,42 @@ namespace coop::night_enemies {
                 coop::game::DeleteActor(m.m_Actor);
         }
 
-        /* Gekoppelde vijand weer gewoon van ons. */
+        /* Gekoppelde vijand (of overgenomen kopie) gewoon van ons. */
         void Release(Mob& m, const char* why) {
             LogMob(m.m_Name, m.m_Number, why, m.m_Pos);
             m.m_Was = m.m_Number;
             DropNumber(m);
             m.m_Role = Role::Own;
             m.m_SinceUs = s_NowUs;
+        }
+
+        bool Adoptable(const Mob& m) {
+            return m.m_Role == Role::Copy && s_HavePlayer && Listed(m)
+                && rules::MayAdopt(m.m_Name, m.m_LastLife, Distance(m.m_Pos, s_PlayerPos), s_Time);
+        }
+
+        /* Staat de eigenaar zelf ver van deze vijand ? Plek onbekend : nee, dan gaat de kopie weg zoals altijd. */
+        bool OwnerLeftIt(const Mob& m) {
+            coop::session::Sample prev, last;
+            std::uint64_t updates = 0;
+            if (!coop::session::g_Remote.Snapshot(prev, last, updates))
+                return false;
+            const float pos[3] = { last.m_Mtx[3], last.m_Mtx[7], last.m_Mtx[11] };
+            return rules::OwnerLeftIt(Distance(m.m_Pos, pos));
+        }
+
+        /* Overgenomen kopieen ruimt ons spel misschien niet zelf op : zelfde grenzen als een gewone kopie. */
+        void CleanAdopted(bool bonesGone) {
+            for (Mob& m : s_Mobs) {
+                if (m.m_Role != Role::Own || !m.m_Created || m.m_LastLife == 0)
+                    continue;
+                const bool day = bonesGone && rules::IsBone(m.m_Name);
+                if (!day && Distance(m.m_Pos, s_PlayerPos) <= rules::KeepRadius)
+                    continue;
+                if (m.m_Number != 0)
+                    SayGoodbye(m, m.m_Number, rules::Gone);
+                Remove(m, day ? "dag, overgenomen kopie weg" : "te ver weg, overgenomen kopie weg");
+            }
         }
 
         /* ---- Lijst van het spel ---- */
@@ -263,7 +326,16 @@ namespace coop::night_enemies {
                     life = r->m_Life;
                 m.m_LifeSet = true;
             }
+            if (life < m.m_LastLife || coop::enemy_life::IsFighting(m.m_Number))
+                m.m_FightUs = s_NowUs;
             m.m_LastLife = life < 0 ? 0 : life;
+        }
+
+        void ReadGear(Mob& m) {
+            if (m.m_GearRead || coop::game::GetActorState(m.m_Actor) != 1 || !coop::game::ReadEnemyGear(m.m_Actor, m.m_Gear))
+                return;
+            m.m_GearRead = true;
+            LogGear(m.m_Number, m.m_Name, m.m_Gear);
         }
 
         bool OnActor(const coop::game::ActorInfo& info, void*) {
@@ -281,6 +353,7 @@ namespace coop::night_enemies {
                 std::memcpy(m.m_Pos, info.m_Pos, sizeof(m.m_Pos));
                 if (HasActor(m)) {
                     ReadLife(m);
+                    ReadGear(m);
                 } else if (m.m_Role == Role::Leaving) {
                     const int before = m.m_LastLife;
                     ReadLife(m);
@@ -293,6 +366,12 @@ namespace coop::night_enemies {
             }
             if (state != 1 || info.m_HashId != 0 || !rules::Allowed(info.m_Name))
                 return false; /* ook een kopie in aanmaak : die slaapt tot ReleaseAndWakeActor */
+            if (coop::enemy_presence::IsCopy(info.m_Actor))
+                return false; /* kopie van een kaartvijand van de partner : die heeft al een nummer */
+            int life = 0, maxLife = 0;
+            std::uintptr_t lifePtr = 0;
+            if (!rules::IsBone(info.m_Name) && coop::game::GetEnemyLife(info.m_Actor, life, maxLife, lifePtr) && life <= 0)
+                return false; /* resten van een uiteengevallen vleermuiszwerm */
             if (Mob* m = FreeMob()) {
                 m->m_Role = Role::Own;
                 m->m_Actor = info.m_Actor;
@@ -302,6 +381,7 @@ namespace coop::night_enemies {
                 m->m_SinceUs = m->m_SeenUs = s_NowUs;
                 ReadLife(*m);
                 LogMob(m->m_Name, 0, "hier opgedoken", m->m_Pos);
+                ReadGear(*m);
             }
             return false;
         }
@@ -319,6 +399,8 @@ namespace coop::night_enemies {
                     LogMob(m.m_Name, number, killed ? "hier verslagen" : "hier verdwenen (niet verslagen)", m.m_Pos);
                     if (killed || (m.m_Role == Role::Own && m.m_Number != 0))
                         SayGoodbye(m, number, killed ? rules::Killed : rules::Gone);
+                    if (killed && m.m_Was != 0 && m.m_Was != number)
+                        SayGoodbye(m, m.m_Was, rules::Killed);
                     if (Remote* r = FindRemote(number)) {
                         if (m.m_Created && Distance(m.m_Pos, s_PlayerPos) < rules::CreateRadius)
                             r->m_Vanished++;
@@ -337,16 +419,21 @@ namespace coop::night_enemies {
             if (Mob* m = MobByNumber(number)) {
                 if (m->m_Role == Role::Paired && !killed)
                     Release(*m, why); /* door ons eigen spel gemaakt : dat ruimt hem zelf op */
+                else if (!killed && Adoptable(*m) && (!gone || OwnerLeftIt(*m)))
+                    Release(*m, "eigenaar weg, kopie blijft en is nu van ons");
                 else
                     Remove(*m, why);
             }
             for (Mob& m : s_Mobs) {
                 if (number == 0 || m.m_Was != number)
                     continue;
-                if (killed)
+                if (killed) {
+                    if (m.m_Number != 0)
+                        SayGoodbye(m, m.m_Number, rules::Killed); /* had intussen een eigen nummer */
                     Remove(m, why);
-                else if (gone)
+                } else if (gone) {
                     m.m_Was = 0;
+                }
             }
             if (Remote* r = FindRemote(number))
                 *r = Remote {};
@@ -386,30 +473,58 @@ namespace coop::night_enemies {
             } else if (std::strcmp(r->m_Name, msg.m_Name) != 0) {
                 return;
             }
+            if (msg.m_Life < r->m_Life)
+                r->m_FightUs = s_NowUs;
             r->m_Life = msg.m_Life;
             std::memcpy(r->m_Mtx, msg.m_Mtx, sizeof(r->m_Mtx));
+            if (msg.m_Gear.m_Known)
+                r->m_Gear = msg.m_Gear;
             r->m_LastUs = s_NowUs;
         }
 
         /* ---- Koppelen, kopieren, melden ---- */
 
-        /* Alleen een eigen vijand zonder nummer : die is nog niet gemeld, dus kruiselings koppelen kan niet.
-           copy : onze kopie van dezelfde vijand, die dan plaatsmaakt. */
-        bool TryPair(const Remote& r, const float pos[3], Mob* copy = nullptr) {
+        bool Create(Remote& r, const float pos[3], bool mayMakeRoom);
+
+        bool CopyFits(const Remote& r, const float pos[3]) {
+            return Distance(pos, s_PlayerPos) < rules::CreateRadius && s_NowUs >= r.m_NotBeforeUs
+                && !(rules::BonesGone(s_Time) && rules::IsBone(r.m_Name));
+        }
+
+        /* Alleen een eigen vijand zonder nummer : die is nog niet gemeld, dus kruiselings koppelen kan niet. Uitzondering : een
+           vijand die eerder al aan dit nummer hing. copy : onze kopie van dezelfde vijand, die dan plaatsmaakt. Heeft onze eigen
+           vijand andere wapens, dan maakt hij een keer plaats voor de kopie : zo zien beide spelers hetzelfde. */
+        bool TryPair(Remote& r, const float pos[3], Mob* copy = nullptr) {
             Mob* best = nullptr;
-            float bestDist = rules::PairRadius;
+            float bestScore = 0.0f;
             for (Mob& m : s_Mobs) {
-                if (m.m_Role != Role::Own || m.m_Number != 0 || m.m_LastLife == 0 || m.m_SeenUs != s_NowUs
+                const bool again = m.m_Was == r.m_Number;
+                if (m.m_Role != Role::Own || (m.m_Number != 0 && !again) || m.m_LastLife == 0 || m.m_SeenUs != s_NowUs
                     || std::strcmp(m.m_Name, r.m_Name) != 0)
                     continue;
-                const float d = m.m_Was == r.m_Number ? 0.0f : Distance(m.m_Pos, pos); /* na een onderbreking : dezelfde weer */
-                if (d <= bestDist) {
+                if (!m.m_GearRead && s_NowUs - m.m_SinceUs < FreshUs)
+                    continue; /* eerst zijn wapens weten */
+                const float d = Distance(m.m_Pos, pos);
+                if (!again && d > rules::PairRadius)
+                    continue;
+                /* Na een onderbreking : dezelfde weer. Anders eerst die met dezelfde wapens, dan de dichtstbijzijnde. */
+                const float score = again ? -1.0f : SameWeapons(m.m_Gear, r.m_Gear) ? d : rules::PairRadius + d;
+                if (best == nullptr || score < bestScore) {
                     best = &m;
-                    bestDist = d;
+                    bestScore = score;
                 }
             }
             if (best == nullptr)
                 return false;
+            if (bestScore >= rules::PairRadius && !r.m_Swapped && !SameWeapons(best->m_Gear, r.m_Gear)
+                && (copy != nullptr || (CopyFits(r, pos) && Create(r, pos, false)))) {
+                r.m_Swapped = true;
+                Remove(*best, "andere wapens dan bij de partner, maakt plaats voor de kopie");
+                return true;
+            }
+            if (best->m_Number != 0)
+                SayGoodbye(*best, best->m_Number, rules::Gone); /* bij de partner is het weer zijn eigen vijand */
+            DropNumber(*best);
             if (copy != nullptr)
                 Remove(*copy, "eigen vijand gevonden, kopie weg");
             best->m_Role = Role::Paired;
@@ -421,14 +536,60 @@ namespace coop::night_enemies {
             return true;
         }
 
-        void Create(Remote& r, const float pos[3]) {
-            int copies = 0;
-            for (const Mob& m : s_Mobs)
-                copies += m.m_Created && m.m_Role != Role::Dead; /* een mislukte kopie houdt zijn plek, maar telt niet mee */
-            Mob* m = copies < rules::MaxCopies ? FreeMob() : nullptr;
-            if (m == nullptr)
-                return; /* later opnieuw */
-            if (!coop::game::RequestCreateActor(r.m_Name, pos, m->m_Handle)) {
+        bool Recent(std::uint64_t atUs) { return atUs != 0 && s_NowUs - atUs < rules::FightUs; }
+
+        /* Hoe zwaar telt een vijand op deze plek (night_rules::Weigh) ? */
+        rules::Weight WeighAt(const char* name, const float pos[3], bool fighting) {
+            float nearest = Distance(pos, s_PlayerPos);
+            coop::session::Sample prev, last;
+            std::uint64_t updates = 0;
+            if (coop::session::g_Remote.Snapshot(prev, last, updates)) {
+                const float partner[3] = { last.m_Mtx[3], last.m_Mtx[7], last.m_Mtx[11] };
+                nearest = std::fmin(nearest, Distance(pos, partner));
+            }
+            return rules::Weigh(name, fighting, nearest);
+        }
+
+        /* Is er plek voor deze kopie ? Bij een volle lijst gaat de kopie weg die het minst telt. */
+        bool MakeRoom(const Remote& r, const float pos[3], bool mayMakeRoom) {
+            static rules::Slot slots[MaxMobs]; /* spelthread */
+            for (int i = 0; i < MaxMobs; i++) {
+                const Mob& m = s_Mobs[i];
+                slots[i] = {};
+                /* Een kopie die al weggaat of mislukt is telt niet mee. */
+                slots[i].m_Copy = m.m_Created && (HasActor(m) || m.m_Role == Role::Creating);
+                if (!slots[i].m_Copy)
+                    continue;
+                const Remote* own = FindRemote(m.m_Number);
+                slots[i].m_Fixed = m.m_Role == Role::Creating || m.m_LastLife == 0;
+                slots[i].m_Weight = WeighAt(m.m_Name, m.m_Pos,
+                    Recent(m.m_FightUs) || (own != nullptr && (own->m_Fighting || Recent(own->m_FightUs))));
+            }
+            const int who = rules::WhoYields(slots, WeighAt(r.m_Name, pos, r.m_Fighting || Recent(r.m_FightUs)));
+            if (who == rules::Room || who == rules::NoRoom)
+                return who == rules::Room;
+            if (!mayMakeRoom)
+                return false;
+            Mob& m = s_Mobs[who];
+            if (m.m_Role == Role::Own && m.m_Number != 0)
+                SayGoodbye(m, m.m_Number, rules::Gone);
+            if (Remote* own = FindRemote(m.m_Number))
+                own->m_NotBeforeUs = s_NowUs + YieldUs;
+            Remove(m, "lijst vol, kopie maakt plaats voor een belangrijker vijand");
+            return true;
+        }
+
+        /* false : geen plek of geweigerd. */
+        bool Create(Remote& r, const float pos[3], bool mayMakeRoom) {
+            Mob* m = FreeMob() != nullptr && MakeRoom(r, pos, mayMakeRoom) ? FreeMob() : nullptr;
+            if (m == nullptr) {
+                WhyNot(r, "nog geen kopie : er staan er hier al genoeg", pos);
+                return false; /* later opnieuw */
+            }
+            coop::game::EnemyGear gear = r.m_Gear;
+            if (const char* weapon = rules::DefaultWeapon(r.m_Name); weapon != nullptr && std::strcmp(gear.m_Items[0], "None") == 0)
+                std::strncpy(gear.m_Items[0], weapon, coop::game::EnemyGear::Length - 1);
+            if (!coop::game::RequestCreateEnemy(r.m_Name, pos, gear, m->m_Handle)) {
                 /* Heeft het spel de aanvraag toch al aan de plek gehangen, dan die plek niet hergebruiken. */
                 if (m->m_Handle.m_Unit != 0) {
                     m->m_Role = Role::Dead;
@@ -438,7 +599,7 @@ namespace coop::night_enemies {
                 }
                 r.m_Done = true;
                 LogMob(r.m_Name, r.m_Number, "kopie GEWEIGERD door het spel", pos);
-                return;
+                return false;
             }
             m->m_Role = Role::Creating;
             m->m_Created = true;
@@ -447,6 +608,9 @@ namespace coop::night_enemies {
             std::memcpy(m->m_Name, r.m_Name, sizeof(m->m_Name));
             std::memcpy(m->m_Pos, pos, sizeof(m->m_Pos));
             LogMob(r.m_Name, r.m_Number, "kopie aangevraagd", pos);
+            LogGear(r.m_Number, r.m_Name, gear);
+            r.m_WhyNot = nullptr;
+            return true;
         }
 
         void PollCreating() {
@@ -508,12 +672,15 @@ namespace coop::night_enemies {
                     continue;
                 if (Distance(pos, s_PlayerPos) >= rules::CreateRadius) {
                     r.m_FirstUs = s_NowUs; /* het zoeken begint pas als wij in de buurt zijn */
+                    WhyNot(r, "nog geen kopie : te ver van onze speler", pos);
                     continue;
                 }
-                if ((wait && s_NowUs - r.m_FirstUs < rules::PairWindowUs) || s_NowUs < r.m_NotBeforeUs)
+                if ((wait && s_NowUs - r.m_FirstUs < rules::CreateWaitUs) || s_NowUs < r.m_NotBeforeUs)
                     continue;
-                if (!(bonesGone && rules::IsBone(r.m_Name)))
-                    Create(r, pos);
+                if (bonesGone && rules::IsBone(r.m_Name))
+                    WhyNot(r, "nog geen kopie : hier is het dag", pos);
+                else
+                    Create(r, pos, true);
             }
         }
 
@@ -540,7 +707,6 @@ namespace coop::night_enemies {
                     if (m.m_LastLife <= 0 || s_NowUs - m.m_SinceUs < waitUs)
                         continue;
                     m.m_Number = NewNumber();
-                    m.m_Was = 0;
                     Note(m.m_Number);
                     m.m_SentUs = 0;
                     LogMob(m.m_Name, m.m_Number, "gemeld aan de partner", m.m_Pos);
@@ -550,7 +716,7 @@ namespace coop::night_enemies {
                     continue;
                 float mtx[12];
                 coop::game::GetActorMtx(m.m_Actor, mtx);
-                if (Send(m.m_Number, m.m_Name, rules::Alive, m.m_LastLife < 0 ? 0 : m.m_LastLife, mtx))
+                if (Send(m.m_Number, m.m_Name, rules::Alive, m.m_LastLife < 0 ? 0 : m.m_LastLife, mtx, m.m_Gear))
                     m.m_SentUs = s_NowUs;
             }
         }
@@ -569,6 +735,8 @@ namespace coop::night_enemies {
                     const bool killed = HasActor(m) && m.m_LastLife == 0 && !rules::IsBone(m.m_Name);
                     if (number != 0 && (killed || (m.m_Role == Role::Own && m.m_Number != 0)))
                         SayGoodbye(m, number, killed ? rules::Killed : rules::Gone);
+                    if (killed && m.m_Was != 0 && m.m_Was != number)
+                        SayGoodbye(m, m.m_Was, rules::Killed);
                     DropNumber(m);
                     m = Mob {};
                 } else if (m.m_Role == Role::Own && m.m_Number == 0) {
@@ -592,7 +760,9 @@ namespace coop::night_enemies {
                    misschien weer opbouwen. */
                 if ((m.m_Role == Role::Copy || m.m_Role == Role::Paired) && m.m_LastLife == 0 && !rules::IsBone(m.m_Name))
                     SayGoodbye(m, m.m_Number, rules::Killed);
-                if (m.m_Role == Role::Creating || m.m_Role == Role::Copy)
+                if (Adoptable(m))
+                    Release(m, "partner weg, kopie blijft en is nu van ons"); /* komt hij terug, dan koppelt TryPair hem weer (m_Was) */
+                else if (m.m_Role == Role::Creating || m.m_Role == Role::Copy)
                     Remove(m, "partner weg, kopie weg");
                 else if (m.m_Role == Role::Paired)
                     Release(m, "partner weg, weer van ons");
@@ -631,8 +801,8 @@ namespace coop::night_enemies {
         /* ---- Meting voor de testbouw ---- */
 
 #ifdef COOP_TEST_KIT
-        /* Welke Enemy_* hebben HashId 0, hoe lang leven ze, en wat gebeurt er bij dageraad ? Werkt ook met
-           night_enemies=0 en zonder partner. Namen uit night_rules met een kaartnummer staan er ook bij : dan klopt onze
+        /* Welke Enemy_* hebben HashId 0, hoe lang leven ze, en wat gebeurt er bij dageraad ? Werkt ook
+           zonder partner. Namen uit night_rules met een kaartnummer staan er ook bij : dan klopt onze
            aanname niet. */
         struct Seen {
             std::uintptr_t m_Actor = 0;
@@ -752,11 +922,8 @@ namespace coop::night_enemies {
             DiagFrame();
 #endif
         Msg msg;
-        if (!coop::config::g_NightEnemies) {
-            while (g_Incoming.Pop(msg))
-                Note(msg.m_Number);
-            return;
-        }
+        if (coop::game::WorldState world; coop::game::ReadWorld(world))
+            s_Time = world.m_Time;
         UpdateScope(stage);
         while (g_Incoming.Pop(msg)) {
             Note(msg.m_Number);
@@ -769,11 +936,11 @@ namespace coop::night_enemies {
         if (s_Frames % ScanEvery != 0)
             return;
         Scan();
+        const bool bonesGone = rules::BonesGone(s_Time);
+        CleanAdopted(bonesGone);
         const int localId = coop::session::g_LocalId;
         if (s_Scope.m_PeerTrack == 0 || localId <= 0 || localId > 255)
             return;
-        coop::game::WorldState world;
-        const bool bonesGone = coop::game::ReadWorld(world) && rules::BonesGone(world.m_Time);
         const int partnerId = coop::session::g_Remote.Id();
         UpdateRemotes(bonesGone, rules::WeWaitAndPair(localId, partnerId)); /* eerst koppelen, dan pas de rest zelf melden */
         SendFarewells();
@@ -781,7 +948,7 @@ namespace coop::night_enemies {
     }
 
     bool Number(coop::game::ActorInfo& info) {
-        if (!coop::config::g_NightEnemies || info.m_HashId != 0 || info.m_Name == nullptr
+        if (info.m_HashId != 0 || info.m_Name == nullptr
             || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
             return false;
         for (const Mob& m : s_Mobs)
@@ -790,6 +957,15 @@ namespace coop::night_enemies {
                 return true;
             }
         return false;
+    }
+
+    void NoteSequence(std::uint32_t number, const char* sequence) {
+        if (Remote* r = FindRemote(number)) {
+            const bool before = r->m_Fighting;
+            r->m_Fighting = coop::aggro_rules::IsFightSequence(sequence);
+            if (before || r->m_Fighting)
+                r->m_FightUs = s_NowUs;
+        }
     }
 
     bool KnownWithoutActor(std::uint32_t number) {

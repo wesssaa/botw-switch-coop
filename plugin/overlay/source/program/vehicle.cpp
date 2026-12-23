@@ -2,8 +2,10 @@
 
 #include "anim_state.hpp"
 #include "game.hpp"
+#include "horse_follow.hpp"
 #include "leftovers.hpp"
 #include "parked.hpp"
+#include "remote_actor.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -132,6 +134,7 @@ namespace coop::vehicle {
         }
 
         enum class State { Idle, Requested, Alive, Failed, GaveUp };
+        constexpr int BlendFrames = 8;
 
         /*
          * Een model-acteur van de partner. Twee stuks : onder de pop, en de geparkeerde motor. Elk met een eigen poignee,
@@ -150,6 +153,40 @@ namespace coop::vehicle {
             int m_Failures = 0;
             std::uint32_t m_Kind = None;         /* soort waarvoor m_State geldt */
             int m_Missing = 0;                   /* beelden achter elkaar niet te vinden (leftovers.hpp) */
+            float m_At[12] = {};                 /* waar het model nu staat */
+            float m_From[12] = {};               /* overgenomen model : schuift in BlendFrames beelden naar zijn nieuwe plek */
+            int m_Blend = 0;
+
+            bool Shown() const { return m_State == State::Alive && IsOurs(); }
+
+            /* Zelfde model, andere taak : opstappen en afstappen wissen of maken niets meer. from is Shown(). */
+            void Take(Copy& from) {
+                Clear(true);
+                m_Kind = from.m_Kind;
+                m_State = State::Alive;
+                m_Actor = from.m_Actor;
+                m_Id = from.m_Id;
+                m_Missing = from.m_Missing;
+                m_Failures = from.m_Failures;
+                m_Since = m_Frames;
+                std::memcpy(m_At, from.m_At, sizeof(m_At));
+                std::memcpy(m_From, from.m_At, sizeof(m_From));
+                m_Blend = BlendFrames;
+                from.m_Actor = 0;
+                from.m_State = State::Idle;
+                from.m_Kind = None;
+            }
+
+            void Put(const float world[12]) {
+                float to[12];
+                std::memcpy(to, world, sizeof(to));
+                if (m_Blend > 0) {
+                    coop::rune_stream::Mix(m_From, to, 1.0f - static_cast<float>(m_Blend) / (BlendFrames + 1), m_At);
+                    m_Blend--;
+                } else
+                    std::memcpy(m_At, to, sizeof(m_At));
+                coop::game::SetActorMtx(m_Actor, m_At);
+            }
 
             /* Ook de naam : is het adres hergebruikt, dan blijven we van dat andere acteur af (zoals de eigen motor). */
             bool IsOurs() const {
@@ -227,7 +264,8 @@ namespace coop::vehicle {
                             m_Missing = 0;
                             m_State = State::Alive;
                             m_Since = m_Frames;
-                            coop::game::SetActorMtx(m_Actor, world);
+                            m_Blend = 0;
+                            Put(world);
                             Logging.Log("[botw-coop] %s van de partner : \"%s\" GEMAAKT na %lu frames (nummer %x, naam \"%.32s\") op (%.2f, %.2f, %.2f)", m_Label, shown, waited, m_Id,
                                 coop::game::GetActorName(m_Actor),
                                 static_cast<double>(world[3]), static_cast<double>(world[7]), static_cast<double>(world[11]));
@@ -244,7 +282,7 @@ namespace coop::vehicle {
                     case State::Alive:
                         if (m_Failures != 0 && m_Frames - m_Since > 1800)
                             m_Failures = 0;   /* een minuut goed gestaan */
-                        coop::game::SetActorMtx(m_Actor, world);
+                        Put(world);
                         break;
                 }
             }
@@ -259,6 +297,20 @@ namespace coop::vehicle {
         coop::parked::Gate s_ParkedGate;
         Parked s_ParkedWant {};
         Pose s_ParkedRide {};
+        coop::horse_follow::Glide s_ParkedGlide;     /* hij rolt nog na het afstappen : gelijkmatig, niet per melding */
+        std::uint64_t s_ParkedGlideMs = 0;
+        std::uint64_t s_ParkedHoldUntilMs = 0;       /* net afgestapt : de plek (VPRK) komt iets later */
+        constexpr std::uint64_t HoldMs = 1000;
+
+        /* Afgestapt : het model onder de pop wordt de geparkeerde motor. */
+        void Dismounted() {
+            if (s_Ridden.m_Kind != Bike || !s_Ridden.Shown())
+                return;
+            s_Parked.Take(s_Ridden);
+            s_ParkedGlide.Reset(s_Parked.m_At);
+            s_Parked.m_Blend = 0;                    /* de weg ernaartoe doet s_ParkedGlide */
+            s_ParkedHoldUntilMs = coop::clock::NowMs() + HoldMs;
+        }
 
     }
 
@@ -343,7 +395,11 @@ namespace coop::vehicle {
         s_Ridden.m_Frames++;
         TryRead(g_Remote, s_Want);
         if (s_Want.m_Kind != s_Ridden.m_Kind) {
-            s_Ridden.Clear(true);
+            Dismounted();
+            if (s_Want.m_Kind == Bike && s_Parked.m_Kind == Bike && s_Parked.Shown())
+                s_Ridden.Take(s_Parked);
+            else
+                s_Ridden.Clear(true);
             s_Ridden.m_Kind = s_Want.m_Kind;
             /* Alleen een andere soort begint opnieuw : anders remt niets het herhaald aanmaken bij snel op- en afstappen. */
             if (s_Ridden.m_Kind != None && s_Ridden.m_Kind != s_LastKind) {
@@ -374,14 +430,36 @@ namespace coop::vehicle {
         TryRead(g_RemoteParked, s_ParkedWant);
         TryRead(g_Remote, s_ParkedRide);
         const Parked& p = s_ParkedWant;
+        const bool riding = s_ParkedRide.m_Kind == Bike;
+        float feet[3];
+        if (!riding)
+            Dismounted();
+        else if (s_Ridden.m_Kind != Bike && s_Parked.m_Kind == Bike && s_Parked.Shown() && coop::remote_actor::PuppetPos(feet))
+            return;                /* opgestapt : OnFramePuppet neemt dit model zo over */
         /* Zichtbaar alleen als p een motor meldt : bij soort 0 is de matrix leeg en mag hij nooit op een acteur komen. */
-        const std::uint32_t kind = s_ParkedGate.Visible(p.m_Kind == Bike, s_ParkedRide.m_Kind == Bike, p.m_Scope, p.m_TimeMs, p.m_Mtx) ? Bike : None;
+        const std::uint32_t kind = s_ParkedGate.Visible(p.m_Kind == Bike, riding, p.m_Scope, p.m_TimeMs, p.m_Mtx) ? Bike : None;
+        if (kind == None && !riding && s_Parked.m_Kind == Bike && coop::session::g_Remote.IsActive()
+            && coop::clock::NowMs() < s_ParkedHoldUntilMs) {
+            s_ParkedGate.Hold();
+            s_Parked.Update(s_Parked.m_At);
+            return;
+        }
         if (kind != s_Parked.m_Kind) {
             s_Parked.Hide();       /* eerst weg, met de oude soort ; m_Failures blijft tellen tot het laden */
             s_Parked.m_Kind = kind;
+            s_ParkedGlide.Reset(p.m_Mtx);
+            s_ParkedGlideMs = p.m_TimeMs;
         }
-        if (kind != None)
-            s_Parked.Update(p.m_Mtx);
+        if (kind == None)
+            return;
+        const auto now = coop::clock::NowMs();
+        if (p.m_TimeMs != s_ParkedGlideMs) {
+            s_ParkedGlideMs = p.m_TimeMs;
+            s_ParkedGlide.Push(p.m_Mtx, now);
+        }
+        float at[12];
+        s_ParkedGlide.At(now, at);
+        s_Parked.Update(at);
     }
 
     void RemoveAll(bool deleteActors) {

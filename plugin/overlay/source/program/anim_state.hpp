@@ -148,6 +148,15 @@ namespace coop::anim_state {
     constexpr std::uint8_t ActStep = 31; /* zijsprong : richting kiest de ontvanger */
     constexpr std::uint8_t ActThrow = 37, ActPutDown = 38; /* steen of bom : kiest de ontvanger (wat hij het laatst droeg) */
     constexpr std::uint8_t ActEat = 74, ActBikeJump = 118;
+    /*
+     * Op- en afstappen (nl.7.12) : de kant staat niet in de reeksnaam. De zender leest hem uit de heup van Link zelf
+     * (puppet_pose.hpp, RideOnCode en RideOffCode) en meldt dan pas dat hij rijdt of niet meer rijdt.
+     */
+    constexpr std::uint8_t ActRideOnL = 124, ActRideOnR = 125, ActRideOnLF = 126, ActRideOnRF = 127, ActRideOnF = 128, ActRideOnB = 129,
+        ActRideOnU = 130, ActBikeOnL = 131, ActBikeOnR = 132, ActBikeOnB = 133, ActBikeOnU = 134;
+    constexpr std::uint8_t ActRideOffL = 135, ActRideOffR = 136, ActRideOffB = 137, ActBikeOffL = 138, ActBikeOffR = 139;
+    constexpr std::uint8_t ActRideJump = 140, ActRideReady = 141, ActRideDead = 145, ActBrake = 152, ActTurn = 153, ActStepLand = 154;
+    constexpr std::uint8_t ActClimbJump = 47, ActHitUpper = 159, ActHitSneak = 160; /* lichte klap : alleen het bovenlijf, of gehurkt */
 
     /*
      * De laatste acties op volgorde (nl.7.11) : een korte boogtrek met schot of twee slagen vlak na elkaar vallen vaak tussen

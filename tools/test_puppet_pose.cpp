@@ -40,6 +40,11 @@ namespace {
     /* Rijden : alleen het bovenlijf verandert. */
     static_assert(Is(At(Horse, 5.0f, HoldRideAim), "HorseG2_Aim") && Is(Shot(At(Horse, 5.0f, HoldRideAim)), "HorseG2_Shot"));
     static_assert(Is(At(Bike, 20.0f), "BikeTop") && Is(At(Bike, 5.0f, HoldRideWhistle), "BikeMove_Whistle") && Is(At(Horse, 5.0f, HoldSword), "HorseG2"));
+    static_assert(Is(Going(At(Horse, 1.5f), -1.0f, 0.1f), "HorseBack") && Is(Going(At(Horse, 1.5f, HoldRideAim), -1.0f, 0.1f), "HorseG1_Aim"));
+    static_assert(Is(At(Sneak, 1.0f), "Sneak") && Is(At(Sneak, 2.5f, HoldSword), "SneakRun_S"));
+    /* Geraakt : een staande wankel alleen als hij op zijn voeten staat. */
+    static_assert(OffFeet(Climb) && OffFeet(SwimWait) && OffFeet(Glide) && OffFeet(LadderUp) && OffFeet(Waterfall));
+    static_assert(!OffFeet(Ground) && !OffFeet(Guard) && !OffFeet(Horse) && !OffFeet(Sneak) && !OffFeet(Carry) && !OffFeet(Lock));
     /* Fluiten : staand, lopend, en rennend met B (whistle sprint). */
     static_assert(Is(At(Whistle, 0.0f), "Whistle") && Is(At(Whistle, 2.0f), "WhistleWalk") && Is(At(Whistle, 5.0f), "WhistleRun")
         && Is(At(Whistle, 8.0f), "WhistleDash") && Is(At(SneakWhistle, 0.0f), "SneakWhistle"));
@@ -53,6 +58,17 @@ namespace {
     /* Slagen per wapensoort. */
     static_assert(std::string_view(CutTail("CutS1", HoldLsword)) == "_L" && std::string_view(CutTail("CutS2", HoldLsword)).empty()
         && std::string_view(CutTail("CutS2", HoldSpear)) == "_P" && std::string_view(CutTail("Jump", HoldSpear)).empty());
+
+    /* Op- en afstappen : heup uit de clips (beeld 12), voor een derde overgelopen vanuit staan ; ook gehurkt aangeslopen. */
+    static_assert(RideOnCode(0.29f, -0.03f, false) == ActRideOnL && RideOnCode(-0.29f, -0.03f, false) == ActRideOnR);
+    static_assert(RideOnCode(0.29f, 0.25f, false) == ActRideOnLF && RideOnCode(-0.29f, 0.25f, false) == ActRideOnRF);
+    static_assert(RideOnCode(-0.05f, 0.50f, false) == ActRideOnF && RideOnCode(0.0f, -0.50f, false) == ActRideOnB);
+    static_assert(RideOnCode(0.27f, -0.20f, false) == ActRideOnL && RideOnCode(0.0f, 0.09f, false) == 0 && RideOnCode(0.0f, -0.25f, false) == 0);
+    static_assert(RideOnCode(-0.29f, 0.25f, true) == ActBikeOnR && RideOnCode(0.0f, -0.5f, true) == ActBikeOnB);
+    static_assert(RideOffCode(0.10f, 0.0f, false) == ActRideOffL && RideOffCode(-0.10f, 2.07f, false) == ActRideOffR && RideOffCode(-0.10f, 0.1f, true) == ActBikeOffR);
+    static_assert(RideOffCode(0.0f, 0.67f, false) == ActRideOffB && RideOffCode(0.0f, 2.74f, false) == ActRideOffB);
+    static_assert(RideOffCode(0.01f, 0.08f, false) == 0 && RideOffCode(0.01f, 2.07f, false) == 0); /* galopperen */
+    static_assert(StepsOn(ActBikeOnU) && !StepsOn(ActRideOffL) && StepsOff(ActBikeOffR) && !StepsOff(ActRideJump));
 
     /* Rij van acties : geen verlies bij twee tegelijk ; elke actie minstens twee beelden en 100 ms zichtbaar. */
     static_assert(FirstUnread(3, 5, 8) == 3 && FirstUnread(3, 30, 8) == 22 && FirstUnread(0xffffffffu, 1, 8) == 0xffffffffu);

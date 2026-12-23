@@ -5,12 +5,12 @@
 #include "enemy_life.hpp"
 #include "trees.hpp"
 #include "item_share.hpp"
+#include "korok_reset.hpp"
+#include "notify.hpp"
 #include "objects.hpp"
 #include "quest_share.hpp"
 #include "saves.hpp"
-#ifdef COOP_TEST_SETLOCAL
 #include "session.hpp"
-#endif
 
 #include "game.hpp"
 
@@ -184,8 +184,55 @@ namespace coop::flags {
         constexpr std::uint8_t Prop_Writable = 0x2; /* FlagProperties::PropertyFlag (gdtFlag.h) */
         constexpr std::uint8_t Prop_Save     = 0x4;
 
+        /*
+         * Voetstukken en Goddelijke Beesten rechtzetten (speelsessie van 22-12-2026) : de wereld van de vriend had nog
+         * vlaggen van een oude partij. Die werden gedeeld, dus het voetstuk op elke toren stond al op "gebruikt" (blauw, niets
+         * meer te doen) terwijl de toren zelf dicht was, en alle terminals van de vier Beesten stonden al aan.
+         * Een voetstuk volgt daarom zijn toren of schrijn, en de vlaggen van een Beest gelden pas als zijn quest loopt.
+         */
+        struct TerminalLink {
+            std::uint32_t m_Terminal, m_Gate;
+        };
+        struct BeastFlag {
+            std::uint32_t m_Flag;
+            int m_Beast;
+        };
+#include "terminal_links.inc"
+        struct BeastGate {
+            std::uint32_t m_Quest, m_Clear, m_AllTerminals;
+        };
+        constexpr BeastGate BeastGates[] = {
+            { Crc32("Wind_Relic_Activated"), Crc32("Clear_RemainsWind"), Crc32("Access_AllTerminalWind") },
+            { Crc32("Water_Relic_Activated"), Crc32("Clear_RemainsWater"), Crc32("Access_AllTerminalWater") },
+            { Crc32("Fire_Relic_Activated"), Crc32("Clear_RemainsFire"), Crc32("Access_AllTerminalFire") },
+            { Crc32("Electric_Relic_Activated"), Crc32("Clear_RemainsElectric"), Crc32("Access_AllTerminalElectric") },
+        };
+
+        bool IsTowerTerminal(std::uint32_t hash) {
+            for (const auto& link : TerminalLinks)
+                if (link.m_Terminal == hash)
+                    return true;
+            return false;
+        }
+
+        int BeastOfFlag(std::uint32_t hash) {
+            for (const auto& f : BeastFlags)
+                if (f.m_Flag == hash)
+                    return f.m_Beast;
+            return -1;
+        }
+
         /* Queststappen (tools/build_sync_flags.py, groep 5). */
         constexpr int GroupQuest = 5;
+
+        /* Koroks die bij deze speler eerst op nul moeten (korok_reset.hpp) ; alleen de speldraad. */
+        coop::korok_reset::List s_KorokReset;
+
+        std::uint32_t s_KorokLoad = 0;   /* laatste spelstand waarvan de wereld ook echt geladen is (saves::KorokMark) */
+
+        bool WaitsForReset(std::uint32_t hash) {
+            return s_KorokReset.Has(hash) && coop::korok_reset::g_Ready.load(std::memory_order_relaxed) != s_KorokReset.m_Tag;
+        }
 
         /*
          * Partageable : dans la liste blanche (groupe actif), sauvegarde, modifiable par le
@@ -196,10 +243,14 @@ namespace coop::flags {
             const int group = coop::config::SyncFlagGroup(hash);
             if (group <= 0 || (coop::config::g_ShareGroups & (1u << group)) == 0)
                 return false;
+            if (WaitsForReset(hash))
+                return false;
             if (std::binary_search(std::begin(ShrineTerminalFlags), std::end(ShrineTerminalFlags), hash))
                 return false;
             if (std::binary_search(std::begin(QuestLocalFlags), std::end(QuestLocalFlags), hash))
                 return false;
+            if (group == 2 && IsTowerTerminal(hash))
+                return false; /* volgt zijn toren, zie RepairTerminals */
             for (const auto& map : BeastMaps)
                 if (map.m_DownloadTerminal == hash)
                     return false;
@@ -234,6 +285,12 @@ namespace coop::flags {
         bool s_WaitFull = false;                   /* iets paste niet : later opnieuw aan de server vragen */
         std::uint64_t s_EventMs = 0;               /* laatste beeld met een gesprek of filmpje */
         constexpr std::uint64_t RewardQuietMs = 1500;
+        std::uint64_t s_RewardRetryMs = 0;         /* de tas nam een beloning niet aan : pas dan opnieuw */
+        constexpr std::uint64_t RewardRetryMs = 10000;
+
+        /* Nog te melden Koroks en schrijnen : gekregen van de partner, en hier gevonden en doorgegeven. */
+        constexpr int DoneKorok = 0, DoneShrine = 1;
+        int s_DoneByPartner[2] = {}, s_DoneHere[2] = {};
 
         /* true : staat er nu in (of al) ; vol : straks opnieuw vragen. */
         template <std::size_t N>
@@ -572,6 +629,211 @@ namespace coop::flags {
          * Le drapeau n'est applique que s'il etait a 0 ici : une recompense par sanctuaire et par joueur.
          * Le receptacle de coeur des Creatures divines n'est pas donne (mecanisme non etudie).
          */
+        bool BeastStarted(const PtrArray& bools, int beast) {
+            return !BoolIs(bools, BeastGates[beast].m_Quest, 0) || !BoolIs(bools, BeastGates[beast].m_Clear, 0);
+        }
+
+        /*
+         * Voetstukken en Beestenvlaggen die niet kloppen (zie TerminalLink). Alleen via het spel (setBool), nooit in de save.
+         * - Tijdens het laden van een spelstand meteen : dan bestaat het voetstuk nog niet en komt het goed in de wereld.
+         * - In het spel elke 2 s, niet tijdens een gesprek, filmpje of opslaan. Het spel zet het voetstuk zelf even voor zijn
+         *   toren of deur aan : pas als de twee TerminalWaitMs lang niet kloppen grijpen we in. Een voetstuk dat er dan al
+         *   staat leest zijn vlag niet meer ; het spel moet het opnieuw maken (ReloadMapActor).
+         * De eerste toren (MapTower_07) blijft altijd zoals hij is.
+         */
+        constexpr std::uint64_t TerminalWaitMs = 15000;
+
+        struct TerminalFix {
+            std::uint32_t m_Hash;
+            bool m_Value;
+        };
+        TerminalFix s_Fixes[std::size(TerminalLinks) + std::size(BeastFlags) + std::size(BeastGates)];
+
+        /* Vult s_Fixes : eerst de voetstukken (terminals), dan de Beesten. sum : verandert als de lijst verandert. */
+        int FindWrongTerminals(const PtrArray& bools, const bool (&open)[std::size(BeastGates)], int& terminals, std::uint32_t& sum) {
+            int count = 0;
+            sum = 0;
+            const auto want = [&](std::uint32_t hash, bool value) {
+                if (!BoolIs(bools, hash, value ? 0 : 1))
+                    return;
+                s_Fixes[count++] = { hash, value };
+                sum = sum * 31 + hash;
+            };
+            for (const auto& link : TerminalLinks) {
+                if (link.m_Gate == FirstTowerActivation)
+                    continue;
+                if (BoolIs(bools, link.m_Gate, 0))
+                    want(link.m_Terminal, false);
+                else if (BoolIs(bools, link.m_Gate, 1) && coop::config::SyncFlagGroup(link.m_Gate) == 1
+                    && !std::binary_search(std::begin(ShrineTerminalFlags), std::end(ShrineTerminalFlags), link.m_Terminal))
+                    want(link.m_Terminal, true); /* toren door de partner aangezet */
+            }
+            terminals = count;
+            for (int b = 0; b < static_cast<int>(std::size(BeastGates)); b++)
+                if (!open[b])
+                    want(BeastGates[b].m_AllTerminals, false);
+            for (const auto& f : BeastFlags)
+                if (!open[f.m_Beast])
+                    want(f.m_Flag, false);
+            return count;
+        }
+
+        void ApplyTerminalFixes(const PtrArray& bools, int count, const char* when) {
+            int off = 0, on = 0, refused = 0;
+            for (int i = 0; i < count; i++) {
+                std::uintptr_t flag = 0;
+                const int index = FindByHash(bools, s_Fixes[i].m_Hash, flag);
+                if (index < 0 || !SetSavedBoolValue(index, flag, s_Fixes[i].m_Value)) {
+                    refused++;
+                    continue;
+                }
+                s_LastBool[index] = s_Fixes[i].m_Value ? 1 : 0; /* geen "vlag veranderd", en dus ook geen schakelaar */
+                s_Toggles[index] = 0;
+                (s_Fixes[i].m_Value ? on : off)++;
+            }
+            Logging.Log("[botw-coop] voetstukken : %s, %d vlaggen zonder open toren, schrijn of Beestenquest teruggezet, %d voetstukken"
+                        " bij open torens aangezet, %d geweigerd (eerste %08x)", when, off, on, refused, s_Fixes[0].m_Hash);
+        }
+
+        /* Voetstukken die het spel opnieuw maakt : in het log of ze er weer staan. */
+        struct TerminalReload {
+            std::uint32_t m_HashId;   /* 0 : vrij */
+            std::uint32_t m_OldId;
+            std::uint64_t m_Ms;
+        };
+        TerminalReload s_Reloads[4];
+        constexpr std::uint64_t ReloadMaxMs = 15000;
+
+        struct TerminalActors {
+            coop::game::ActorInfo m_List[8];
+            int m_Count;
+        };
+
+        bool OnTerminalActor(const coop::game::ActorInfo& info, void* user) {
+            auto& found = *static_cast<TerminalActors*>(user);
+            if (info.m_HashId != 0 && info.m_Name != nullptr
+                && (std::strncmp(info.m_Name, "FldObj_DownloadTerminal", 23) == 0 || std::strncmp(info.m_Name, "DgnObj_EntranceTerminal", 23) == 0))
+                found.m_List[found.m_Count++] = info;
+            return found.m_Count == static_cast<int>(std::size(found.m_List));
+        }
+
+        /* Een net rechtgezet voetstuk dat hier al staat. */
+        void ReloadTerminals(int terminals) {
+            TerminalActors found {};
+            coop::game::ForEachListedActor(OnTerminalActor, &found);
+            for (int i = 0; i < found.m_Count; i++) {
+                const auto& info = found.m_List[i];
+                const int index = coop::game::GetActorRevivalFlagIndex(info.m_Actor);
+                const std::uint32_t hash = index >= 0 ? HashOfBoolIndex(index) : 0;
+                for (int k = 0; k < terminals && hash != 0; k++) {
+                    if (s_Fixes[k].m_Hash != hash)
+                        continue;
+                    const std::uint32_t id = coop::game::GetActorId(info.m_Actor);
+                    const bool ok = coop::game::ReloadMapActor(info.m_Actor);
+                    Logging.Log("[botw-coop] voetstukken : %s %08x staat hier al, %s", info.m_Name, info.m_HashId,
+                        ok ? "het spel maakt hem opnieuw" : "opnieuw maken geweigerd");
+                    for (TerminalReload& r : s_Reloads)
+                        if (ok && r.m_HashId == 0) {
+                            r = { info.m_HashId, id, coop::clock::NowMs() };
+                            break;
+                        }
+                    break;
+                }
+            }
+        }
+
+        void WatchReloads() {
+            bool any = false;
+            for (const TerminalReload& r : s_Reloads)
+                any |= r.m_HashId != 0;
+            if (!any)
+                return;
+            TerminalActors found {};
+            coop::game::ForEachListedActor(OnTerminalActor, &found);
+            const auto now = coop::clock::NowMs();
+            for (TerminalReload& r : s_Reloads) {
+                if (r.m_HashId == 0)
+                    continue;
+                bool back = false;
+                for (int i = 0; i < found.m_Count; i++)
+                    back |= found.m_List[i].m_HashId == r.m_HashId && coop::game::GetActorId(found.m_List[i].m_Actor) != r.m_OldId;
+                if (!back && now - r.m_Ms < ReloadMaxMs)
+                    continue;
+                Logging.Log("[botw-coop] voetstukken : %08x %s (%lu ms)", r.m_HashId, back ? "staat er weer" : "NIET teruggekomen",
+                    static_cast<unsigned long>(now - r.m_Ms));
+                r = {};
+            }
+        }
+
+        std::uint32_t s_TerminalLoad = 0; /* laatste spelstand waarvan de wereld geladen is */
+        bool s_TerminalOut = true;        /* sindsdien buiten de wereld geweest : de teller gaat al omhoog voor het laadscherm */
+
+        /* Laadscherm van een spelstand, elke 5 beelden : drie keer dezelfde uitkomst, dan is de spelstand helemaal ingelezen. */
+        void RepairTerminalsLoading(const PtrArray& bools) {
+            static std::uint32_t s_Wrong = 0;
+            static int s_Same = 0;
+            for (TerminalReload& r : s_Reloads)
+                r = {};
+            s_TerminalOut = true;
+            std::uint32_t load = 0;
+            coop::saves::KorokMark(load);
+            if (load == s_TerminalLoad || coop::saves::SaveBusy()) {
+                s_Same = 0;
+                return;
+            }
+            bool open[std::size(BeastGates)];
+            for (int b = 0; b < static_cast<int>(std::size(BeastGates)); b++)
+                open[b] = BeastStarted(bools, b);
+            int terminals = 0;
+            std::uint32_t sum = 0;
+            const int count = FindWrongTerminals(bools, open, terminals, sum);
+            s_Same = count != 0 && sum == s_Wrong ? s_Same + 1 : 0;
+            s_Wrong = sum;
+            if (s_Same < 2)
+                return;
+            s_Same = 0;
+            ApplyTerminalFixes(bools, count, "tijdens het laden");
+        }
+
+        void RepairTerminals(const PtrArray& bools) {
+            static std::uint64_t s_Next = 0, s_Since = 0;
+            static std::uint32_t s_Wrong = 0;
+            static bool s_BeastOpen[std::size(BeastGates)] = {};
+            if (s_TerminalOut)
+                coop::saves::KorokMark(s_TerminalLoad);
+            s_TerminalOut = false;
+            WatchReloads();
+            const auto now = coop::clock::NowMs();
+            if (coop::cutscene::IsEventActive() || coop::saves::SaveBusy() || !BoolIs(bools, Crc32("IsDownloadDemo"), 0)) {
+                s_Since = 0;
+                return;
+            }
+            if (now < s_Next)
+                return;
+            s_Next = now + 2000;
+
+            bool open[std::size(BeastGates)];
+            for (int b = 0; b < static_cast<int>(std::size(BeastGates)); b++) {
+                open[b] = BeastStarted(bools, b);
+                if (open[b] && !s_BeastOpen[b])
+                    g_StateRequested.store(true); /* de partner kan er al bezig zijn : zijn stappen kwamen niet door de poort */
+                s_BeastOpen[b] = open[b];
+            }
+            int terminals = 0;
+            std::uint32_t sum = 0;
+            const int count = FindWrongTerminals(bools, open, terminals, sum);
+            if (count == 0 || sum != s_Wrong || s_Since == 0) {
+                s_Wrong = sum;
+                s_Since = count == 0 ? 0 : now;
+                return;
+            }
+            if (now - s_Since < TerminalWaitMs)
+                return;
+            s_Since = 0;
+            ApplyTerminalFixes(bools, count, "in het spel");
+            ReloadTerminals(terminals);
+        }
+
         struct BeastReward {
             std::uint32_t m_Flag;
             const char*   m_Item;
@@ -620,17 +882,60 @@ namespace coop::flags {
             return Crc32(name) == hash;
         }
 
-        void GiveReward(const PtrArray& bools, std::uint32_t hash) {
+        /*
+         * Koroks binnen KorokReach van Link. Komt de vlag van de partner terwijl wij bij dezelfde Korok staan, dan kan ons eigen
+         * gesprek net beginnen (het filmpje moet nog laden) : dan kwam er een zaadje van ons en een van het spel. Zolang wij er
+         * staan blijft hij dus van ons ; lopen wij door zonder hem aan te spreken, dan komt het zaadje alsnog.
+         */
+        constexpr float KorokReach = 6.0f;
+
+        struct NearKoroks {
+            float m_Pos[3];
+            std::uint32_t m_Flags[8];
+            int m_Count;
+        };
+
+        bool OnNearKorok(const coop::game::ActorInfo& info, void* user) {
+            auto& near = *static_cast<NearKoroks*>(user);
+            if (info.m_HashId == 0 || info.m_Name == nullptr || std::strncmp(info.m_Name, "Npc_HiddenKorok", 15) != 0)
+                return false;
+            const float dx = info.m_Pos[0] - near.m_Pos[0], dy = info.m_Pos[1] - near.m_Pos[1], dz = info.m_Pos[2] - near.m_Pos[2];
+            const int index = dx * dx + dy * dy + dz * dz <= KorokReach * KorokReach ? coop::game::GetActorRevivalFlagIndex(info.m_Actor) : -1;
+            if (index >= 0)
+                near.m_Flags[near.m_Count++] = HashOfBoolIndex(index);
+            return near.m_Count == static_cast<int>(std::size(near.m_Flags));
+        }
+
+        bool KorokIsNear(std::uint32_t hash, NearKoroks& near) {
+            if (near.m_Count < 0) {
+                near.m_Count = 0;
+                coop::game::PlayerState st;
+                if (coop::game::ReadPlayer(st)) {
+                    std::memcpy(near.m_Pos, st.m_Pos, sizeof(near.m_Pos));
+                    coop::game::ForEachListedActor(OnNearKorok, &near);
+                }
+            }
+            for (int i = 0; i < near.m_Count; i++)
+                if (near.m_Flags[i] == hash)
+                    return true;
+            return false;
+        }
+
+        /* Onwaar : het spel nam de beloning niet aan ; dan mag de vlag ook niet blijven staan. */
+        bool GiveReward(const PtrArray& bools, std::uint32_t hash) {
             if (!coop::config::g_ShareRewards)
-                return;
+                return true;
             const char* item = nullptr;
             std::uint32_t demo = 0;
+            int done = -1;
             if (IsShrineCleared(hash)) {
                 item = "Obj_DungeonClearSeal";
+                done = DoneShrine;
             } else if (coop::config::SyncFlagGroup(hash) == 6) {
                 /* Korok trouve par l'autre (groupe 6 de la liste blanche) : sa graine aussi
                    (Obj_KorokNuts, nom de la decompilation, uiPauseMenuDataMgr.cpp). */
                 item = "Obj_KorokNuts";
+                done = DoneKorok;
             } else {
                 for (const auto& r : s_BeastRewards)
                     if (r.m_Flag == hash) {
@@ -639,17 +944,193 @@ namespace coop::flags {
                     }
             }
             if (item == nullptr)
-                return;
+                return true;
             int before = 0, after = 0;
+            coop::game::PouchEntry stack;
+            const int had = coop::game::FindPouchStack(item, stack) ? stack.m_Value : 0;
             const bool ok = coop::game::AddInventoryItem(item, 1, before, after);
-            if (demo != 0) {
+            if (ok && done >= 0)
+                s_DoneByPartner[done]++;
+            if (ok && demo != 0) {
                 std::uintptr_t f = 0;
                 const int index = FindByHash(bools, demo, f);
                 if (index >= 0 && !SetSavedBoolValue(index, f))
                     Logging.Log("[botw-coop] beloning : cutscenevlag %08x niet toegepast", demo);
             }
-            Logging.Log("[botw-coop] beloning : voortgang %08x van de partner -> %s %s (objecten %d -> %d)",
-                hash, item, ok ? "gegeven" : "GEWEIGERD door het spel", before, after);
+            const int have = coop::game::FindPouchStack(item, stack) ? stack.m_Value : 0;
+            Logging.Log("[botw-coop] beloning : voortgang %08x van de partner -> %s %s (aantal %d -> %d, objecten %d -> %d)",
+                hash, item, ok ? "gegeven" : "GEWEIGERD door het spel", had, have, before, after);
+            return ok;
+        }
+
+        /* Een melding voor alles van de laatste seconden samen ; de banner heeft plaats voor een korte regel. */
+        void PostRewards() {
+            using coop::config::Tr;
+            static int s_Seen = 0;
+            const int total = s_DoneByPartner[0] + s_DoneByPartner[1] + s_DoneHere[0] + s_DoneHere[1];
+            const bool grows = total != s_Seen;
+            s_Seen = total;
+            if (total == 0 || grows)
+                return; /* er komt misschien nog meer */
+            const char* const one[] = { Tr("Korok klaar voor allebei: +1 zaadje", "Korok done for both: +1 seed"),
+                                        Tr("Schrijn klaar voor allebei: +1 zegen", "Shrine done for both: +1 orb") };
+            const char* const more[] = { Tr("%d Koroks klaar voor allebei: +%d zaadjes", "%d Koroks done for both: +%d seeds"),
+                                         Tr("%d schrijnen klaar voor allebei: +%d zegens", "%d shrines done for both: +%d orbs") };
+            const char* const both[] = { Tr("Korok klaar voor jullie allebei", "Korok done for both of you"),
+                                         Tr("Schrijn klaar voor jullie allebei", "Shrine done for both of you") };
+            const char* const later[] = { Tr("Korok klaar, je partner krijgt hem ook", "Korok done, your partner gets it too"),
+                                          Tr("Schrijn klaar, je partner krijgt hem ook", "Shrine done, your partner gets it too") };
+            for (int k = 0; k < 2; k++) {
+                char msg[64];
+                if (const int n = s_DoneByPartner[k]; n > 0) {
+                    if (n == 1)
+                        std::snprintf(msg, sizeof(msg), "%s", one[k]);
+                    else
+                        std::snprintf(msg, sizeof(msg), more[k], n, n);
+                    coop::notify::Post(msg);
+                }
+                if (s_DoneHere[k] > 0)
+                    coop::notify::Post(coop::session::g_Remote.Id() != 0 ? both[k] : later[k]);
+                s_DoneByPartner[k] = s_DoneHere[k] = 0;
+            }
+            s_Seen = 0;
+        }
+
+        /* Plaatsen van de 900 Korokvlaggen in de tabel (gesorteerd op hash, dus vast) ; in stukjes opgezocht. */
+        constexpr int KorokCount = 900;
+        constexpr int GroupKorok = 6;
+        int s_KorokIndex[KorokCount];
+        int s_KorokIndexed = 0;        /* -1 : de lijst klopt niet, dan blijft de teller zoals hij is */
+
+        void IndexKoroks(const PtrArray& bools) {
+            static std::uint32_t s_Hashes[KorokCount];
+            if (s_KorokIndexed < 0 || s_KorokIndexed == KorokCount)
+                return;
+            if (s_KorokIndexed == 0 && coop::config::SyncFlagsOfGroup(GroupKorok, s_Hashes, KorokCount) != KorokCount) {
+                s_KorokIndexed = -1;
+                return;
+            }
+            for (int n = 0; n < 60 && s_KorokIndexed < KorokCount; n++) {
+                std::uintptr_t flag = 0;
+                const int index = FindByHash(bools, s_Hashes[s_KorokIndexed], flag);
+                if (index < 0) {
+                    Logging.Log("[botw-coop] koroks : vlag %08x staat niet in de tabel, teller niet bijgehouden", s_Hashes[s_KorokIndexed]);
+                    s_KorokIndexed = -1;
+                    return;
+                }
+                s_KorokIndex[s_KorokIndexed++] = index;
+            }
+        }
+
+        int FoundKoroks() {
+            int found = 0;
+            for (int i = 0; i < s_KorokIndexed; i++)
+                found += s_LastBool[s_KorokIndex[i]] == 1;
+            return found;
+        }
+
+        /*
+         * Het spel telt de gevonden Koroks apart (HiddenKorok_Number, Demo017_0 : zaadje, vlag, dan de teller). Een Korok van de
+         * partner zette alleen de vlag, en het terugzetten ook : dan klopte dat aantal niet meer. Op een rustig moment is het
+         * gelijk aan het aantal vlaggen.
+         */
+        void SyncKorokNumber() {
+            constexpr std::uint32_t Number = Crc32("HiddenKorok_Number");
+            static int s_Previous = -1;
+            if (s_KorokIndexed != KorokCount)
+                return;
+            const int found = FoundKoroks();
+            const bool steady = found == s_Previous;
+            s_Previous = found;
+            std::int32_t number = 0;
+            if (!steady || !ReadSavedS32(Number, number) || number == found)
+                return;
+            const bool ok = WriteSavedS32(Number, number, found);
+            static int s_Logs = 0;
+            if (s_Logs++ < 40)
+                Logging.Log("[botw-coop] koroks : teller %d -> %d %s", number, found, ok ? "gezet" : "GEWEIGERD");
+        }
+
+        /*
+         * De Koroks uit de lijst van de server een keer op nul (korok_reset.hpp), met hun zaadjes. Alles in een beeld en niet
+         * tijdens het opslaan, dus een spelstand heeft alles of niets ; het kenmerk gaat met dezelfde spelstand mee.
+         */
+        void ResetKoroks(const PtrArray& bools, bool quiet) {
+            static std::uint32_t s_Version = 0;
+            static std::uint64_t s_RetryMs = 0;
+            auto& ready = coop::korok_reset::g_Ready;
+            coop::korok_reset::g_List.Take(s_Version, s_KorokReset);
+            std::uint32_t load = 0;
+            const std::uint32_t mark = coop::saves::KorokMark(load);
+            /* Net een andere spelstand gelezen, maar de vlaggen zijn nog die van de vorige : wachten op het laden. */
+            if (load != s_KorokLoad || s_KorokReset.m_Tag == 0) {
+                ready.store(0, std::memory_order_release);
+                return;
+            }
+            if (mark == s_KorokReset.m_Tag) {
+                ready.store(mark, std::memory_order_release);
+                return;
+            }
+            ready.store(0, std::memory_order_release);
+            const auto now = coop::clock::NowMs();
+            if (!quiet || !s_HaveSnapshot || now < s_RetryMs)
+                return;
+            const auto finish = [&] {
+                if (!coop::saves::SetKorokMark(s_KorokReset.m_Tag, load))
+                    return false;
+                ready.store(s_KorokReset.m_Tag, std::memory_order_release);
+                g_StateRequested.store(true); /* wat de partner intussen vond, hoort nu ook hier */
+                return true;
+            };
+            if (s_KorokReset.m_Done) {
+                if (finish())
+                    Logging.Log("[botw-coop] koroks : %d Koroks stonden hier al op nul, kenmerk %08x", s_KorokReset.m_Count, s_KorokReset.m_Tag);
+                return;
+            }
+            if (s_KorokIndexed != KorokCount && s_KorokIndexed >= 0)
+                return; /* eerst weten hoeveel andere er gevonden zijn */
+            s_RetryMs = now + 10000;
+            int index[coop::korok_reset::MaxFlags];
+            int count = 0;
+            for (int i = 0; i < s_KorokReset.m_Count; i++) {
+                std::uintptr_t flag = 0;
+                std::uint8_t value = 0;
+                const int idx = FindByHash(bools, s_KorokReset.m_Flags[i], flag);
+                if (idx < 0 || coop::config::SyncFlagGroup(s_KorokReset.m_Flags[i]) != GroupKorok)
+                    continue; /* alleen Koroks */
+                if (!ReadBoolValue(flag, value) || !HasSaveProxy(Param_BoolFlags, idx, flag)) {
+                    Logging.Log("[botw-coop] koroks : vlag %08x niet te schrijven, niets teruggezet", s_KorokReset.m_Flags[i]);
+                    return;
+                }
+                if (value == 1)
+                    index[count++] = idx;
+            }
+            coop::game::PouchEntry seeds;
+            const int had = coop::game::FindPouchStack("Obj_KorokNuts", seeds) ? seeds.m_Value : 0;
+            const int others = s_KorokIndexed == KorokCount ? FoundKoroks() - count : 0;
+            const int take = coop::korok_reset::SeedsToTake(had, count, others);
+            if (take > 0 && coop::game::TakePouchItem(seeds, take, true) != coop::game::TakeResult::Taken) {
+                Logging.Log("[botw-coop] koroks : %d zaadjes niet weg te halen, niets teruggezet", take);
+                return;
+            }
+            int cleared = 0;
+            for (int i = 0; i < count; i++) {
+                std::uintptr_t flag = 0;
+                Read(bools.m_Buffer + 8ull * index[i], flag);
+                if (!SetSavedBoolValue(index[i], flag, false))
+                    continue;
+                s_LastBool[index[i]] = 0;
+                s_Toggles[index[i]] = 0; /* geen vlag die heen en weer gaat */
+                cleared++;
+            }
+            const bool marked = cleared == count && finish();
+            Logging.Log("[botw-coop] koroks : %d van %d teruggezet, zaadjes %d -> %d (%d andere Koroks gevonden), kenmerk %08x %s", cleared, count,
+                had, had - take, others, s_KorokReset.m_Tag, marked ? "gezet" : "GEWEIGERD");
+            if (cleared > 0) {
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), coop::config::Tr("%d oude Koroks staan weer op nul", "%d old Koroks have been reset"), cleared);
+                coop::notify::Post(msg);
+            }
         }
 
     }
@@ -1187,6 +1668,11 @@ namespace coop::flags {
            30 img/s). La relecture des booleens est etalee sur 30 images (ScanFrames, plus bas),
            1/30 de la liste par image : relue d'un bloc, elle faisait des pics de 13 a 46 ms (mesure du 2026-11-14). */
         const bool exchange = s_Frames % 15 == 0;
+        if (!coop::game::IsWorldReady()) {
+            /* Voor alles wat hieronder te vroeg kan stoppen : na het laden zijn de vlaggen die van deze spelstand. */
+            coop::saves::KorokMark(s_KorokLoad);
+            coop::korok_reset::g_Ready.store(0, std::memory_order_release);
+        }
 
         const auto base = exl::util::GetMainModuleInfo().m_Total.m_Start;
         std::uintptr_t mgr = 0;
@@ -1268,6 +1754,7 @@ namespace coop::flags {
             previousTowerClock = {};
             Change dropped {};
             while (g_Incoming.Pop(dropped)) { }
+            s_DoneByPartner[DoneKorok] = s_DoneByPartner[DoneShrine] = 0; /* na het laden komen ze opnieuw */
             if (s_WasInGame || s_Frames % 900 == 0)
                 std::memset(s_Toggles, 0, sizeof(s_Toggles));
             s_ResyncCursor = -1;
@@ -1276,6 +1763,8 @@ namespace coop::flags {
             s_WaitFull = false;
         }
         s_WasInGame = inGame;
+        if (!inGame && s_Frames % 5 == 0)
+            RepairTerminalsLoading(bools);
 
         if (inGame && s_Frames % 15 == 14)
             coop::game::ReadWorld(previousTowerClock);
@@ -1355,7 +1844,8 @@ namespace coop::flags {
                         std::uint8_t before = 0xff, after = 0xff;
                         if (i >= 0) {
                             Read(f + s_ValueOffset, before);
-                            SetBoolValue(f);
+                            if (!SetSavedBoolValue(i, f)) /* beide buffers : ook koppelingen in de wereld lezen hem dan */
+                                SetBoolValue(f);
                             Read(f + s_ValueOffset, after);
                         }
                         Logging.Log("[botw-coop] test lokale vlag : hash=%08x index %d, byte %d -> %d",
@@ -1451,9 +1941,21 @@ namespace coop::flags {
             const auto quietNow = coop::clock::NowMs();
             if (!questQuiet)
                 s_EventMs = quietNow;
-            const bool rewardQuiet = questQuiet && quietNow - s_EventMs >= RewardQuietMs && !coop::game::IsPouchTemporary();
+            const bool rewardQuiet = questQuiet && quietNow - s_EventMs >= RewardQuietMs && !coop::game::IsPouchTemporary()
+                && (coop::game::PauseReasons() & coop::game::PauseMenu) == 0; /* het menu wijst naar de voorwerpen in de tas */
+            if (s_HaveSnapshot && inGame) {
+                IndexKoroks(bools);
+                ResetKoroks(bools, rewardQuiet);
+                if (rewardQuiet) {
+                    PostRewards();
+                    SyncKorokNumber();
+                }
+            }
             int rewardTake = rewardQuiet ? s_RewardWaitCount : 0;
-            if (s_WaitFull && rewardQuiet && s_QuestWaitCount == 0 && s_RewardWaitCount == 0) {
+            NearKoroks nearKoroks { {}, {}, -1 }; /* pas gezocht als er een Koroksvlag wacht */
+            std::uint32_t later[std::size(nearKoroks.m_Flags)];
+            int laterCount = 0;
+            if (s_WaitFull && rewardQuiet && s_QuestWaitCount == 0 && s_RewardWaitCount == 0 && quietNow >= s_RewardRetryMs) {
                 s_WaitFull = false;
                 g_StateRequested.store(true);
             }
@@ -1497,6 +1999,8 @@ namespace coop::flags {
                         Logging.Log("[botw-coop] vlag ontvangen : hash=%08x in de wacht gezet (geen zweefdoek)", in.m_Hash);
                     continue;
                 }
+                if (const int beast = BeastOfFlag(in.m_Hash); beast >= 0 && !BeastStarted(bools, beast))
+                    continue; /* RepairTerminals vraagt de stand opnieuw zodra de quest van dit Beest loopt */
                 const bool quest = coop::config::SyncFlagGroup(in.m_Hash) == GroupQuest;
                 if (quest && hasGlider != 1) {
                     /* Het Grote Plateau doet ieder zelf : FindDungeon_Activated haalt de plek weg waar de oude man begint te
@@ -1518,6 +2022,23 @@ namespace coop::flags {
                         Hold(s_RewardWait, s_RewardWaitCount, in.m_Hash);
                         continue;
                     }
+                    if (stageNow.m_Revision == 0) { /* welke kaart weten we even niet : dit kan onze eigen schrijn zijn */
+                        s_WaitFull = true;
+                        s_RewardRetryMs = quietNow + RewardRetryMs;
+                        continue;
+                    }
+                    if (coop::config::SyncFlagGroup(in.m_Hash) == GroupKorok && KorokIsNear(in.m_Hash, nearKoroks)) {
+                        static std::uint32_t s_Told = 0;
+                        if (s_Told != in.m_Hash)
+                            Logging.Log("[botw-coop] beloning : Korok %08x van de partner staat naast ons, wacht tot wij hem zelf doen of weglopen", in.m_Hash);
+                        s_Told = in.m_Hash;
+                        bool listed = false;
+                        for (int i = 0; i < laterCount; i++)
+                            listed |= later[i] == in.m_Hash;
+                        if (!listed && laterCount < static_cast<int>(std::size(later)))
+                            later[laterCount++] = in.m_Hash; /* na de lus terug in de wachtrij : die wordt nu leeggehaald */
+                        continue;
+                    }
                 }
                 if (cur == 1) {
                     /* Reprise d'une sauvegarde qui a deja recu la carte sans le point de voyage. */
@@ -1528,10 +2049,17 @@ namespace coop::flags {
                     Logging.Log("[botw-coop] vlag ontvangen : hash=%08x geweigerd door het spel", in.m_Hash);
                     continue;
                 }
+                if (!GiveReward(bools, in.m_Hash)) {
+                    /* Vlag en beloning horen bij elkaar : allebei of geen van beide, straks opnieuw van de server. */
+                    SetSavedBoolValue(idx, flag, false);
+                    s_LastBool[idx] = 0;
+                    s_WaitFull = true;
+                    s_RewardRetryMs = quietNow + RewardRetryMs;
+                    continue;
+                }
                 s_LastBool[idx] = 1; /* pas de renvoi */
                 coop::objects::OnRemoteFlagSet(in.m_Hash, in.m_Saved); /* objet de carte deja charge ? */
                 UnlockSharedTower(in.m_Hash, deferTravelPoint);
-                GiveReward(bools, in.m_Hash);
                 if (quest) {
                     coop::quest_share::OnRemoteStep(in.m_Hash);
                     static int s_QuestLogs = 0;
@@ -1545,6 +2073,9 @@ namespace coop::flags {
                     Logging.Log("[botw-coop] vlag ontvangen : nr.%d hash=%08x op 1 gezet (byte %d : categorie %d behouden)", idx, in.m_Hash, raw, raw >> 1);
                 }
             }
+
+            for (int i = 0; i < laterCount; i++)
+                Hold(s_RewardWait, s_RewardWaitCount, later[i]);
 
             if (s_FirstTowerPending && s_HaveSnapshot && inGame && CompleteSharedFirstTower(bools))
                 s_FirstTowerPending = false;
@@ -1579,6 +2110,7 @@ namespace coop::flags {
             if (s_HaveSnapshot && inGame) {
                 RecoverBeastMap(bools);
                 SyncTerminalCounters();
+                RepairTerminals(bools);
             }
         }
 
@@ -1622,6 +2154,10 @@ namespace coop::flags {
                     Logging.Log("[botw-coop] quest : stap %08x hier gezet, ook voor de partner", hash);
                 }
                 if (share) {
+                    if (coop::config::g_ShareRewards && coop::config::SyncFlagGroup(hash) == GroupKorok)
+                        s_DoneHere[DoneKorok]++;
+                    else if (coop::config::g_ShareRewards && IsShrineCleared(hash))
+                        s_DoneHere[DoneShrine]++;
                     if (g_Outgoing.Push({ hash, moon ? Change_MoonSet : Regrows(hash) ? Change_Live : Change_Set }))
                         s_Sent++;
                     else

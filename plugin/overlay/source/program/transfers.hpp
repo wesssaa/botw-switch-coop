@@ -10,10 +10,8 @@
 /*
  * Echanges d'objets transactionnels (docs/TRANSACTIONS_OBJETS.md, tools/coop_ledger.py).
  *
- * Premier type raccorde : les materiaux (type 7 de l'inventaire), un exemplaire par transfert, identifies par
- * leur nom d'acteur. Cycle :
- *  - donneur : un exemplaire quitte l'inventaire avec le marqueur D, intention TXO au relais ; le depot n'est
- *    ouvert qu'apres sa prochaine sauvegarde engagee (rapport TXL du point) ;
+ * Geven gaat alleen nog vanuit het inventarismenu (menu_give.cpp, 23-12-2026). Van het logboek blijft het aannemen en
+ * terugnemen van wat er al in bewaring ligt :
  *  - receveur : choisit de réclamer un dépôt (TXC) ; sur l'attribution (TXA ASSIGNED), ajoute
  *    l'objet et pose le marqueur C, sauf si ce marqueur existe deja ; livre a sa sauvegarde suivante.
  * L'inventaire et les marqueurs ne changent jamais pendant une sauvegarde (saves::SaveBusy).
@@ -22,11 +20,6 @@ namespace coop::transfers {
 
     /* Relais avec journal (CAP TXN), fil reseau -> fil du jeu. */
     inline std::atomic<bool> g_Ledger { false };
-
-#ifdef COOP_REMOTE_PAD
-    /* Essai (bit 41 de la manette pilotee) : L+R+Y nadoen (met partner : snel geven van het gekozen voorwerp). */
-    inline std::atomic<int> g_TestGive { 0 };
-#endif
 
     /* Fil de lecture HID : mémorise le raccourci et retire les boutons consommés. */
     std::uint64_t FilterPad(std::uint64_t buttons);
@@ -44,19 +37,18 @@ namespace coop::transfers {
     struct MenuPick {
         coop::game::PouchEntry m_Item;
         int m_Count = 1;
-        bool m_Now = false;   /* meteen aanbieden, samen met wat er al klaarstaat */
     };
 
     /* Waarom dit voorwerp niet weg kan (tekst voor de speler), of nullptr. Elke draad. */
     const char* WhyNotGive(const coop::game::PouchEntry& item);
+    /* Hoeveel hiervan in een keer weg kan (WhyNotGive is dan nullptr). Elke draad. */
+    int MaxGive(const coop::game::PouchEntry& item);
     /* Draad van het menu : dit voorwerp aan de partner geven ; onwaar als de wachtrij vol is. */
     bool PushMenuPick(const MenuPick& pick);
     /* Padlezing : een stick is lang genoeg vastgehouden (warp.cpp, tpa.cpp). Waar als dat het antwoord op een aanbod was. */
     bool AnswerHeld(bool yes);
     /* Elke draad : vasthouden is nu ja of nee op een aanbod. */
     bool OfferAnswerable();
-    /* Draad van het menu : is de rechter stick ingedrukt sinds de vorige keer ? */
-    bool TakePadGive();
     /* Draad van het menu : regel onderaan in het pauzemenu (vraag, uitslag of uitleg) ; onwaar als er niets te zeggen is. */
     bool MenuText(char* out, std::size_t cap);
 

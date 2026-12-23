@@ -27,9 +27,18 @@ static class RyujinxProfiles
         File.WriteAllText(file, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
+#if UPDATE_TEST
+    /// <summary>Test: doen alsof Ryujinx wel of niet open staat.</summary>
+    public static bool? RunningForTest;
+#endif
+
     /// <summary>Draait er een Ryujinx (ook met hernoemde exe zoals Ryujinx.Ava.exe of Ryujinx-1.x.exe)?</summary>
     public static bool RyujinxRunning()
     {
+#if UPDATE_TEST
+        if (RunningForTest is { } fake)
+            return fake;
+#endif
         foreach (var p in Process.GetProcesses())
         {
             using (p)

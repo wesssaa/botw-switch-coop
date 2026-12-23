@@ -1,9 +1,12 @@
 #include "notify.hpp"
 
+#include "clip_text.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "dialogue.hpp"
+#include "flags.hpp"
 #include "game.hpp"
+#include "log_budget.hpp"
 #include "tpa.hpp"
 #ifdef COOP_DIALOGUE_TRACE
 #include "cutscene.hpp"
@@ -15,6 +18,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace coop::notify {
@@ -27,7 +31,7 @@ namespace coop::notify {
         constexpr std::uint64_t OverrideMs = 2000;
         constexpr std::uint64_t SpacingMs = 5000;       /* entre deux messages (3,5 s : de vorige banner liep nog, de tekst bleef staan) ;
                                                            na een gelukte vroege sluiting (CloseEarly) korter : GapAfterCloseMs */
-        constexpr int MaxChars = 46;
+        constexpr int MaxChars = BannerChars;
 
         /*
          * Informatiebanner sluiten voor zijn eigen tijd (1.9.0, gelezen in onze image van main) :
@@ -67,8 +71,8 @@ namespace coop::notify {
             std::uint32_t m_Length;
         };
 
-        /* File simple : 8 messages, sous un verrou tournant (Post, Cancel et la lecture par OnFrame). Un message
-           ingetrokken (Cancel) houdt zijn plaats met een lege tekst en wordt bij het lezen overgeslagen. */
+        /* File simple : 8 messages, sous un verrou tournant (Post, Cancel et la lecture par OnFrame). Een
+           ingetrokken bericht (Cancel) gaat meteen uit de rij, zodat het geen plaats bezet houdt. */
         constexpr int QueueSize = 8;
         struct Slot {
             char m_Text[MaxChars * 3 + 1];
@@ -87,19 +91,14 @@ namespace coop::notify {
             s_Lock.clear(std::memory_order_release);
         }
 
-        /* Onder het slot : ingetrokken berichten vooraan overslaan ; waar als er een bericht wacht. */
-        bool SkipCancelledLocked() {
-            int tail = s_Tail.load(std::memory_order_relaxed);
-            const int head = s_Head.load(std::memory_order_relaxed);
-            while (tail != head && s_Queue[tail].m_Text[0] == '\0')
-                tail = (tail + 1) % QueueSize;
-            s_Tail.store(tail, std::memory_order_relaxed);
-            return tail != head;
+        /* Onder het slot : waar als er een bericht wacht. */
+        bool WaitingLocked() {
+            return s_Tail.load(std::memory_order_relaxed) != s_Head.load(std::memory_order_relaxed);
         }
 
         bool HasWaiting() {
             Lock();
-            const bool waiting = SkipCancelledLocked();
+            const bool waiting = WaitingLocked();
             Unlock();
             return waiting;
         }
@@ -107,7 +106,7 @@ namespace coop::notify {
         /* Volgende bericht uit de wachtrij halen (fil du jeu). */
         bool PopNext(char* out, std::size_t cap, int& tag) {
             Lock();
-            const bool waiting = SkipCancelledLocked();
+            const bool waiting = WaitingLocked();
             if (waiting) {
                 const int tail = s_Tail.load(std::memory_order_relaxed);
                 std::strncpy(out, s_Queue[tail].m_Text, cap - 1);
@@ -407,17 +406,11 @@ namespace coop::notify {
         return coop::dialogue::RevealPermille(text, length, cursor);
     }
 
-    bool LookupMessage(const char* file, const char* label, char* out, std::size_t cap, bool preserveLines) {
-        if (out == nullptr || cap == 0)
-            return false;
+    /* Tekst van het spel (UTF-16, met balises) naar UTF-8. */
+    static bool Decode(const MessageString& text, char* out, std::size_t cap, bool preserveLines, const char* effect) {
         out[0] = '\0';
-        const auto vtable = s_SafeStringVtable.load(std::memory_order_relaxed);
-        if (!s_Installed || vtable == 0 || file == nullptr || label == nullptr)
-            return false;
-        const SafeString f {vtable, file}, l {vtable, label};
-        MessageString text {nullptr, 0};
-        if (GetMessageHook::Orig(&f, &l, &text) != 0 || text.m_Text == nullptr || text.m_Length == 0 ||
-            text.m_Length > 512 || !coop::game::CanReadMemory(reinterpret_cast<std::uintptr_t>(text.m_Text), text.m_Length * 2))
+        if (text.m_Text == nullptr || text.m_Length == 0 || text.m_Length > 512 ||
+            !coop::game::CanReadMemory(reinterpret_cast<std::uintptr_t>(text.m_Text), text.m_Length * 2))
             return false;
         /* Texte MSBT en UTF-16. Les balises embarquent des parametres binaires, pas des caracteres. */
         std::size_t n = 0;
@@ -430,6 +423,14 @@ namespace coop::notify {
                 if (header > text.m_Length - i)
                     break;
                 const unsigned tail = c == 0x0e ? (text.m_Text[i + 2] + 1u) / 2u : 0;
+                /* Balise 2/7 in de naam van een gerecht : hier zet de tas het effect (main+0xe4cccc). */
+                if (effect != nullptr && c == 0x0e && text.m_Text[i] == 2 && text.m_Text[i + 1] == 7) {
+                    std::size_t length = std::strlen(effect);
+                    if (n + length < cap) {
+                        std::memcpy(out + n, effect, length);
+                        n += length;
+                    }
+                }
                 i += header + tail;
                 continue;
             }
@@ -471,6 +472,87 @@ namespace coop::notify {
         return n > 0;
     }
 
+    bool LookupMessage(const char* file, const char* label, char* out, std::size_t cap, bool preserveLines) {
+        if (out == nullptr || cap == 0)
+            return false;
+        out[0] = '\0';
+        const auto vtable = s_SafeStringVtable.load(std::memory_order_relaxed);
+        if (!s_Installed || vtable == 0 || file == nullptr || label == nullptr)
+            return false;
+        const SafeString f {vtable, file}, l {vtable, label};
+        MessageString text {nullptr, 0};
+        return GetMessageHook::Orig(&f, &l, &text) == 0 && Decode(text, out, cap, preserveLines, nullptr);
+    }
+
+    /* Zoals de tas : main+0xe84d90 zoekt de naam, main+0xe86510 het woord bij het effect van een gerecht. */
+    static bool GameItemName(const char* actor, int effect, char* out, std::size_t cap) {
+        constexpr std::uintptr_t ItemText = 0xe84d90;   /* int (const SafeString* actor, MessageString* out) ; altijd 1 */
+        constexpr std::uintptr_t EffectText = 0xe86510; /* int (const SafeString* actor, int effect, TextBuffer* out) : lengte */
+        struct TextBuffer {
+            std::uintptr_t m_Vtable;   /* niet gebruikt door EffectText */
+            char16_t* m_Text;
+            std::int32_t m_Capacity;
+        };
+        const auto vtable = s_SafeStringVtable.load(std::memory_order_relaxed);
+        if (!s_Installed || vtable == 0)
+            return false;
+        const auto base = exl::util::modules::GetTargetStart();
+        const SafeString name {vtable, actor};
+        char word[64] = {};
+        if (effect > 0) {
+            char16_t raw[64] = {};
+            TextBuffer buffer {0, raw, 64};
+            const int length = reinterpret_cast<int (*)(const SafeString*, int, TextBuffer*)>(base + EffectText)(&name, effect, &buffer);
+            if (length > 0)
+                Decode({raw, static_cast<std::uint32_t>(length < 64 ? length : 63)}, word, sizeof(word), false, nullptr);
+        }
+        MessageString text {nullptr, 0};
+        reinterpret_cast<int (*)(const SafeString*, MessageString*)>(base + ItemText)(&name, &text);
+        return Decode(text, out, cap, false, word);   /* onbekende naam : lege tekst */
+    }
+
+    static const char* NeutralItemName(const char* actor) {
+        using coop::config::Tr;
+        const auto starts = [&](const char* prefix) { return std::strncmp(actor, prefix, std::strlen(prefix)) == 0; };
+        if (starts("Weapon_Bow_"))
+            return Tr("boog", "bow");
+        if (starts("Weapon_Shield_"))
+            return Tr("schild", "shield");
+        if (starts("Weapon_"))
+            return Tr("wapen", "weapon");
+        if (starts("Armor_"))
+            return Tr("kledingstuk", "piece of clothing");
+        return std::strstr(actor, "Arrow") != nullptr ? Tr("pijl", "arrow") : Tr("voorwerp", "item");
+    }
+
+    const char* ItemName(const char* actor, int effect) {
+        struct Known {
+            char m_Actor[48];
+            int m_Effect;
+            char m_Name[96];
+        };
+        static Known s_Known[32] = {};
+        static unsigned s_Next = 0;
+        if (actor == nullptr || actor[0] == '\0')
+            return NeutralItemName("");
+        for (const Known& k : s_Known)
+            if (k.m_Effect == effect && std::strcmp(k.m_Actor, actor) == 0)
+                return k.m_Name;
+        char name[sizeof(Known::m_Name)];
+        if (!GameItemName(actor, effect, name, sizeof(name))) {
+            const char* listed = coop::config::ItemNameFor(coop::flags::Crc32(actor));
+            static coop::log_budget::Budget s_Logs { 20 }; /* een open vraag vraagt de naam elk beeld */
+            if (s_Logs.Allow())
+                Logging.Log("[botw-coop] berichten : het spel geeft geen naam voor %s, %s", actor, listed != nullptr ? "naam uit de lijst" : "algemene naam");
+            return listed != nullptr ? listed : NeutralItemName(actor);
+        }
+        Known& k = s_Known[s_Next++ % 32];
+        std::snprintf(k.m_Actor, sizeof(k.m_Actor), "%s", actor);
+        k.m_Effect = effect;
+        std::memcpy(k.m_Name, name, sizeof(name));
+        return k.m_Name;
+    }
+
     void Post(const char* text, int tag) {
         if (text == nullptr || text[0] == '\0')
             return;
@@ -487,8 +569,7 @@ namespace coop::notify {
             s_LastNoPartner.store(now, std::memory_order_relaxed);
         }
         char copy[sizeof(Slot::m_Text)];
-        std::strncpy(copy, text, sizeof(copy) - 1);
-        copy[sizeof(copy) - 1] = '\0';
+        ClipText(copy, sizeof(copy), text, MaxChars);
         bool duplicate = false, added = false;
         Lock();
         const int head = s_Head.load(std::memory_order_relaxed);
@@ -496,14 +577,14 @@ namespace coop::notify {
             if (s_Queue[i].m_Tag == tag && std::strcmp(s_Queue[i].m_Text, copy) == 0)
                 duplicate = true;
         const int next = (head + 1) % QueueSize;
-        if (!duplicate && tag == TagTpaIn) {
+        if (!duplicate && (tag == TagTpaIn || tag == TagGiveOffer)) {
             /* Iemand wacht op ons antwoord : voor de gewone berichten, en nooit weg door een volle wachtrij (dan valt het
                laatste gewone bericht af). */
             Slot kept[QueueSize];
             int n = 0;
             const auto take = [&](bool question) {
                 for (int i = s_Tail.load(std::memory_order_relaxed); i != head && n < QueueSize - 1; i = (i + 1) % QueueSize)
-                    if (s_Queue[i].m_Text[0] != '\0' && (s_Queue[i].m_Tag == TagTpaIn) == question)
+                    if ((s_Queue[i].m_Tag == TagTpaIn || s_Queue[i].m_Tag == TagGiveOffer) == question)
                         kept[n++] = s_Queue[i];
             };
             take(true);
@@ -536,11 +617,17 @@ namespace coop::notify {
         int dropped = 0;
         Lock();
         const int head = s_Head.load(std::memory_order_relaxed);
-        for (int i = s_Tail.load(std::memory_order_relaxed); i != head; i = (i + 1) % QueueSize)
-            if (s_Queue[i].m_Tag == tag && s_Queue[i].m_Text[0] != '\0') {
-                s_Queue[i].m_Text[0] = '\0';
+        int keep = s_Tail.load(std::memory_order_relaxed);
+        for (int i = keep; i != head; i = (i + 1) % QueueSize) {
+            if (s_Queue[i].m_Tag == tag) {
                 dropped++;
+                continue;
             }
+            if (keep != i)
+                s_Queue[keep] = s_Queue[i];
+            keep = (keep + 1) % QueueSize;
+        }
+        s_Head.store(keep, std::memory_order_release);
         int shown = tag;
         const bool wasShown = s_ShownTag.compare_exchange_strong(shown, -1, std::memory_order_relaxed);
         Unlock();

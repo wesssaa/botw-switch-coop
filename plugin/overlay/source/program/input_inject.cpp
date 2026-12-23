@@ -1,6 +1,7 @@
 #include "input_inject.hpp"
 #include <atomic>
 #include "anim_state.hpp"
+#include "arrows.hpp"
 #include "notify.hpp"
 #include "warp.hpp"
 #include "status.hpp"
@@ -16,9 +17,11 @@
 #include "rune_share.hpp"
 #include "switches.hpp"
 #include "trees.hpp"
+#include "grass.hpp"
 #include "vanish.hpp"
 #include "world_probe.hpp"
 #include "torches.hpp"
+#include "give_count.hpp"
 #include "gyro.hpp"
 #include "switch_ai.hpp"
 #include "champion_fx.hpp"
@@ -36,6 +39,7 @@
 #include "map_marker.hpp"
 #include "partner_ui.hpp"
 #include "map_share.hpp"
+#include "menu_give.hpp"
 #include "pvp.hpp"
 #include "tpa.hpp"
 #include "rupees.hpp"
@@ -327,6 +331,7 @@ namespace coop::input_inject {
                 coop::bombs::OnFrame();
                 COOP_PART(Bombs);
                 coop::fire::OnFrame();
+                coop::arrows::OnFrame();
                 coop::campfire::OnFrame();
                 COOP_PART(Fire);
                 coop::ice::OnFrame();
@@ -334,6 +339,7 @@ namespace coop::input_inject {
                 coop::switches::OnFrame();
                 COOP_PART(Switches);
                 coop::trees::OnFrame();
+                coop::grass::OnFrame();
                 COOP_PART(Trees);
                 coop::vanish::OnFrame();
                 COOP_PART(Vanish);
@@ -391,6 +397,11 @@ namespace coop::input_inject {
                 static std::uint64_t s_Tick = 0, s_SpikeLogUs = 0, s_Spikes = 0;
                 s_Tick++;
                 if (spent > 5000 && ++s_Spikes != 0 && t0 - s_SpikeLogUs > 10000000) {
+                    if (partNow[Start] > 20000) {
+                        const auto& c = coop::game::LastFrameStartCost();
+                        Logging.Log("[botw-coop] perf (piek) debut : sorteren %u us, lijst %u us (%d acteurs), %u geheugenvragen, cache %s",
+                            c.m_SortUs, c.m_WalkUs, c.m_Actors, c.m_Queries, c.m_Flushed ? "net geleegd" : "niet geleegd");
+                    }
                     int top[3] = { 0, 0, 0 };
                     for (int& best : top) {
                         for (int i = 0; i < PartCount; i++)
@@ -487,15 +498,6 @@ namespace coop::input_inject {
                         y = 0;
                     }
 #endif
-                    /* Bit 41 : essai, donne un exemplaire du premier materiau par le journal des transferts (transfers.cpp). */
-                    if ((buttons >> 41) & 1) {
-                        static std::uint64_t s_LastGive = 0;
-                        if (cmd != s_LastGive) {
-                            s_LastGive = cmd;
-                            coop::transfers::g_TestGive.fetch_add(1, std::memory_order_release);
-                        }
-                        buttons &= ~(1ull << 41);
-                    }
 #ifdef COOP_TEST_REMOVE_EQUIPPED
                     /* Bit 46 : essai, retire l'arme equipee (weapons.cpp, game::DebugRemoveEquippedWeapon). */
                     if ((buttons >> 46) & 1) {
@@ -805,8 +807,9 @@ namespace coop::input_inject {
                 pad->m_Buttons = 0;
             if (connected) {
                 constexpr std::uint64_t StickL = 0x10;
-                const std::uint64_t buttons = MergePads(pad, states[0].m_Buttons);
-                const std::uint64_t filtered = coop::transfers::FilterPad(buttons);
+                const std::uint64_t direction = coop::StickDirection(states[0].m_StickLX, states[0].m_StickLY, pad != nullptr ? pad->m_Buttons : 0);
+                const std::uint64_t buttons = MergePads(pad, (states[0].m_Buttons & ~coop::StickLMask) | direction);
+                const std::uint64_t filtered = coop::transfers::FilterPad(coop::menu_give::FilterPad(buttons));
                 const std::uint64_t withheld = buttons & ~filtered;
                 constexpr std::uint64_t StickR = 0x20;
                 std::uint64_t ls = coop::warp::FilterPad(filtered) & StickL;
@@ -814,8 +817,14 @@ namespace coop::input_inject {
                 std::uint64_t rs = coop::tpa::FilterPad(filtered) & StickR;
                 if (pad != s_StickPad)
                     ls = rs = 0;
-                for (int j = 0; j < count; j++)
+                const bool stickTaken = coop::menu_give::StickTaken();
+                for (int j = 0; j < count; j++) {
                     states[j].m_Buttons = (states[j].m_Buttons & ~(withheld | StickL | StickR)) | ls | rs;
+                    if (stickTaken) {
+                        states[j].m_Buttons &= ~coop::StickLMask;
+                        states[j].m_StickLX = states[j].m_StickLY = 0;
+                    }
+                }
                 /* ZR (boog spannen) : elkaar raken zoekt dan naar afgeschoten pijlen. De animatie heet in het spel
                    niet "BowCharge" in vak 0, dus de knop is de betrouwbare aanwijzing. */
                 constexpr std::uint64_t ButtonZR = 0x200, ButtonZL = 0x100;

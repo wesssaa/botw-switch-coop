@@ -36,7 +36,7 @@ for base, mid, legs in re.findall(r'case \w+: return \{ "(\w+)"(, \w+Tail\([^)]*
 want |= {"WhistleWalk", "WhistleRun", "WhistleDash", "Whistle", "Climb", "ClimbD", "ClimbL", "ClimbR", "LadderL", "LadderR",
          "AimAir", "ShotAir", "SneakAim", "SneakAimWalk", "SneakShot", "SneakWhistle", "SneakWhistleWalk"}
 want |= {a + l for a in ("Aim", "Shot") for l in AIMED}
-want |= {g + h for g in ("Wait", "Walk", "Run", "Dash", "SneakWait", "Sneak") for h in HELD}
+want |= {g + h for g in ("Wait", "Walk", "Run", "Dash", "SneakWait", "Sneak", "SneakRun") for h in HELD}
 want |= {g + a for g in RIDE for a in ("", "_Aim", "_Shot", "_Whistle", "_CutS", "_CutL", "_CutP")}
 
 rows = re.findall(r'\{ "([#\w]+)", "(\w+)", \d+(?:, ActionKind::(\w+))? \}', between(anim, "constexpr Action Actions[]", "constexpr int ActionCount"))
@@ -55,7 +55,12 @@ for _, name, kind in rows:
     if name in lsword:
         want.add(name + "_L")
 want |= {f"Lift{k}{w}" for k in ("Throw", "Put", "Up") for w in ("", "Bomb", "Barrel", "Pot")}
-want |= set(re.findall(r'"((?:Damage|GetUp|Step)\w*)"', actor)) | {"Dead"}
+want |= set(re.findall(r'"((?:Damage|GetUp|Step|Ride[HJR]|Bike[HR]|ClimbJump|Brake)\w*)"', actor)) | {"Dead"}
+
+horse = read("horse.cpp")
+for rider, seq in re.findall(r'\{ "(Horse\w+)", "(\w+)" \}', between(horse, "constexpr Pair Pairs[]", "};")):
+    want.add(rider)
+    assert b.HORSE_CLIPS.get(seq, (None, None))[1] == rider, f"paard : {rider} -> {seq} klopt niet met HORSE_CLIPS"
 
 missing = sorted(want - set(b.SEQUENCES))
 unused = sorted(set(b.SEQUENCES) - want)

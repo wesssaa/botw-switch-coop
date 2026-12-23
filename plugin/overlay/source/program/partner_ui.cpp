@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "menu_give.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "partner_ui_text.hpp"
@@ -221,16 +222,21 @@ namespace coop::partner_ui {
             coop::partner_ui_text::RescueClock(coop::revive::PartnerLeft(), false, coop::config::g_English, out[1], sizeof(out[1]));
         }
 
+        coop::net_probe::PlayerName PeerName(int peer) {
+            auto name = coop::net_probe::Name(peer);
+            char fallback[40];
+            std::snprintf(fallback, sizeof(fallback), "Speler %d", peer);
+            if (std::strcmp(name.c, fallback) == 0)  /* geen bijnaam : in de taal van de launcher */
+                std::snprintf(name.c, sizeof(name.c), Tr("Speler %d", "Player %d"), peer);
+            return name;
+        }
+
         void PauseText(char (&out)[128]) {
             if (coop::tpa::HoldText(out, sizeof(out)))
                 return;
             const int peer = coop::session::g_Remote.Id();
             if (peer != 0) {
-                auto name = coop::net_probe::Name(peer);
-                char fallback[40];
-                std::snprintf(fallback, sizeof(fallback), "Speler %d", peer);
-                if (std::strcmp(name.c, fallback) == 0)  /* geen bijnaam : in de taal van de launcher */
-                    std::snprintf(name.c, sizeof(name.c), Tr("Speler %d", "Player %d"), peer);
+                const auto name = PeerName(peer);
                 std::snprintf(s_LastName, sizeof(s_LastName), "%s", name.c);
                 s_EverPartner = true;
             }
@@ -245,7 +251,7 @@ namespace coop::partner_ui {
                 return;
             }
             /* Geven vanuit het menu : vraag, uitslag of uitleg. */
-            if (coop::transfers::MenuText(out, sizeof(out)))
+            if (coop::menu_give::HelpText(out, sizeof(out)) || coop::transfers::MenuText(out, sizeof(out)))
                 return;
             /* "·" = U+00B7 (in de lettertypen Normal_00 en NormalS_00 van het spel). */
             int len = std::snprintf(out, sizeof(out), "%s \xc2\xb7 %s", s_LastName, peer != 0 ? "online" : "offline");
@@ -262,10 +268,12 @@ namespace coop::partner_ui {
         bool s_PauseWarned = false;
 
         void OnPauseMenuInfo(std::uintptr_t self) {
-            if (!Enabled() || !HasVtable(self, PauseInfoVtable, "PauseMenuInfo::update", s_PauseWarned))
+            if (!HasVtable(self, PauseInfoVtable, "PauseMenuInfo::update", s_PauseWarned))
                 return;
             const auto state = Read<std::uint8_t>(self + 0xfe);
             if (state != 1 && state != 2)
+                return;
+            if (!Enabled())
                 return;
             const auto layout = Read<std::uintptr_t>(self + 0x30);
             if (!Plausible(layout))
@@ -432,17 +440,87 @@ namespace coop::partner_ui {
         }
 
         /* Tekstvak van de balk : opnieuw gezocht, alleen geschreven als het echt een tekstvak van het spel is. */
-        bool SetGaugeText(std::uintptr_t root, const char* pane, int quarters) {
+        bool SetPaneText(std::uintptr_t root, const char* pane, const char16_t* text) {
             const auto rootVtable = Read<std::uintptr_t>(root);
             if (!Plausible(rootVtable))
                 return false;
             const auto box = reinterpret_cast<FindPaneFn>(Read<std::uintptr_t>(rootVtable + 0x60))(root, pane, true);
             if (!Plausible(box) || Read<std::uintptr_t>(box) != Base() + TextBoxVtable)
                 return false;
-            char16_t text[8];
-            coop::partner_ui_text::Hearts(quarters, text, 5);  /* buffer van het tekstvak : 10 bytes */
             reinterpret_cast<SetStringFn>(Read<std::uintptr_t>(Base() + TextBoxVtable + 0x100))(box, text, 0);
             return true;
+        }
+
+        bool SetGaugeText(std::uintptr_t root, const char* pane, int quarters) {
+            char16_t text[8];
+            coop::partner_ui_text::Hearts(quarters, text, 5);  /* buffer van het tekstvak : 10 bytes */
+            return SetPaneText(root, pane, text);
+        }
+
+        std::uintptr_t GaugeRoot(std::uintptr_t self, int slot) {
+            const auto wrappers = Read<std::int32_t>(self + 0x3678) > slot ? Read<std::uintptr_t>(self + 0x3680) : 0;
+            const auto wrapper = Plausible(wrappers) ? Read<std::uintptr_t>(wrappers + 8 * slot) : 0;
+            const auto root = Plausible(wrapper) ? Read<std::uintptr_t>(wrapper + 0x18) : 0;
+            return Plausible(root) ? root : 0;
+        }
+
+        /* ---- Naam boven de levensbalk (T_CoopName_00, in dezelfde layout als de balk) ----
+           De naam hangt aan de balk en verdwijnt dus samen met de balk. Een leeg vak houdt hem zolang de balk uitvliegt ;
+           krijgt een vijand het vak, dan gaat de tekst eruit voordat het beeld getekend wordt. */
+        std::uintptr_t s_NameRoots[GaugeSlots] = {}; /* vakken waar de naam in staat */
+        char16_t s_Name[coop::partner_ui_text::NameChars + 1] = {};
+        std::uintptr_t s_NameMissing = 0;            /* scherm zonder dit tekstvak */
+        int s_NameAge = 0;
+
+        bool AnyName() {
+            for (const auto root : s_NameRoots)
+                if (root != 0)
+                    return true;
+            return false;
+        }
+
+        void UpdateNames(std::uintptr_t self) {
+            constexpr const char* Pane = "T_CoopName_00";
+            for (int i = 0; i < GaugeSlots; i++) {
+                const auto id = Read<std::uint32_t>(self + 0x36d4 + 0x1c * i);
+                const auto root = GaugeRoot(self, i);
+                if (s_NameRoots[i] != 0 && id != GaugeId && (id != 0xffffffff || root != s_NameRoots[i])) {
+                    if (root == s_NameRoots[i])
+                        SetPaneText(root, Pane, u"");
+                    s_NameRoots[i] = 0;
+                }
+                if (id != GaugeId || root == 0 || self == s_NameMissing)
+                    continue;
+                /* Zelden werk : de naam vier keer per seconde nalezen, en alleen schrijven als er iets nieuws is (of om de 2 s). */
+                bool write = root != s_NameRoots[i];
+                if (const int peer = coop::session::g_Remote.Id(); peer != 0 && (write || s_NameAge % 8 == 0)) {
+                    char16_t name[coop::partner_ui_text::NameChars + 1] = {};
+                    if (coop::partner_ui_text::PartnerName(PeerName(peer).c, name) == 0) {
+                        char fallback[24];
+                        std::snprintf(fallback, sizeof(fallback), Tr("Speler %d", "Player %d"), peer);
+                        coop::partner_ui_text::PartnerName(fallback, name);
+                    }
+                    if (std::memcmp(name, s_Name, sizeof(s_Name)) != 0) {
+                        std::memcpy(s_Name, name, sizeof(s_Name));
+                        write = true;
+                    }
+                }
+                if (!write && ++s_NameAge < 60)
+                    continue;
+                s_NameAge = 1;
+                if (!SetPaneText(root, Pane, s_Name)) {
+                    s_NameMissing = self;
+                    s_NameRoots[i] = 0;
+                    Logging.Log("[botw-coop] partner in het spel : tekstvak %s niet gevonden : Pack/Bootup.pack van de mod is oud ; geen naam boven de partner", Pane);
+                    continue;
+                }
+                static bool s_Said = false;
+                if (!s_Said) {
+                    s_Said = true;
+                    Logging.Log("[botw-coop] partner in het spel : naam boven de levensbalk van de partner gezet (vak %d)", i);
+                }
+                s_NameRoots[i] = root;
+            }
         }
 
         void DecoratePartnerGauge(std::uintptr_t self) {
@@ -455,12 +533,9 @@ namespace coop::partner_ui {
                     break;
                 }
             bool texts = false;
-            if (slot >= 0 && Read<std::int32_t>(self + 0x3678) > slot && Read<std::int32_t>(self + 0x36a0) > slot) {
-                const auto wrappers = Read<std::uintptr_t>(self + 0x3680);
+            if (slot >= 0 && Read<std::int32_t>(self + 0x36a0) > slot) {
                 const auto animators = Read<std::uintptr_t>(self + 0x36a8);
-                const auto wrapper = Plausible(wrappers) ? Read<std::uintptr_t>(wrappers + 8 * slot) : 0;
-                const auto root = Plausible(wrapper) ? Read<std::uintptr_t>(wrapper + 0x18) : 0;
-                if (Plausible(root)) {
+                if (const auto root = GaugeRoot(self, slot); root != 0) {
                     texts = SetGaugeText(root, "T_HP_00", s_GaugeLife) && SetGaugeText(root, "T_HPFull_00", s_GaugeMax);
                     const auto number = Plausible(animators) ? Read<std::uintptr_t>(animators + 8 * slot) : 0;
                     if (texts && Plausible(number) && Read<std::uintptr_t>(number) == Base() + AnimatorVtable)
@@ -510,12 +585,16 @@ namespace coop::partner_ui {
 
         HOOK_DEFINE_TRAMPOLINE(GaugeUpdateHook) {
             static void Callback(std::uintptr_t self) {
-                const bool ours = Enabled() && HasVtable(self, MainScreen3DVtable, "MainScreen3D (levensbalken)", s_GaugeWarned);
+                const bool known = (Enabled() || AnyName())
+                    && HasVtable(self, MainScreen3DVtable, "MainScreen3D (levensbalken)", s_GaugeWarned);
+                const bool ours = known && Enabled();
                 if (ours)
                     RequestPartnerGauge(self);
                 Orig(self);
                 if (ours)
                     DecoratePartnerGauge(self);
+                if (known)
+                    UpdateNames(self);
                 coop::notify::UpdateShownText();
             }
         };

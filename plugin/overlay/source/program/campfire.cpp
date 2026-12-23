@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "game.hpp"
+#include "log_budget.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -68,9 +69,9 @@ namespace coop::campfire {
 
         std::uint64_t s_Frames = 0, s_Revision = 0;
         float s_PlayerPos[3] = {};
-        int s_Logs = 0;
+        coop::log_budget::Budget s_Logs { 60 };
 
-        bool Log() { return s_Logs++ < 80; }
+        bool Log() { return s_Logs.Allow(); }
 
         float Dist2(const float a[3], const float b[3]) {
             const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];

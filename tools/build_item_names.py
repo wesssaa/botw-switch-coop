@@ -15,7 +15,7 @@ import zlib
 import oead
 
 NAME_LEN = 48
-PROFILES = ("Item", "PlayerItem", "CookResult", "WeaponSmallSword", "WeaponLargeSword", "WeaponSpear",
+PROFILES = ("Item", "PlayerItem", "CapturedActor", "Bullet", "CookResult", "WeaponSmallSword", "WeaponLargeSword", "WeaponSpear",
             "WeaponBow", "WeaponShield", "ArmorHead", "ArmorUpper", "ArmorLower")
 
 

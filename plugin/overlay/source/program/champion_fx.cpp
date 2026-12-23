@@ -5,6 +5,7 @@
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
 
+#include <cstddef>
 #include <cstring>
 
 namespace coop::champion_fx {
@@ -14,6 +15,10 @@ namespace coop::champion_fx {
            le composant +0x568. La création ELink (f50e80) ne joue que les particules. */
         constexpr std::uintptr_t CreateEffect = 0xf50e80;
         constexpr std::uintptr_t FadeEffect = 0x56d010;
+        /* Actor + sleutel + deel + twee handvatten : roept f50e80 aan voor ELink (+0x48) en SLink (+0x50) ; zo start de AI van
+           een pijl zijn spoor en vonk (main+0x92d440, +0x92d5b0). Het geluid stopt apart (main+0x159f9e4). */
+        constexpr std::uintptr_t EmitActor = 0x159f00c;
+        constexpr std::uintptr_t FadeSound = 0x56cc8c;
         constexpr std::uintptr_t PlayerShieldHandle = 0x2360;
         constexpr const char* Names[Count] = { nullptr, "Kago_Wind", "Kago_Lightning" };
         constexpr const char* ShieldNames[] = { nullptr, "Kago_ShieldCount_01", "Kago_ShieldCount_02", "Kago_ShieldCount_03" };
@@ -101,6 +106,25 @@ namespace coop::champion_fx {
         if (Alive(handle))
             FadeEffectHook::Orig(&handle);
         handle = {};
+    }
+
+    void Emit(std::uintptr_t actor, const char* name, Part part, Pair& pair) {
+        static_assert(sizeof(Pair) == 0x20 && offsetof(Pair, m_Sound) == 0x10);
+        if (actor == 0 || !coop::game::CanReadMemory(actor + 0x568, sizeof(std::uintptr_t)))
+            return;
+        using EmitFn = void (*)(std::uintptr_t actor, const char* name, int part, Pair* pair);
+        reinterpret_cast<EmitFn>(exl::util::GetMainModuleInfo().m_Total.m_Start + EmitActor)(actor, name, part, &pair);
+    }
+
+    bool Playing(const Pair& pair) { return Alive(pair.m_Visual) || Alive(pair.m_Sound); }
+
+    void Stop(Pair& pair) {
+        Fade(pair.m_Visual);
+        if (Alive(pair.m_Sound)) {
+            using FadeFn = void (*)(Handle* handle, int frames);
+            reinterpret_cast<FadeFn>(exl::util::GetMainModuleInfo().m_Total.m_Start + FadeSound)(&pair.m_Sound, -1);
+        }
+        pair.m_Sound = {};
     }
 
     void Install() {

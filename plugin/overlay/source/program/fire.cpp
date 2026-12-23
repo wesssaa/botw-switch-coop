@@ -1,5 +1,6 @@
 #include "fire.hpp"
 
+#include "arrow_rules.hpp"
 #include "config.hpp"
 #include "game.hpp"
 #include "pvp.hpp"
@@ -22,6 +23,9 @@ namespace coop::fire {
            feu du baton FireRodLv1Fire (fe3) s'embrase et met le feu a l'herbe haute. */
         constexpr const char* FieldActor = "FireRodLv1Fire";
         constexpr float DropHeight = 0.8f;
+        /* Een vuurpijl vliegt nu zelf zichtbaar (arrows.cpp) : de vuurbal hoeft alleen nog de grond te raken. Van 0,8 m zag je
+           een losse bol vallen. */
+        constexpr float ArrowDropHeight = 0.2f;
 
         constexpr int           ScanEvery = 2;
         constexpr int           MinScans = 2;            /* projectile vu au moins 2 releves : pas un acteur de passage */
@@ -63,6 +67,8 @@ namespace coop::fire {
         std::uint64_t s_Frames = 0, s_LastCreate = 0;
         float s_PlayerPos[3] = {};
         int s_Logs = 0;
+        coop::arrow_rules::GoneArrow s_GoneArrows[4]; /* een schot kan meer pijlen hebben */
+        int s_NextGone = 0;
 
         int KindOf(const char* name) {
             for (std::uint32_t k = 0; k < KindCount; k++)
@@ -100,6 +106,8 @@ namespace coop::fire {
                 if (t.m_Actor == 0 && slot == nullptr)
                     slot = &t;
             }
+            for (auto& gone : s_GoneArrows)
+                gone.Appeared(info.m_Actor);
             if (slot != nullptr) {
                 *slot = Tracked {};
                 slot->m_Actor = info.m_Actor;
@@ -112,6 +120,38 @@ namespace coop::fire {
             return false;
         }
 
+        /* Vlak bij een vijand geen haard : zijn eigen spel deed die schade al, en onze vuurbal zou hem nog eens raken
+           (leven wordt gedeeld). */
+        constexpr float EnemyRadius = 3.0f;
+        bool EnemyNear(const float pos[3]) {
+            struct Ctx {
+                const float* m_Pos;
+                bool m_Found;
+            } ctx { pos, false };
+            coop::game::ForEachListedActor([](const coop::game::ActorInfo& info, void* user) {
+                auto& c = *static_cast<Ctx*>(user);
+                if (info.m_Name == nullptr || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
+                    return false;
+                const float body[3] = { info.m_Pos[0], info.m_Pos[1] + 1.0f, info.m_Pos[2] };
+                c.m_Found = Dist2(body, c.m_Pos) < EnemyRadius * EnemyRadius;
+                return c.m_Found;
+            }, &ctx);
+            return ctx.m_Found;
+        }
+
+        void Report(std::uint32_t kind, const float pos[3], std::uint64_t stageRevision) {
+            Event e;
+            e.m_Scope.m_StageRevision = stageRevision;
+            e.m_Kind = kind;
+            std::memcpy(e.m_Pos, pos, sizeof(e.m_Pos));
+            e.m_Frame = s_Frames;
+            const bool queued = g_Outgoing.Push(e);
+            if (s_Logs++ < 40)
+                Logging.Log("[botw-coop] vuur : onze %s is ingeslagen op (%.1f, %.1f, %.1f), vuurhaard %s", Sources[kind],
+                    static_cast<double>(pos[0]), static_cast<double>(pos[1]), static_cast<double>(pos[2]),
+                    queued ? "gemeld" : "VERLOREN (wachtrij vol)");
+        }
+
         void Scan(std::uint64_t stageRevision) {
             for (Tracked& t : s_Tracked)
                 t.m_Seen = false;
@@ -121,16 +161,11 @@ namespace coop::fire {
                     continue;
                 /* Disparu : impact (ou sortie de la zone chargee, filtree par la distance). */
                 if (!t.m_Ours && t.m_Scans >= MinScans && Dist2(t.m_Pos, s_PlayerPos) <= AnnounceRadius * AnnounceRadius) {
-                    Event e;
-                    e.m_Scope.m_StageRevision = stageRevision;
-                    e.m_Kind = t.m_Kind;
-                    std::memcpy(e.m_Pos, t.m_Pos, sizeof(e.m_Pos));
-                    e.m_Frame = s_Frames;
-                    const bool queued = g_Outgoing.Push(e);
-                    if (s_Logs++ < 40)
-                        Logging.Log("[botw-coop] vuur : onze %s is verdwenen op (%.1f, %.1f, %.1f), vuurhaard %s", Sources[t.m_Kind],
-                            static_cast<double>(t.m_Pos[0]), static_cast<double>(t.m_Pos[1]), static_cast<double>(t.m_Pos[2]),
-                            queued ? "gemeld" : "VERLOREN (wachtrij vol)");
+                    Report(t.m_Kind, t.m_Pos, stageRevision);
+                    if (t.m_Kind == 0) {
+                        s_GoneArrows[s_NextGone].Reported(t.m_Actor, s_Frames);
+                        s_NextGone = (s_NextGone + 1) % 4;
+                    }
                 }
                 for (std::uintptr_t& a : s_Ours)
                     if (a == t.m_Actor)
@@ -172,6 +207,29 @@ namespace coop::fire {
                 }
             }
         }
+    }
+
+    void Announce(std::uintptr_t actor, const float pos[3], std::uint64_t stageRevision) {
+        if (!coop::config::g_FireSync)
+            return;
+        for (const auto& gone : s_GoneArrows)
+            if (gone.Known(actor, s_Frames))
+                return; /* verdween in de vlucht, en Scan zag dat eerder */
+        Tracked* slot = nullptr;
+        for (Tracked& t : s_Tracked) {
+            if (t.m_Actor == actor) {
+                slot = &t;
+                break;
+            }
+            if (t.m_Actor == 0 && slot == nullptr)
+                slot = &t;
+        }
+        if (slot != nullptr) { /* gemeld : zijn verdwijnen telt niet nog eens */
+            slot->m_Actor = actor;
+            slot->m_Kind = 0;
+            slot->m_Ours = true;
+        }
+        Report(0, pos, stageRevision);
     }
 
     void OnFrame() {
@@ -266,7 +324,12 @@ namespace coop::fire {
                     Logging.Log("[botw-coop] vuur : vuur van de partner vlak bij ons overgeslagen (elkaar raken uit)");
                 continue;
             }
-            const float at[3] = { in.m_Pos[0], in.m_Pos[1] + DropHeight, in.m_Pos[2] };
+            if (EnemyNear(in.m_Pos)) {
+                if (s_Logs++ < 40)
+                    Logging.Log("[botw-coop] vuur : vuur van de partner bij een vijand overgeslagen, zijn spel telt die schade al");
+                continue;
+            }
+            const float at[3] = { in.m_Pos[0], in.m_Pos[1] + (in.m_Kind == 0 ? ArrowDropHeight : DropHeight), in.m_Pos[2] };
             *slot = Pending {};
             const bool ok = coop::game::RequestCreateActor(FieldActor, at, slot->m_Handle);
             if (ok) {

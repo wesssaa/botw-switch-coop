@@ -7,6 +7,7 @@
 #include "notify.hpp"
 #include "quest_share_rules.hpp"
 #include "saves.hpp"
+#include "trade_description.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -129,6 +130,8 @@ namespace coop::quest_share {
             return true;
         }
 
+        void SaveOwed();
+
         void GiveWaiting(std::uint64_t now) {
             if (s_WaitingCount == 0 || now < s_NextGive || s_BeforeCount >= 0 || coop::saves::SaveBusy()
                     || coop::game::IsPouchTemporary())   /* wat je in de tas van een proef krijgt, ben je daarna kwijt */
@@ -148,10 +151,10 @@ namespace coop::quest_share {
                 s_Waiting[s_WaitingCount - 1] = first;
                 return;
             }
-            const char* shown = coop::config::ItemNameFor(coop::flags::Crc32(m.m_Name));
             const int got = rules::IsEquipment(m.m_Type) ? 1 : m.m_Count;
-            char msg[64];
-            std::snprintf(msg, sizeof(msg), Tr("Questbeloning: %s x%d", "Quest reward: %s x%d"), shown != nullptr ? shown : m.m_Name, got);
+            char what[128], msg[160];
+            coop::transfers::DescribeItem(what, sizeof(what), coop::notify::ItemName(m.m_Name), got, 0, 0, 0);
+            std::snprintf(msg, sizeof(msg), Tr("Questbeloning: %s", "Quest reward: %s"), what);
             coop::notify::Post(msg);
             Logging.Log("[botw-coop] quest : beloning %s x%d van %08x gekregen", m.m_Name, got, m.m_Flag);
             m.m_Count -= got;
@@ -159,6 +162,7 @@ namespace coop::quest_share {
                 return;
             s_WaitingCount--;
             std::memmove(&s_Waiting[0], &s_Waiting[1], sizeof(Msg) * s_WaitingCount);
+            SaveOwed();
         }
 
         /* Binnengekomen, nog zonder hun vlag : die wacht soms op een gesprek of op de zweefdoek. */
@@ -177,6 +181,37 @@ namespace coop::quest_share {
                 if (list[i] == key)
                     return true;
             return false;
+        }
+
+        /* Uit de geladen spelstand : nog te krijgen, de server stuurt ze bij zijn stand opnieuw (saves.hpp, ReadOwed). */
+        std::uint64_t s_Restored[coop::saves::MaxOwed];
+        int s_RestoredCount = 0;
+        bool s_LoadPending = false;      /* save gelezen, de wereld ervan nog niet geladen */
+        bool s_ReadOwed = false;
+
+        /* Voor de volgende save : wat er nog aan moet komen (s_Taken : is er al) en wat op plek wacht. */
+        void SaveOwed() {
+            if (s_LoadPending)
+                return;
+            std::uint64_t keys[coop::saves::MaxOwed];
+            int count = 0;
+            for (int i = 0; i < s_RestoredCount && count < coop::saves::MaxOwed; i++)
+                if (!Has(s_Taken, MaxTaken, s_Restored[i]))
+                    keys[count++] = s_Restored[i];
+            for (int i = 0; i < s_WaitingCount && count < coop::saves::MaxOwed; i++)
+                keys[count++] = KeyOf(s_Waiting[i]);
+            coop::saves::SetOwed(keys, count);
+        }
+
+        /* Van een stap uit de geladen spelstand alleen wat er nog miste ; de rest zat al in de tas. */
+        bool AlreadyGiven(const Msg& m) {
+            bool restored = false;
+            for (int i = 0; i < s_RestoredCount; i++) {
+                if (s_Restored[i] == KeyOf(m))
+                    return false;
+                restored = restored || static_cast<std::uint32_t>(s_Restored[i] >> 32) == m.m_Flag;
+            }
+            return restored;
         }
 
         bool IsAwaited(std::uint32_t flag) {
@@ -207,6 +242,7 @@ namespace coop::quest_share {
             if (!s_Match)
                 return;
             s_Match = false;
+            bool added = false;
             for (Msg& m : s_Early) {
                 if (m.m_Flag == 0 || !IsAwaited(m.m_Flag))
                     continue;
@@ -214,13 +250,16 @@ namespace coop::quest_share {
                     s_Match = true;
                     return;
                 }
-                if (!Has(s_Taken, MaxTaken, KeyOf(m))) {
+                if (!Has(s_Taken, MaxTaken, KeyOf(m)) && !AlreadyGiven(m)) {
                     s_Taken[s_TakenNext] = KeyOf(m);
                     s_TakenNext = (s_TakenNext + 1) % MaxTaken;
                     s_Waiting[s_WaitingCount++] = m;
+                    added = true;
                 }
                 m = Msg {};
             }
+            if (added)
+                SaveOwed();
         }
     }
 
@@ -248,11 +287,24 @@ namespace coop::quest_share {
             s_WaitingCount = 0;
             std::memset(s_Awaiting, 0, sizeof(s_Awaiting));
             std::memset(s_Taken, 0, sizeof(s_Taken));
+            s_RestoredCount = 0;
+            s_LoadPending = true;
+            s_ReadOwed = false;
             s_BeforeCount = -1;   /* de tas van voor het laden zegt niets meer */
             s_Step = 0;
         }
+        if (!coop::game::IsWorldReady())
+            s_ReadOwed = s_LoadPending;
         if (!coop::game::IsWorldReady() || !coop::config::g_ShareRewards)
             return;
+        if (s_ReadOwed) {
+            s_ReadOwed = s_LoadPending = false;
+            s_RestoredCount = coop::saves::ReadOwed(s_Restored);
+            for (int i = 0; i < s_RestoredCount; i++)
+                OnRemoteStep(static_cast<std::uint32_t>(s_Restored[i] >> 32));
+            if (s_RestoredCount > 0)
+                Logging.Log("[botw-coop] quest : %d beloningen uit deze save wachten nog op plek in de tas", s_RestoredCount);
+        }
         const std::uint64_t now = coop::clock::NowMs();
         Watch(now);
         TakeIncoming();

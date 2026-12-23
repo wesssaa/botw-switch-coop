@@ -1,7 +1,7 @@
 namespace BotwCoopLauncher;
 
 /// <summary>
-/// Taal van de launcher: Nederlands (standaard) of Engels. Gekozen met de NL/EN-schakelaar onderaan het venster en
+/// Taal van de launcher: Engels als hij voor het eerst opent, of Nederlands. Gekozen met de taalschakelaar onderaan het venster en
 /// bewaard in launcher.json (Settings.Language). Elke tekst staat er in beide talen: L.T("Nederlands", "English").
 /// </summary>
 static class L

@@ -19,7 +19,8 @@ namespace coop::mail {
         struct Line {
             char m_Text[LineSize + 24];
         };
-        coop::flags::Queue<Line, 32> s_In;             /* netwerkdraad -> speldraad */
+        /* De relay stuurt er tot 64 tegelijk (MAIL_WINDOW), en na opnieuw verbinden nog eens, ook als het spel net laadt. */
+        coop::flags::Queue<Line, 160> s_In;            /* netwerkdraad -> speldraad */
         coop::flags::Queue<std::uint64_t, 256> s_Acks; /* speldraad -> netwerkdraad */
         std::atomic<bool> s_Dropped { false };         /* iets paste niet : pas na opnieuw verbinden komt het terug */
 

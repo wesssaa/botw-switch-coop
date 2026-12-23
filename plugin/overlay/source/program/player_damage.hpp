@@ -18,7 +18,7 @@ namespace coop::player_damage {
     inline std::atomic<std::uintptr_t> g_Harmless[MaxHarmless] {};
 
     /* Bommen van de partner in onze wereld (bombs.cpp, elk beeld ; 0 = leeg) : raken ons niet als elkaar raken uit staat. */
-    inline constexpr int MaxPartnerBombs = 16;
+    inline constexpr int MaxPartnerBombs = 20;
     inline std::atomic<std::uintptr_t> g_PartnerBombs[MaxPartnerBombs] {};
 
     /* Haak op de PlayerDamageManager-calc (1.9.0). Alleen aanroepen als game::IsSupported(). */

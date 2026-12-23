@@ -67,4 +67,41 @@ static_assert(DistanceIs(999, DirectionIndex(180), false, "999 m Z"));
 static_assert(DistanceIs(1450, DirectionIndex(225), false, "1,5 km ZW"));
 static_assert(DistanceIs(1450, DirectionIndex(225), true, "1.5 km SW"));
 
+namespace {
+
+    constexpr bool NameIs(const char* utf8, const char16_t* expected) {
+        char16_t out[NameChars + 1] = {};
+        const int len = PartnerName(utf8, out);
+        return out[len] == 0 && len <= NameChars && SameU16(out, expected);
+    }
+
+}
+
+static_assert(NameIs("Testmaat", u"Testmaat"));
+static_assert(NameIs("Zoë & José-Müller", u"Zoë & José-Müll…"));
+static_assert(NameIs("ABCDEFGHIJKLMNOP", u"ABCDEFGHIJKLMNOP"));
+static_assert(NameIs("ABCDEFGHIJKLMNOPQ", u"ABCDEFGHIJKLMNO…"));
+static_assert(NameIs("ABCDEFGHIJKLMN OPQ", u"ABCDEFGHIJKLMN…"));
+static_assert(NameIs("ABCDEFGHIJKLMNO PQ", u"ABCDEFGHIJKLMNO…"));
+static_assert(NameIs("ABCDEFGHIJKLMNOP   ", u"ABCDEFGHIJKLMNOP"));
+static_assert(NameIs("  a \xC2\xA0 b  ", u"a b"));
+static_assert(NameIs("Łukasz Åström", u"Lukasz Aström"));
+static_assert(NameIs("Žižek Ţőž ſ", u"Zizek Toz s"));
+static_assert(NameIs("Ýŷÿ Þór Æsir", u"Yyy Thór AEsir"));
+static_assert(NameIs("Юрий Ёж", u"Yuriy Yozh"));
+static_assert(NameIs("🔥Pro🔥Gamer🔥", u"ProGamer"));
+static_assert(NameIs("Ｗｉｄｅ　１", u"Wide 1"));
+static_assert(NameIs("e\xCC\x81" "a", u"ea"));
+static_assert(NameIs("🔥👑", u""));
+static_assert(NameIs("ゼルダ", u""));
+static_assert(NameIs("...", u""));
+static_assert(NameIs("…", u""));
+static_assert(NameIs("", u""));
+/* Kapotte UTF-8, ook afgebroken op de laatste byte (Name() kapt na 39 bytes af). */
+static_assert(NameIs("ab\xF0\x9F\x94", u"ab"));
+static_assert(NameIs("ab\xC3", u"ab"));
+static_assert(NameIs("\xFF\x80 ok\xE2\x82x", u"okx"));
+/* Tabel van U+0100..U+017F is even lang als het bereik. */
+static_assert(NameIs("Āſ", u"As"));
+
 int main() { return 0; }

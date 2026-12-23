@@ -60,8 +60,8 @@ static class Net
                 L.T("De server laat even geen nieuwe aanvragen toe. Wacht een paar minuten.", "The server does not accept new requests right now. Wait a few minutes."),
             HttpRequestException { StatusCode: { } code } => L.T($"De server gaf een fout ({(int)code}).", $"The server returned an error ({(int)code})."),
             HttpRequestException or OperationCanceledException => L.T("Geen verbinding met de server. Controleer je internet.", "No connection to the server. Check your internet."),
-            UnauthorizedAccessException => L.T("Windows laat de launcher in deze map geen bestanden schrijven. Sluit programma's die de map gebruiken, of zet de map op een gewone plek, zoals Documenten.",
-                "Windows does not let the launcher write files in this folder. Close programs that use the folder, or move the folder to a normal place such as Documents."),
+            UnauthorizedAccessException => L.T("Windows laat de launcher in deze map geen bestanden schrijven. Sluit programma's die de map gebruiken, of zet de map op een gewone plek, bijvoorbeeld C:\\BOTW Coop.",
+                "Windows does not let the launcher write files in this folder. Close programs that use the folder, or move the folder to a normal place, for example C:\\BOTW Coop."),
             _ => e.Message,
         };
     }

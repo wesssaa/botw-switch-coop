@@ -11,36 +11,21 @@
  *
  * Une ligne par reglage, "cle=valeur". Reglage reconnu :
  *   relay=a.b.c.d:47800     adresse IPv4 et port du relais
- *   enemy_pos=0                  coupe le partage de la position des ennemis (actif par defaut)
- *   puzzle_pos=0                 coupe le partage de la position des objets d'enigme (actif par defaut)
- *   fire=0                       coupe le partage des departs de feu (actif par defaut)
- *   ice=0                        coupe le partage des piliers de glace de Cryonis (actif par defaut)
- *   switch=0                     coupe le partage des interrupteurs au sol (actif par defaut)
- *   vanish=0                     coupe le partage des objets detruits (actif par defaut)
- *   trees=0                      omgehakte bomen niet delen (standaard aan)
- *   raft=0|1                     vlotten delen (standaard uit, in de testbouw aan)
- *   rune_share=0                Magnesis en Stasis van de partner niet meedoen (rune_share.hpp ; standaard wel)
- *   partner_enemy_safe=0         een vijand die alleen boos is op de partner mag onze Link hier toch raken (standaard niet)
  *   enemy_anim=0|1|2             animations des ennemis (voir g_EnemyAnim)
- *   enemy_copies=0               geen kopie van een kaartvijand die alleen bij de partner bestaat (standaard wel)
- *   night_enemies=1              skeletten en Yiga zonder kaartnummer delen (standaard uit, nog niet getest)
- *   cutscene=0                   coupe les cinematiques partagees ; cutscene_range=<metres> (50 par defaut)
  *   dialogue=0|1|2               conversations de PNJ : individuelles, invitation, partagees (2 par defaut)
- *   beast_rotate=0               coupe le partage de l'inclinaison des Creatures divines
+ *   cutscene_range=<metres>    afstand waarop een filmpje samen speelt (50 par defaut)
  *   partner_range=<metres>       distance de creation du Link du partenaire (500 par defaut)
- *   cutscene_tp=0                le partenaire trop loin ne rejoint pas le joueur pour une cinematique
- *   rewards=0                    pas d'embleme ni de competence donnes a la reception de la progression
  *   share_groups=1,2,5,6,8       groupes de drapeaux partages (liste blanche, voir plus bas) ;
  *                                4 = coffres (jamais partages : un coffre chacun, 2026-12-22), 6 = Koroks,
  *                                7 = receptacles de coeur (inactif : un chacun)
- *   revive=0                     coupe le sauvetage par le partenaire (actif par defaut)
  *   revive_delay=120             secondes entre deux sauvetages par le partenaire
- *   far_jump=0                   geen sprong naar een partner op 250 tot 1100 m, alleen reizen (warp.cpp ; standaard 1)
  *   meal_share=1                 partage les repas (coupe par defaut)
  *   partner_hud_ingame=0         de partner niet in het spel tonen (pauzemenu, minimap, levensbalk ; standaard 1)
  *   password=texte               mot de passe de la session, le meme que relay.py --password
  *                                (63 caracteres au plus, sans espace)
  * Sans fichier : 127.0.0.1:47800.
+ *
+ * Samen-functies (vijanden, vuur, bomen, vlotten, runes, filmpjes, redden...) staan altijd aan en hebben geen regel meer.
  *
  * Liste blanche des drapeaux : content:/botw-coop/sync-flags.bin, generee a l'installation
  * depuis la RomFS de l'utilisateur (tools/build_sync_flags.py). Groupes : 1 progression
@@ -50,44 +35,39 @@
 namespace coop::config {
 
     /* Partage de la position des ennemis (NOTES 5.25) : non essaye en combat reel, d'ou l'interrupteur. */
-    inline bool g_EnemyPos = true;
+    inline constexpr bool g_EnemyPos = true;
     /* Vijand die alleen boos is op de partner : zijn kopie hier raakt en beschiet onze Link niet (enemy_life.cpp). */
-    inline bool g_PartnerEnemySafe = true;
+    inline constexpr bool g_PartnerEnemySafe = true;
     /* NOTES 6.23 : position des objets mobiles des sanctuaires et Creatures divines (DgnObj_/FldObj_ a corps dynamique),
-       par le meme partage que les ennemis (puzzle_pos=0 pour le couper). */
-    inline bool g_PuzzlePos = true;
-    /* NOTES 6.24 : departs de feu partages (projectiles de feu -> champ de feu chez l'autre ; fire=0 pour le couper). */
-    inline bool g_FireSync = true;
-    /* Zelfgelegde kampvuren gedeeld (campfire.hpp ; fires_placed=1 zet het aan). Nog niet in het spel gezien : uit. */
-    inline bool g_PlacedFireSync = false;
-    /* NOTES 6.25 : piliers de glace de Cryonis partages (ice=0 pour le couper). */
-    inline bool g_IceSync = true;
-    inline bool g_RuneShare = true;
-    /* NOTES 6.27 : interrupteurs au sol partages (switch=0 pour le couper). */
-    inline bool g_SwitchSync = true;
-    /* NOTES 6.28 : objets de carte detruits partages (vanish=0 pour le couper). */
-    inline bool g_VanishSync = true;
-    /* Omgehakte bomen gedeeld (trees.hpp ; trees=0 zet het uit). */
-    inline bool g_TreeSync = true;
-    /* De boom van de ander valt hier om, met stam en stronk ; tree_fall=0 : hij verdwijnt gewoon. */
-    inline bool g_TreeFall = true;
-    /* Vlotten gedeeld (enemy_life.cpp, UpdateRaft). Het bijsturen van een vlot met zeil is nog niet in het spel gezien :
-       alleen in de testbouw standaard aan, anders raft=1. */
-#ifdef COOP_TEST_KIT
-    inline bool g_RaftSync = true;
-#else
-    inline bool g_RaftSync = false;
-#endif
-    /* NOTES 6.29 : torches d'enigme allumees partagees (torch=0 pour le couper). */
-    inline bool g_TorchSync = true;
-    /* NOTES 6.31 : labyrinthes gyroscopiques partages (gyro=0 pour le couper). */
-    inline bool g_GyroSync = true;
-    /* NOTES 6.35 : interrupteurs a IA On/Off partages, cristaux, cibles, minuteries (switch_ai=0 pour le couper). */
-    inline bool g_SwitchAiSync = true;
-    /* Vijanden zonder kaartnummer gedeeld (night_enemies.hpp). Uit tot de proef in het spel goed is. */
-    inline bool g_NightEnemies = false;
+       par le meme partage que les ennemis. */
+    inline constexpr bool g_PuzzlePos = true;
+    /* NOTES 6.24 : departs de feu partages (projectiles de feu -> champ de feu chez l'autre). */
+    inline constexpr bool g_FireSync = true;
+    /* Zelfgelegde kampvuren gedeeld (campfire.hpp). Nog niet in het spel gezien. */
+    inline constexpr bool g_PlacedFireSync = true;
+    /* NOTES 6.25 : piliers de glace de Cryonis partages. */
+    inline constexpr bool g_IceSync = true;
+    inline constexpr bool g_RuneShare = true;
+    /* NOTES 6.27 : interrupteurs au sol partages. */
+    inline constexpr bool g_SwitchSync = true;
+    /* NOTES 6.28 : objets de carte detruits partages. */
+    inline constexpr bool g_VanishSync = true;
+    /* Omgehakte bomen gedeeld (trees.hpp). */
+    inline constexpr bool g_TreeSync = true;
+    /* De boom van de ander valt hier om, met stam en stronk. */
+    inline constexpr bool g_TreeFall = true;
+    /* Gemaaid gras, kleine bomen en brandend gras gedeeld (grass.hpp). Nog niet in het spel gezien. */
+    inline constexpr bool g_GrassSync = true;
+    /* Vlotten gedeeld (enemy_life.cpp, UpdateRaft). Het bijsturen van een vlot met zeil is nog niet in het spel gezien. */
+    inline constexpr bool g_RaftSync = true;
+    /* NOTES 6.29 : torches d'enigme allumees partagees. */
+    inline constexpr bool g_TorchSync = true;
+    /* NOTES 6.31 : labyrinthes gyroscopiques partages. */
+    inline constexpr bool g_GyroSync = true;
+    /* NOTES 6.35 : interrupteurs a IA On/Off partages, cristaux, cibles, minuteries. */
+    inline constexpr bool g_SwitchAiSync = true;
     /* Kaartvijand die alleen bij de partner bestaat : kopie bij ons (enemy_presence.hpp). */
-    inline bool g_EnemyCopies = true;
+    inline constexpr bool g_EnemyCopies = true;
 
     /*
      * Animations des ennemis (message EAS, NOTES 5.56) : 0 = rien ; 1 = celui qui fait foi annonce
@@ -101,15 +81,15 @@ namespace coop::config {
 
     /* Cinematiques partagees (cutscene.cpp, NOTES 5.58) : rejouees chez le partenaire a moins de
        g_CutsceneRangeM metres (choix, pas une mesure), sinon un bandeau. */
-    inline bool g_Cutscene = true;
+    inline constexpr bool g_Cutscene = true;
 
     /* Conversations de PNJ (dialogue.cpp) : 0 individuelles (rien n'est annonce), 1 invitation, 2 partagees.
        Premiere etape (1 et 2) : le partenaire voit dans le bandeau a quel PNJ l'autre parle ; aucun evenement
        natif n'est rejoue chez lui. dialogue=<0|1|2> dans botw-coop.txt, ecrit par le lanceur. */
     inline unsigned g_Dialogue = 2;
 
-    /* Inclinaison des Creatures divines partagee (beast_rotate.cpp, NOTES 5.84). beast_rotate=0 la coupe. */
-    inline bool g_BeastRotate = true;
+    /* Inclinaison des Creatures divines partagee (beast_rotate.cpp, NOTES 5.84). */
+    inline constexpr bool g_BeastRotate = true;
     /* Synchronisation indexee de la Bete. Option de test disponible dans le module de production. */
 #ifdef COOP_TEST_RUTA
     inline bool g_BeastEyes = true;
@@ -134,19 +114,19 @@ namespace coop::config {
     inline bool g_PartnerHide = true;
     inline int g_CutsceneRangeM = 50;
     /* Partenaire trop loin pour une cinematique : il rejoint le joueur (teleportation ou voyage) puis la voit. */
-    inline bool g_CutsceneTeleport = true;
+    inline constexpr bool g_CutsceneTeleport = true;
     /* Creatures divines : bandeau quand le partenaire y entre ; maintien du stick gauche = y entrer aussi
-       (warp.cpp). beast_invite=0 coupe le bandeau (le maintien du stick reste possible). */
-    inline bool g_BeastInvite = true;
+       (warp.cpp). */
+    inline constexpr bool g_BeastInvite = true;
 
     /* Recompenses pour les deux (embleme du triomphe, competence du Prodige) quand la progression
-       du partenaire arrive ; rewards=0 les coupe. */
-    inline bool g_ShareRewards = true;
+       du partenaire arrive. */
+    inline constexpr bool g_ShareRewards = true;
 
     /* Sauvetage par le partenaire (revive.cpp, NOTES 5.37) : a la mort, si ni fee ni Grace de Mipha
        ne sauvent Link et que le partenaire est connecte et vivant, ou qu'il soit, Link repart avec 3 cœurs. Le sauveur
        attend ensuite 120 s (compte par le relais ; g_ReviveDelayS seulement avec un relais plus ancien). */
-    inline bool g_Revive = true;
+    inline constexpr bool g_Revive = true;
 
     /* Repas partages (status.cpp, NOTES 5.39) : un repas mange par l'un soigne aussi l'autre. Standaard uit (meal_share=1 zet het aan). */
     inline bool g_Meal = false;
@@ -154,22 +134,22 @@ namespace coop::config {
        Standaard uit : dan alleen in het logboek (notify::TagExtra). */
     inline bool g_ExtraMessages = false;
     /* Partenaire montre sur la carte par un tampon (map_marker.hpp). */
-    inline bool g_Map = true;
+    inline constexpr bool g_Map = true;
     /* minimap_edge= : afstand (m) waarop de partner als punt aan de rand van de minimap blijft staan. */
     inline int g_MinimapEdgeM = 152; /* punt op de rand van de minimap (gemeten 21-12-2026 : midden 5 px binnen de rand ; vanaf ~158 m tekent het spel de stempel niet meer) */
     /* starter_kit=1 : startpakket eenmalig per save (gear.cpp). Standaard uit. */
     inline bool g_StarterKit = false;
-    /* share_map=0 : ne pas partager tampons et punaises de la carte (map_share.hpp). */
-    inline bool g_MapShare = true;
+    /* Tampons et punaises de la carte partages (map_share.hpp). */
+    inline constexpr bool g_MapShare = true;
     /* share_armor=0 : kleding die de een krijgt, niet ook aan de ander geven (item_share.hpp). Standaard aan. */
     inline bool g_ShareArmor = true;
     /* Unieke sleutelvoorwerpen voor allebei (item_share_rules.hpp). */
-    inline bool g_ShareKeyItems = true;
+    inline constexpr bool g_ShareKeyItems = true;
     /* tp_consent=0 : linker stick lang ingedrukt teleporteert meteen, zonder de ander te vragen (tpa.hpp). Standaard 1. */
     inline bool g_TpConsent = true;
     /* Partner op 250 tot 1100 m -> een sprong recht naar hem toe, met Link vastgehouden tot de grond geladen is
-       (warp.cpp). Nog niet gemeten in het spel ; far_jump=0 zet hem uit. */
-    inline bool g_FarJump = true;
+       (warp.cpp). Nog niet gemeten in het spel. */
+    inline constexpr bool g_FarJump = true;
     /* partner_hud_ingame=0 : de partner niet in het spel zelf tonen (pauzemenu, minimap, levensbalk boven zijn Link ;
        partner_ui.hpp). Standaard aan. Geschreven door de netwerkdraad bij het lezen, gelezen door de schermen. */
     inline std::atomic<bool> g_PartnerHudInGame { true };
@@ -197,6 +177,8 @@ namespace coop::config {
 
     /* Groupe d'un drapeau dans la liste blanche (0 : absent). Recherche par dichotomie. */
     int SyncFlagGroup(std::uint32_t hash);
+    /* De vlaggen van een groep ; geeft het aantal in de lijst (kan meer zijn dan max). */
+    int SyncFlagsOfGroup(int group, std::uint32_t* out, int max);
 
     /* Drapeau a partager : present dans la liste blanche et dans un groupe actif. */
     inline bool SyncFlagEnabled(std::uint32_t hash) {

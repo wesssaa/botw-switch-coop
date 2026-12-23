@@ -8,10 +8,12 @@
 #ifdef COOP_TEST_HIT_TRACE
 #include "anim_state.hpp"
 #endif
+#include "bombs.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "log_budget.hpp"
 #include "loot_rules.hpp"
 #include "player_damage.hpp"
 #include "presence_rules.hpp"
@@ -51,6 +53,7 @@ namespace coop::enemy_life {
             bool          m_DeadSaved = false; /* uit de opgeslagen stand van de server */
             std::uint64_t m_RemoveAtUs = 0; /* dan de levende kopie weghalen, 0 = nog niet gezien */
             std::uint32_t m_LifeId = 0;     /* acteur waarvan m_LastLife is */
+            std::uint32_t m_Blast = 0;      /* laatste ontploffing van de partner die wij hier niet telden (bombs.hpp) */
 
             /* Position : derniere matrice recue d'un autre joueur, et ce qu'on a envoye. */
             float         m_RemoteMtx[12] = {};
@@ -511,8 +514,11 @@ namespace coop::enemy_life {
         /* Vijand zonder kaartnummer : dat van de nachtvijanden, of van een kopie van een kaartvijand van de partner. */
         std::uintptr_t s_NightActor = 0; /* laatste nachtvijand : die ruimt night_enemies.cpp zelf op */
         bool Numbered(coop::game::ActorInfo& info) {
-            if (!coop::night_enemies::Number(info))
+            if (!coop::night_enemies::Number(info)) {
+                if (s_NightActor == info.m_Actor)
+                    s_NightActor = 0; /* zijn adres is nu van een andere vijand */
                 return coop::enemy_presence::Number(info);
+            }
             s_NightActor = info.m_Actor;
             return true;
         }
@@ -703,6 +709,20 @@ namespace coop::enemy_life {
                 coop::cutscene::NoteWorldChange(false);
             if (bothLoot && e->m_LastLife > 0 && life <= 0 && StartDying(info, 0))
                 Logging.Log("[botw-coop] buit : %s %08x door ons verslagen, hier gewone buit", info.m_Name, info.m_HashId);
+            /* Bom van de partner : zijn wereld meldt het nieuwe leven al, meestal voor onze kopie ontploft. Die telde dan nog een
+               keer. Een keer per bom, zodat een klap van onze speler even later gewoon telt. */
+            if (life > 0 && life < e->m_LastLife) {
+                const auto blast = coop::bombs::FromPartnerBlast(info.m_Pos, nullptr);
+                if (blast != 0 && blast != e->m_Blast) {
+                    e->m_Blast = blast;
+                    static coop::log_budget::Budget s_BlastLogs { 40 };
+                    if (s_BlastLogs.Allow())
+                        Logging.Log("[botw-coop] vijandleven : %s %08x %d -> %d door de kopie van een bom van de partner, hier niet geteld",
+                            info.m_Name, info.m_HashId, e->m_LastLife, life);
+                    std::memcpy(reinterpret_cast<void*>(lifePtr), &e->m_LastLife, sizeof(e->m_LastLife));
+                    return false;
+                }
+            }
             if (e->m_LastLife >= 0 && life < e->m_LastLife) {
                 e->m_OurHitUs = coop::clock::NowUs();
                 if (life <= 0) {
@@ -805,6 +825,23 @@ namespace coop::enemy_life {
             if (s_LooseLogs++ < 120)
                 Logging.Log("[botw-coop] los voorwerp : %s %08x %s op (%.1f, %.1f, %.1f)", info.m_Name, info.m_HashId, what,
                     static_cast<double>(info.m_Pos[0]), static_cast<double>(info.m_Pos[1]), static_cast<double>(info.m_Pos[2]));
+        }
+
+        /* NoteRuneMoved : voorwerpen die op hun plaats in de tabel wachten. */
+        struct RuneMoved {
+            std::uint32_t m_Hash = 0;
+            std::uint64_t m_Frame = 0;
+        };
+        RuneMoved s_RuneMoved[4];
+
+        bool TakeRuneMoved(std::uint32_t hash) {
+            for (RuneMoved& r : s_RuneMoved)
+                if (r.m_Hash == hash) {
+                    const bool recent = s_Frames - r.m_Frame <= LooseGoneFrames;
+                    r = {};
+                    return recent;
+                }
+            return false;
         }
 
         /* Nog niet gevolgd voorwerp : waar als het van zijn plek is sinds wij het zagen. */
@@ -923,7 +960,8 @@ namespace coop::enemy_life {
             }
             if (e == nullptr) {
                 const bool raft = coop::puzzle_names::IsRaft(info.m_Name);
-                if (Distance(info.m_Pos, s_PlayerPos) > PuzzleRadius || !(raft ? OnThisRaft(info) : LooseMoved(info)))
+                if ((raft || !TakeRuneMoved(info.m_HashId)) /* Stasis schiet het ook verder weg dan 40 m */
+                    && (Distance(info.m_Pos, s_PlayerPos) > PuzzleRadius || !(raft ? OnThisRaft(info) : LooseMoved(info))))
                     return false;
                 e = Find(info.m_HashId, true);
                 if (!raft) /* vlot : UpdateRaft */
@@ -1490,6 +1528,8 @@ namespace coop::enemy_life {
                 continue;
             if (sm.m_Slot < 0 || sm.m_Slot >= SeqSlots)
                 continue;
+            if (sm.m_Slot == 0)
+                coop::night_enemies::NoteSequence(sm.m_Hash, sm.m_Name);
             Entry* e = Find(sm.m_Hash, !coop::night_enemies::KnownWithoutActor(sm.m_Hash));
             if (e == nullptr)
                 continue;
@@ -1716,7 +1756,7 @@ namespace coop::enemy_life {
         if (PositionFresh(e->m_LeaseAtUs))
             view.m_Leader = e->m_LeaseOwner;
         else if (PositionFresh(e->m_RemoteDistAtUs))
-            view.m_Leader = e->m_Following ? e->m_RemoteFrom : coop::session::g_LocalId;
+            view.m_Leader = e->m_Following ? e->m_RemoteFrom : coop::session::g_LocalId.load();
         return view;
     }
 
@@ -1732,6 +1772,32 @@ namespace coop::enemy_life {
             return true;
         const Entry* e = Find(hashId, false);
         return e != nullptr && e->m_Following;
+    }
+
+    bool IsFighting(std::uint32_t hashId) {
+        const Entry* e = hashId != 0 ? Find(hashId, false) : nullptr;
+        if (e != nullptr && e->m_Following && coop::aggro_rules::IsFightSequence(e->m_RemoteSeq[0]))
+            return true;
+        const Tracked* t = hashId != 0 ? TrackedByHash(hashId) : nullptr;
+        if (t == nullptr || Gone(*t))
+            return false;
+        char name[SeqBox::Words * 8];
+        std::uint32_t count = 0;
+        const SeqBox& box = t->m_Following.load(std::memory_order_relaxed) ? t->m_Want[0] : t->m_Seq[0];
+        return box.Read(name, count) && count != 0 && coop::aggro_rules::IsFightSequence(name);
+    }
+
+    void NoteRuneMoved(std::uint32_t hashId) {
+        RuneMoved* slot = &s_RuneMoved[0];
+        for (RuneMoved& r : s_RuneMoved) {
+            if (r.m_Hash == hashId) {
+                slot = &r;
+                break;
+            }
+            if (r.m_Frame < slot->m_Frame)
+                slot = &r;
+        }
+        *slot = { hashId, s_Frames };
     }
 
     void Forget(std::uint32_t hashId) {

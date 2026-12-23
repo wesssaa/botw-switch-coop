@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "leftovers.hpp"
+#include "log_budget.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -121,9 +122,9 @@ namespace coop::ice {
 
         std::uint64_t s_Frames = 0;
         float s_PlayerPos[3] = {};
-        int s_Logs = 0;
+        coop::log_budget::Budget s_Logs { 60 };
 
-        bool Log() { return s_Logs++ < 60; }
+        bool Log() { return s_Logs.Allow(); }
 
         void BreakOwned(int s, const coop::session::SpatialScope& scope, std::uint64_t now) {
             Shatter request;

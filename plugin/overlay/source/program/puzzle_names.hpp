@@ -57,6 +57,52 @@ namespace coop::puzzle_names {
         for (const char* n : Names)
             if (std::strcmp(name, n) == 0)
                 return true;
+        /* Doornranken, oude tonnen, bomvaten, houten schilden en rotsdeksels in de open wereld : geen eigen spelvlag. */
+        static constexpr const char* Prefixes[] = {
+            "Obj_Plant_IvyBurn", "Obj_BarrelOld", "BarrelBomb", "Obj_ShieldFenceWood", "Obj_RockCover",
+        };
+        for (const char* p : Prefixes)
+            if (std::strncmp(name, p, std::strlen(p)) == 0)
+                return true;
+        /* Borden in dorpen ; "Sighboard" staat zo in het spel. */
+        return std::strncmp(name, "TwnObj", 6) == 0
+            && (std::strstr(name, "ignboard") != nullptr || std::strstr(name, "Sighboard") != nullptr || std::strstr(name, "GuidePost") != nullptr);
+    }
+
+    /*
+     * Nooit weghalen omdat het bij de ander weg is : wat bij een Korok-puzzel hoort, en de bollen van raadsels en opdrachten
+     * (DgnObj_AncientBall_*, FldObj_NakedIslandBall_* ...). Die gaan niet kapot ; valt er een in de afgrond, dan zet elk spel zijn
+     * eigen bol terug. Zonder bol is het raadsel niet meer op te lossen. Een ballon (Balloon) kan wel kapot.
+     */
+    inline bool IsPersonal(const char* name) {
+        if (std::strstr(name, "Korok") != nullptr)
+            return true;
+        const char* ball = std::strstr(name, "Ball");
+        return ball != nullptr && std::strncmp(ball, "Balloon", 7) != 0;
+    }
+
+    /*
+     * Struiken, varens en bloemen van de kaart. Er staan er heel veel en ze groeien gewoon terug : wel weg bij de ander, maar niet
+     * onthouden. Niet Obj_FlowerWhite_A (het bloemperk van een opdracht : wie erop trapt krijgt straf) en niets van de Koroks.
+     */
+    inline bool IsPlant(const char* name) {
+        if (std::strstr(name, "Korok") != nullptr || std::strstr(name, "IvyBurn") != nullptr || std::strcmp(name, "Obj_FlowerWhite_A") == 0)
+            return false;
+        return std::strncmp(name, "Obj_Plant", 9) == 0 || std::strncmp(name, "Obj_Flower", 10) == 0
+            || std::strncmp(name, "Plant_Fern", 10) == 0;
+    }
+
+    /* Bomen zonder stronk en stam (ActorInfo 1.9.0) : trees.cpp ziet ze niet omgaan, ze verdwijnen gewoon als ze kapot zijn. */
+    inline bool IsTreeWithoutStump(const char* name) {
+        if (std::strncmp(name, "Obj_Tree", 8) != 0)
+            return false;
+        static constexpr const char* Parts[] = {
+            "Low_", "Mini_", "_LL", "Broadleaf_A_SS", "Broadleaf_B_L", "Ghost_A_01", "Ghost_A_02", "Ghost_A_04", "Burned_A_02",
+            "Snowberry", "Cherry", "UmeTree", "Baobab",
+        };
+        for (const char* p : Parts)
+            if (std::strstr(name, p) != nullptr)
+                return true;
         return false;
     }
 

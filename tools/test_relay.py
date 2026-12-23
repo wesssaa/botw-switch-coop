@@ -11,12 +11,14 @@ import atexit
 import json
 import os
 import random
+import runpy
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # De relay draait uit een eigen kopie : een git-merge of virusscan die relay.py tijdens de test even weghaalt of
@@ -124,22 +126,24 @@ class Fake:
 
 def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_stdin=False):
     command = [sys.executable, "-u"]
-    if limits is not None or accept_error:
-        # Bornes reduites dans le processus d'essai seulement, sans option publique supplementaire.
-        setup = "import runpy, sys\nns = runpy.run_path(sys.argv.pop(1))\n"
-        if limits is not None:
-            setup += f"ns['main'].__globals__.update({limits!r})\n"
-        if accept_error:
-            setup += ("import socket\n"
-                      "class FlakySocket(socket.socket):\n"
-                      "    failed = False\n"
-                      "    def accept(self):\n"
-                      "        if not FlakySocket.failed:\n"
-                      "            FlakySocket.failed = True\n"
-                      "            raise OSError('accept simule')\n"
-                      "        return super().accept()\n"
-                      "socket.socket = FlakySocket\n")
-        command += ["-c", setup + "sys.exit(ns['main']())"]
+    # De nepspelers sturen maar af en toe een plek. Op een volle pc zit er soms meer dan 3 s tussen, dan staat een speler voor
+    # de relay in geen enkele scene en stopt de reeks. Een test die het verlopen zelf bekijkt, geeft de echte 3.0 mee.
+    limits = {"SCENE_POSE_LIFETIME": 30.0, **(limits or {})}
+    # Bornes reduites dans le processus d'essai seulement, sans option publique supplementaire.
+    # De map van de relay hoort in het zoekpad, zoals bij gewoon starten : anders vindt hij relay_ruta.py niet.
+    setup = "import os, runpy, sys\nsys.path[0] = os.path.dirname(sys.argv[1])\nns = runpy.run_path(sys.argv.pop(1))\n"
+    setup += f"ns['main'].__globals__.update({limits!r})\n"
+    if accept_error:
+        setup += ("import socket\n"
+                  "class FlakySocket(socket.socket):\n"
+                  "    failed = False\n"
+                  "    def accept(self):\n"
+                  "        if not FlakySocket.failed:\n"
+                  "            FlakySocket.failed = True\n"
+                  "            raise OSError('accept simule')\n"
+                  "        return super().accept()\n"
+                  "socket.socket = FlakySocket\n")
+    command += ["-c", setup + "sys.exit(ns['main']())"]
     command += [os.path.join(RUN, "relay.py"), "--port", str(port)]
     if state is not None:
         command += ["--state", state]
@@ -150,7 +154,7 @@ def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_s
     errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE if shutdown_stdin else None,
                             stdout=subprocess.DEVNULL, stderr=errors)
-    deadline = time.monotonic() + 20.0  # alleen wachten op de start ; een drukke pc doet daar lang over
+    deadline = time.monotonic() + 90.0  # alleen wachten op de start ; op lage prioriteit naast het spel gemeten : tot 28 s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             errors.seek(0)
@@ -462,6 +466,54 @@ def mail_tests(tmp, check):
         a.send(f"MACK {taken[0]}")
         b.send(f"MACK {got[0]}")
 
+        # Grote aantallen : het gekozen aantal staat in de vraag en in allebei de opdrachten, ook voor elke soort pijl.
+        arrows = ("NormalArrow", "FireArrow", "IceArrow", "ElectricArrow", "BombArrow_A", "AncientArrow")
+        piles = [f"2 {name} {n} 0 0 0" for name, n in zip(arrows, (1, 6, 200, 994, 998, 999))]
+        piles += ["7 Item_Fruit_A 995 0 0 0", "8 Item_Roast_03 200 0 0 0"]
+        for i, pile in enumerate(piles):
+            serial = 64 * (100 + i)
+            a.send(f"GIVE {serial} {pile}")
+            asked = b.expect("GIVE")
+            b.send(f"GIVR {a.pid} {serial} 1")
+            a.expect("GIVR")
+            a.send(f"GIVO {serial}")
+            got, taken = mail(b), mail(a)
+            check(f"precies zoveel gevraagd, afgeschreven en ontvangen : {pile}",
+                  asked == f"GIVE {a.pid} {serial} {pile}" and got[1] == "GIVX" and taken[1] == "GIVT" and got[3] == taken[3] == f"{serial} {pile}",
+                  f"{asked} {got} {taken}")
+            a.send(f"MACK {taken[0]}")
+            b.send(f"MACK {got[0]}")
+
+        # Tas vol na het ja, en dan valt de ontvanger twee keer weg : het hele aantal blijft wachten tot het in zijn save staat.
+        pile = "7 Item_Fruit_A 500 0 0 0"
+        agree(a, b, 7680, pile)
+        a.send("GIVO 7680")
+        got, taken = mail(b), mail(a)
+        a.send(f"MACK {taken[0]}")
+        for _ in range(2):
+            gone(b)
+            b = join(two)
+            again = mail(b)
+            check("tas vol en wegvallen : dezelfde 500, zelfde nummer", again[0] == got[0] and again[3] == f"7680 {pile}", str(again))
+        b.send(f"MACK {got[0]}")
+        time.sleep(0.2)
+        a.send("GIVO 7680")
+        a.pump(0.3)
+        b.pump(0.1)
+        check("... daarna klaar, een keer afgeschreven", not a.take("MAIL") + a.take("GIVF") + b.take("MAIL"))
+
+        # Tas al vol bij de vraag : de ontvanger zegt geen ja, de gever trekt in en houdt alles.
+        a.send(f"GIVE 7744 {pile}")
+        b.expect("GIVE")
+        a.send("GIVO 7744")
+        check("tas vol, geen ja : er gaat niets weg", a.expect("GIVF") == "GIVF 7744")
+        a.send("GIVD 7744 0 0")
+        b.expect("GIVD")
+        b.send(f"GIVR {a.pid} 7744 1")
+        a.expect("GIVR")
+        a.send("GIVO 7744")
+        check("... een ja na het intrekken telt niet meer", a.expect("GIVF") == "GIVF 7744" and not b.take("MAIL") + a.take("MAIL"))
+
         # Kleding en sleutelvoorwerpen, ook als de ander er niet is.
         a.send("ARMR Armor_043_Lower")
         got = mail(b)
@@ -548,6 +600,351 @@ def mail_tests(tmp, check):
         time.sleep(0.2)
         b.send("GIVO 64")
         check("bus vol : de gift gaat niet door, niets kwijt", b.expect("GIVF") == "GIVF 64" and relay.poll() is None)
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def dropout_tests(tmp, check):
+    """Wegvallen midden in geven, kopen, redden, teleporteren en een kist openen : niets kwijt, niets dubbel, niemand blijft wachten."""
+    state = os.path.join(tmp, "wegval.json")
+    port = free_port()
+    relay = start_relay(port, state, limits={"STATE_SAVE_TICKS": 1})
+    one, two = "a" * 32, "b" * 32
+    peers = []
+
+    def join(save, nick):
+        p = Fake(port)
+        peers.append(p)
+        p.send(f"NICK {nick.encode().hex()}\nPROF {save}\nCAP MAIL 1")
+        p.expect("CAP MAIL")
+        return p
+
+    def gone(p):
+        p.close()
+        peers.remove(p)
+        time.sleep(0.3)
+
+    def last_words(p, text):
+        """Nog net iets sturen en dan weg. Eerst alles lezen : sluiten met ongelezen regels gooit ook het verzondene weg."""
+        p.pump(0.3)
+        p.send(text)
+        gone(p)
+
+    def item(i):
+        return f"7 Item_Fruit_{chr(65 + i % 26)}{i} {i + 1} 0 0 0"
+
+    def collect(p, count, seconds=15.0):
+        """Post ophalen en meteen bevestigen, zoals een plugin die net opsloeg. {(soort, inhoud) : aantal keer}"""
+        got, end = {}, time.time() + seconds
+        while sum(got.values()) < count and time.time() < end:
+            p.pump(0.1)
+            mails = [l.split(" ", 4)[1:] for l in p.take("MAIL")]
+            for _, kind, _, text in mails:
+                got[kind, text] = got.get((kind, text), 0) + 1
+            if mails:
+                p.send("\n".join(f"MACK {m[0]}" for m in mails))
+        return got
+
+    try:
+        a, b = join(one, "Een"), join(two, "Twee")
+
+        # Allebei 48 cadeaus tegelijk, elk in een keer aangenomen en vastgelegd.
+        serials = [64 * (i + 1) for i in range(48)]
+        for p in (a, b):
+            p.send("\n".join(f"GIVE {s} {item(i)}" for i, s in enumerate(serials)))
+        for p, giver in ((b, a), (a, b)):
+            p.expect(f"GIVE {giver.pid} {serials[-1]} ")
+            p.send("\n".join(f"GIVR {giver.pid} {s} 1" for s in serials))
+        for p, receiver in ((a, b), (b, a)):
+            p.expect(f"GIVR {receiver.pid} {p.pid} {serials[-1]} ")
+        began = time.time()
+        for p in (a, b):
+            p.send("\n".join(f"GIVO {s}" for s in serials * 2))   # de plugin herhaalt zijn vraag
+        a.send("HP 8 16")
+        b.expect(f"HP {a.pid} ", 10.0)
+        busy = time.time() - began
+        want = {(kind, f"{s} {item(i)}"): 1 for i, s in enumerate(serials) for kind in ("GIVX", "GIVT")}
+        got = collect(a, 96), collect(b, 96)
+        check("allebei 48 cadeaus tegelijk : alles precies een keer, niets geweigerd",
+              got == (want, want) and not a.take("GIVF") + b.take("GIVF"), f"{len(got[0])} {len(got[1])} {a.take('GIVF')[:3]}")
+        check("... en de server staat er niet stil voor", busy < 3.0, f"{busy:.1f} s")
+        time.sleep(0.5)
+        for save, nick in ((one, "Een"), (two, "Twee")):
+            gone(a if save == one else b)
+            p = join(save, nick)
+            p.pump(0.4)
+            check(f"... na opnieuw verbinden komt er niets meer ({nick})", not p.take("MAIL"))
+            a, b = (p, b) if save == one else (a, p)
+
+        # Gever weg na het ja, voor zijn GIVO : het aanbod hoort bij zijn save, niet bij zijn verbinding.
+        a.send(f"GIVE 5000 {item(1)}")
+        b.expect("GIVE")
+        b.send(f"GIVR {a.pid} 5000 1")
+        a.expect("GIVR")
+        gone(a)
+        a = join(one, "Een")
+        a.send("GIVO 5000")
+        got = collect(a, 1), collect(b, 1)
+        check("gever weg na het ja : zijn herhaalde vraag telt nog", got == ({("GIVT", f"5000 {item(1)}"): 1}, {("GIVX", f"5000 {item(1)}"): 1}), str(got))
+
+        # Allebei weg en de server valt om, direct nadat het eerste bericht verteld is.
+        a.send(f"GIVE 5064 {item(2)}\nGIVE 5128 {item(3)}")
+        b.expect(f"GIVE {a.pid} 5128")
+        b.send(f"GIVR {a.pid} 5064 1\nGIVR {a.pid} 5128 1")
+        a.expect(f"GIVR {b.pid} {a.pid} 5128")
+        a.send("GIVO 5064\nGIVO 5128")
+        b.expect("MAIL")
+        relay.kill()
+        relay.wait()
+        for p in list(peers):
+            gone(p)
+        relay = start_relay(port, state, limits={"STATE_SAVE_TICKS": 1})
+        a, b = join(one, "Een"), join(two, "Twee")
+        got = collect(a, 2), collect(b, 2)
+        check("server valt om zodra hij het vertelt : beide giften liggen vast, bij allebei",
+              got == tuple({(kind, f"{s} {item(i)}"): 1 for i, s in ((2, 5064), (3, 5128))} for kind in ("GIVT", "GIVX")), str(got))
+
+        # Aanbod dat nog open stond toen de server omviel.
+        a.send("GIVO 5192")
+        check("... een aanbod dat hij vergeten is : GIVF, de gever houdt het", a.expect("GIVF") == "GIVF 5192")
+
+        # Kopen : de uitgave ging nog net de deur uit, of juist niet.
+        a.send("RUPJ 500 1")
+        a.expect("RUPT 500 ")
+        b.send("RUPJ 500 1")
+        b.expect("RUPT 500 ")
+        last_words(a, "RUP -120 2")
+        check("kopen en meteen wegvallen : de ander ziet de uitgave", b.expect("RUPT 380 ") == "RUPT 380 1")
+        a = join(one, "Een")
+        a.send("RUPJ 380 1")
+        check("... en die telt niet nog eens", a.expect("RUPT") == "RUPT 380 1")
+        gone(a)
+        b.send("RUP -80 2")
+        b.expect("RUPT 300 ")
+        a = join(one, "Een")
+        a.send("RUPJ 380 1")
+        check("ander koopt terwijl je weg bent : dat geld komt niet terug", a.expect("RUPT") == "RUPT 300 1")
+        a.send("RUP -100 2")
+        b.send("RUP -100 3")
+        a.pump(0.4)
+        b.pump(0.1)
+        check("allebei tegelijk kopen : allebei betaald", a.take("RUPT")[-1].split()[1] == b.take("RUPT")[-1].split()[1] == "100")
+
+        # Kist open en meteen weg : de ander en wijzelf na terugkomst weten het, een keer.
+        last_words(a, "FLAG 5ead9990 1")
+        b.pump(0.3)
+        check("kist open en meteen weg : de ander hoort het een keer", len([l for l in b.take("FLAG ") if "5ead9990" in l]) == 1)
+        a = join(one, "Een")
+        a.send(f"{MTX}\nSTATE")
+        a.expect("STATEEND")
+        check("... en na terugkomst staat hij bij de stand", len([l for l in a.take("FLAG ") if "5ead9990" in l]) == 1)
+        b.send("FLAG 5ead9990 1")
+        a.pump(0.3)
+        check("... zelfde kist bij allebei open : niet nog eens gemeld", not [l for l in a.take("FLAG ") if "5ead9990" in l])
+
+        # Redden : de redder valt weg, de geredde meldt het dan pas.
+        a.take("RCLK")
+        gone(b)
+        a.send("SAVED 3")
+        a.pump(0.4)
+        check("redder al weg : er gaat geen klok lopen", not [l for l in a.take("RCLK") if not l.endswith(" 0")] and relay.poll() is None)
+        b = join(two, "Twee")
+        a.send("SAVED 3")
+        clock = b.expect(f"RCLK {b.pid} ")
+        while clock.endswith(" 0"):
+            clock = b.expect(f"RCLK {b.pid} ")
+        gone(a)
+        b.pump(0.3)
+        check("geredde valt weg na zijn redding : de klok van de redder blijft", int(clock.split()[2]) > 0
+              and not [l for l in b.take(f"RCLK {b.pid} ") if l.endswith(" 0")], clock)
+
+        # Teleporteren : dezelfde vraag meteen opnieuw is een nieuwe vraag als de eerste weg is.
+        a = join(one, "Een")
+        a.send("TPQ 1")
+        b.expect("TPQ")
+        a.send("TPQ 1")
+        b.pump(0.3)
+        check("zelfde teleportvraag twee keer : een keer doorgegeven", not b.take("TPQ"))
+        a.send("TPR 0\nTPQ 1")
+        b.expect("TPR")
+        check("ingetrokken en meteen opnieuw gevraagd : komt aan", b.expect("TPQ") == f"TPQ {a.pid} 1")
+        gone(b)
+        b = join(two, "Twee")
+        a.send("TPQ 1")
+        check("partner viel weg en is terug : dezelfde vraag komt aan", b.expect("TPQ") == f"TPQ {a.pid} 1")
+        gone(a)
+        b.send("TPR 1")
+        a = join(one, "Een")
+        a.pump(0.3)
+        check("ja op de vraag van wie net wegviel : komt niet later alsnog", not a.take("TPR"))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def terminal_tests(tmp, check):
+    """Voetstukken van torens en terminals van Beesten uit een oude wereld (speelsessie van 22-12-2026) : niet bewaren en niet
+    delen. 94ca077c : toren van Hateno, f12238cd en f89e7227 : Wind, 1cc64a4e : Water. Alleen de quest van Water loopt al."""
+    port = free_port()
+    state = os.path.join(tmp, "terminals.json")
+    with open(state, "w", encoding="utf-8") as f:
+        json.dump({"flags": ["94ca077c", "f12238cd", "1cc64a4e", "6327eaab"], "moon_flags": []}, f)
+    relay = start_relay(port, state)
+    peers = []
+    try:
+        for _ in range(2):
+            p = Fake(port)
+            p.send(MTX)
+            peers.append(p)
+        a, b = peers
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.send("STATE")
+        b.expect("STATEEND")
+        got = {x.split()[2] for x in b.lines if x.startswith("FLAG ")}
+        check("oude vlaggen van torens en Beesten weggelaten bij het laden", got == {"1cc64a4e", "6327eaab"}, str(got))
+        b.lines.clear()
+        for h in ("94ca077c", "f12238cd", "ecd6fd3d", "f89e7227"):
+            a.send(f"FLAG {h} 1")
+        got = [b.expect("FLAG"), b.expect("FLAG")]
+        check("Beest pas gedeeld als zijn quest loopt, voetstuk nooit",
+              got == [f"FLAG {a.pid} ecd6fd3d 1", f"FLAG {a.pid} f89e7227 1"], str(got))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def korok_reset_tests(tmp, check):
+    """Koroks die de gast al had, beginnen opnieuw (niet-delen.txt met "klaar") ; daarna een zaadje voor allebei."""
+    port = free_port()
+    state = os.path.join(tmp, "koroks.json")
+    rules = os.path.join(tmp, "koroks.niet-delen.txt")
+    host_id, guest_id = "a1" * 16, "b2" * 16
+    old = ["0aaaaaa1", "0aaaaaa2", "0aaaaaa3"]
+    peers = []
+
+    def write_rules(*ready):
+        with open(rules, "w", encoding="utf-8") as f:
+            f.write("# Koroks die de gast al heeft\n" + "".join(f"{h}\n" for h in old) + "".join(f"klaar {x}\n" for x in ready))
+
+    def enter(save=None, cap=True):
+        p = Fake(port)
+        peers.append(p)
+        if cap:
+            p.send("CAP KRST 1")
+        if save:
+            p.send(f"PROF {save}")
+        p.send(MTX)
+        return p
+
+    def flags_of(p):
+        p.take("FLAG ")
+        p.send("STATE")
+        p.expect("STATEEND")
+        return {x.split()[2] for x in p.take("FLAG ")}
+
+    def saved(wanted):
+        end = time.monotonic() + 15
+        got = None
+        while time.monotonic() < end:
+            try:
+                with open(state, encoding="utf-8") as f:
+                    got = json.load(f)["flags"]
+                if got == sorted(wanted):
+                    return True
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(0.2)
+        return got
+
+    def restart():
+        for p in peers:
+            p.close()
+        peers.clear()
+        relay.kill()
+        relay.wait()
+        return start_relay(port, state)
+
+    # Zoals de partij nu is : zonder "klaar" verandert er niets, ook niet voor een plugin die het kent.
+    write_rules()
+    with open(state, "w", encoding="utf-8") as f:
+        json.dump({"flags": [old[0], "22220000"], "moon_flags": []}, f)
+    relay = start_relay(port, state)
+    try:
+        a, b = enter(host_id), enter(guest_id)
+        a.send(f"KRSD {old[0]}")
+        a.send(f"FLAG {old[0]} 1")
+        a.send("FLAG 22220001 1")
+        check("Koroks zonder klaar-regel : niets delen, geen opdracht", b.expect("FLAG").split()[2] == "22220001"
+              and not a.take("KRST") and not b.take("KRST") and flags_of(b) == {"22220000", "22220001"}, str(b.lines))
+
+        got = saved(["22220000", "22220001"])
+        check("... en ze staan niet meer in het geheugenbestand", got is True, str(got))
+        write_rules("a1a1a1a1", "kapot", "a1a1")
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+        with open(state, encoding="utf-8") as f:
+            data = json.load(f)
+        data["flags"].append(old[0])   # uit de tijd voor niet-delen.txt
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        relay = restart()
+        a, b, c = enter(host_id), enter(guest_id), enter(cap=False)
+        task_a, task_b = a.expect("KRST").split(), b.expect("KRST").split()
+        tag = task_a[1]
+        check("host staat op klaar, gast begint opnieuw", task_a[2:] == ["1", *old] and task_b[1:] == [tag, "0", *old],
+              f"{task_a} {task_b}")
+        check("oude Koroks uit het geheugenbestand tellen niet", flags_of(a) == {"22220000", "22220001"}, "")
+        # Voor het terugzetten gaat er niets heen of terug ; ook een verkeerd kenmerk telt niet.
+        b.send(f"FLAG {old[1]} 1")
+        b.send("KRSD 00000001")
+        b.send(f"FLAG {old[1]} 1")
+        a.send(f"KRSD {tag}")
+        a.send(f"FLAG {old[0]} 1")
+        a.send("FLAG 22220002 1")
+        check("gast nog niet teruggezet : krijgt de Korok niet", b.expect("FLAG").split()[2] == "22220002", str(b.lines))
+        check("... en zijn oude Koroks gaan niet naar de host", flags_of(a) == {old[0], "22220000", "22220001", "22220002"}, "")
+        check("oude plugin : zoals het was", c.expect("FLAG").split()[2] == "22220002" and not c.take("KRST")
+              and old[0] not in flags_of(c), str(c.lines))
+        c.send(f"KRSD {tag}")
+        c.send(f"FLAG {old[2]} 1")
+        b.send(f"KRSD {tag}")
+        check("na het terugzetten krijgt de gast wat de host vond", flags_of(b) == {old[0], "22220000", "22220001", "22220002"}, "")
+        b.send(f"FLAG {old[1]} 1")
+        check("een echte vondst van de gast gaat naar de host", a.expect("FLAG") == f"FLAG {b.pid} {old[1]} 1", str(a.lines))
+        a.send(f"FLAG {old[1]} 1")
+        b.send(f"FLAG {old[1]} 1")
+        a.send("FLAG 22220003 1")
+        b.expect(f"FLAG {a.pid} 22220003")
+        check("allebei tegelijk : elk een keer", not a.take("FLAG") and not b.take("FLAG"), str(a.lines + b.lines))
+        everything = [old[0], old[1], "22220000", "22220001", "22220002", "22220003"]
+        got = saved(everything)
+        check("gevonden Koroks bewaard", got is True, str(got))
+        relay = restart()
+        a, b = enter(host_id), enter(guest_id)
+        b.expect("KRST")
+        check("nieuwe start : zonder bevestiging nog tegengehouden", old[0] not in flags_of(b), "")
+        b.send(f"KRSD {tag}")
+        check("nieuwe start : gevonden Koroks er nog", flags_of(b) == set(everything), "")
+        b.send("PROF " + "c3" * 16)
+        check("andere save op dezelfde verbinding : opnieuw vragen", b.expect("KRST").split()[2] == "0" and old[0] not in flags_of(b), "")
+
+        # Een bezet geheugenbestand : de server houdt vol en meldt een los geval niet.
+        if os.name == "nt":
+            with open(state, encoding="utf-8"):
+                a.send("FLAG 22220004 1")
+                time.sleep(6.5)
+            got = saved(everything + ["22220004"])
+            check("geheugenbestand even bezet : daarna alsnog bewaard", got is True, str(got))
     finally:
         for p in peers:
             p.close()
@@ -693,6 +1090,25 @@ def night_enemy_tests(check):
                 f"ESPN {mine} {stal} 1 1 11 {short} MainField", f"ESPN {mine} {stal} 1 1 {short} MainField",
                 f"ESPN {mine} {stal} 1 1 {spot} 0 MainField", f"ESPN {mine} {stal} 1 1 {spot}", "ESPN",
                 f"ESPN {mine} {stal} 1 1 {spot} CDungeon//Dungeon036", f"ESPN {mine} {stal} 1 1 {spot} CDungeon/Dungeon036")
+
+        # EARM : de wapens, vlak voor de vijand zelf.
+        arms = f"EARM {mine} Weapon_Sword_044 None None None NormalArrow MainField"
+        a.send(arms + f"\nESPN {mine} {stal} 1 1 {spot} MainField")
+        a.send("SAVED 21")
+        b.expect("SAVED")
+        got = [line for line in b.lines if line.startswith(("EARM", "ESPN"))]
+        check("wapens van een nachtvijand doorgegeven, voor de vijand zelf",
+              got == [f"EARM {a.pid} " + arms[5:], f"ESPN {a.pid} {mine} {stal} 1 1 {spot} MainField"], str(got))
+        b.take("EARM")
+        b.take("ESPN")
+        for line in (arms.replace(mine, theirs), arms.replace("_044", "_44"), arms.replace("Weapon_Sword_044", "Enemy_Ganon"),
+                     arms.replace("NormalArrow", "BrightArrow"), arms.replace(" MainField", ""), arms.replace("None", "%n", 1),
+                     arms.replace(mine, f"{a.pid:02x}000000"), arms.replace("MainField", "CDungeon/Dungeon036")):
+            a.send(line)
+        a.send("SAVED 21")
+        b.expect("SAVED")
+        got = b.take("EARM")
+        check("EARM met een verkeerd nummer, wapen, pijl of scene niet doorgegeven", not got, str(got))
 
         # Leven onder het kunstnummer (enemy_life.cpp) : gewoon LIFE, en vergeten zodra de vijand weg of verslagen is.
         for state, word in (("0", "weg"), ("2", "verslagen")):
@@ -1217,7 +1633,7 @@ def beast_angle_tests(check):
 def lease_stop_tests(check):
     """De leider van een vijand opent een menu, laadt, gaat dood of valt weg : de ander neemt het vlot over."""
     port = free_port()
-    relay = start_relay(port, None)
+    relay = start_relay(port, None, limits={"SCENE_POSE_LIFETIME": 3.0})
     peers = []
     enemy = "EMTX cafe0071 5.0 1 0 0 0 0 1 0 0 0 0 1 0"
 
@@ -1612,15 +2028,15 @@ def world_event_tests(check):
         got = world(a)
         check("wereld : niets terug naar de afzender", not got, str(got))
 
-        gone = ["TREE 0 11223344 0.5 0 -0.8", "ODEL 0 5e6f7a8c 1"]
+        gone = ["TREE 0 11223344 0.5 0 -0.8", "ODEL 0 5e6f7a8c 1", "TRNK 0 11223344"]
         c = join()
         got = stored(c)
-        check("later aankomen : boom, kapot voorwerp en houtvuur ; geen stam, los voorwerp of raadselfakkel",
-              got == gone + ["TRCH 0 55667788 1"], str(got))
+        check("later aankomen : boom, kapotte stam, kapot voorwerp en houtvuur ; geen los voorwerp of raadselfakkel",
+              got == gone[:2] + ["TRCH 0 55667788 1"] + gone[2:], str(got))
         got = stored(a)
-        check("doodgaan of laden : ook wie zelf hakte krijgt de lijst terug", got[:2] == gone, str(got))
+        check("doodgaan of laden : ook wie zelf hakte krijgt de lijst terug", all(line in got for line in gone), str(got))
         got = stored(a)
-        check("doodgaan of laden : elke keer opnieuw", got[:2] == gone, str(got))
+        check("doodgaan of laden : elke keer opnieuw", all(line in got for line in gone), str(got))
         a.send("TROF 55667788\nSAVED 3")
         c.expect("SAVED")
         got = stored(c)
@@ -1631,7 +2047,7 @@ def world_event_tests(check):
         before = len(stored(c))
         time.sleep(4.2)
         got = stored(c)
-        check("later aankomen : een vuur verloopt, een omgehakte boom niet", before == 3 and got == gone, f"{before} {got}")
+        check("later aankomen : een vuur verloopt, een omgehakte boom niet", before == 4 and got == gone, f"{before} {got}")
 
         a.send("FLAGR bb000001 0\nSAVED 4")
         c.expect("SAVED")
@@ -1661,7 +2077,8 @@ def world_event_tests(check):
         c.expect("SAVED")
         got = stored(c)
         check("later aankomen : vol, dan gaat de oudste eruit",
-              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "ODEL 0 5e6f7a8c 1", "TRCH 0 b2 1", "TRCH 0 b3 1"],
+              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "ODEL 0 5e6f7a8c 1", "TRCH 0 b2 1", "TRCH 0 b3 1",
+                      "TRNK 0 11223344"],
               str(got))
 
         for bad in ("TREE a4", "TREE a4 0 0", "TREE a4 nan 0 0", "TREE a4 1e9 0 0", "TREE 0 0 0 0", "TREE -1 0 0 0",
@@ -1672,7 +2089,7 @@ def world_event_tests(check):
         c.expect("SAVED")
         got = world(c)
         check("wereld : ongeldige regels niet doorgegeven", not got, str(got))
-        check("wereld : ongeldige regels niet onthouden", len(stored(c)) == 6, "")
+        check("wereld : ongeldige regels niet onthouden", len(stored(c)) == 7, "")
 
         # Schrijn : geldt zolang er iemand binnen is ; wie er alleen in komt, vindt een nieuwe zaal.
         a.send(shrine)
@@ -1689,6 +2106,92 @@ def world_event_tests(check):
         got = [line for line in stored(b, shrine) if line.startswith("ODEL")]
         check("schrijn : iedereen eruit en alleen weer erin, dan staat alles er weer", got == ["ODEL 0 5e6f7a8c 1"], str(got))
 
+        # Terug wanneer het spel het zelf terugzet, maar voor allebei gelijk (FRSH, REGR). Alles van hiervoor eerst vergeten.
+        def at(x, scene="MainField"):
+            return f"MTX 1 0 0 {x} 0 1 0 100 0 0 1 50 0 {scene}"
+
+        def loaded(peer, scene):
+            peer.send(scene)
+            peer.send("FRSH")
+            return [line for line in stored(peer, scene) if not line.startswith("TRCH")]
+
+        def told(peer, line):
+            peer.pump(0.2)
+            peer.take("REGR")
+            world(peer)
+            peer.send(line)
+            peer.pump(0.4)
+            return peer.take("REGR") + world(peer)
+
+        for peer in (a, b, c):
+            peer.send(at(100))
+        for peer in (b, c):
+            peer.close()
+        a.pump(0.3)
+        peers[:] = [a]
+        b = join(at(200))
+        b.send("SAVED 8")
+        a.expect("SAVED")
+        a.send("TREE e1 1 0 0\nODEL e2 1\nSAVED 8")
+        b.expect("SAVED")
+        both = ["TREE 0 e1 1 0 0", "ODEL 0 000000e2 1"]
+        got = [line for line in loaded(a, at(100)) if line in both]
+        check("terug : laden met de ander dichtbij, dan blijft het weg", got == both, str(got))
+        got = [line for line in loaded(b, at(200)) if line in both]
+        check("terug : daarna laadt ook de ander, het blijft weg", got == both, str(got))
+        got = told(b, "REGR e1")
+        check("terug : gebied opnieuw geladen terwijl de ander het weg ziet, dan gaat het weer weg", got == both[:1], str(got))
+        got = told(b, "REGR e2")
+        check("terug : zelfde voor een kapot voorwerp", got == both[1:], str(got))
+        a.send("TRNK e1\nTRNK e9\nSAVED 8")
+        b.expect("SAVED")
+        got = told(b, "REGR e1")
+        check("stam : kapot, dan komt dat na zijn boom mee", got == ["TREE 0 e1 1 0 0", "TRNK 0 000000e1"], str(got))
+        got = [line for line in loaded(b, at(200)) if line.startswith("TRNK")]
+        check("stam : ook na laden, en niet voor een boom die niet om is", "TRNK 0 000000e1" in got and "TRNK 0 000000e9" not in got,
+              str(got))
+        b.send(at(5000))
+        a.pump(0.2)
+        a.take("REGR")
+        got = told(a, "REGR e1")
+        b.pump(0.2)
+        other = b.take("REGR")
+        check("terug : de ander is ver weg, dan staat het er voor allebei weer", got == ["REGR 0 000000e1"] == other, f"{got} {other}")
+        got = [line for line in loaded(a, at(100)) if line in both]
+        other = b.take("REGR")
+        b.pump(0.2)
+        other += b.take("REGR")
+        check("terug : laden terwijl niemand anders het weg ziet, dan is het vergeten", got == [] and "REGR 0 000000e2" in other,
+              f"{got} {other}")
+        got = told(a, "REGR e2")
+        check("terug : iets dat niet in de lijst staat mag altijd", got == ["REGR 0 000000e2"], str(got))
+        a.send("TREE e3 1 0 0")
+        a.pump(0.2)
+        a.close()
+        b.expect(f"BYE {a.pid}")
+        got = [line for line in loaded(b, at(150)) if "e3" in line]
+        check("terug : wie net wegviel telt nog even mee", got == ["TREE 0 e3 1 0 0"], str(got))
+        # Speler alleen, spel opnieuw gestart : zijn eigen vorige verbinding telt niet als een ander.
+        b.send(f"NICK {'Een'.encode().hex()}")
+        b.send("TREE e4 1 0 0")
+        b.pump(0.3)
+        b.close()
+        time.sleep(0.3)
+        b = join(at(150))
+        b.send(f"NICK {'Een'.encode().hex()}")
+        got = [line for line in loaded(b, at(150)) if "e4" in line]
+        check("terug : alleen, en zelf net opnieuw gestart, dan staat het er weer", got == [], str(got))
+        for bad in ("REGR", "REGR zz", "REGR 1 2", "FRSH 1"):
+            got = told(b, bad)
+            check(f"terug : ongeldige regel {bad!r} doet niets", not got, str(got))
+        b.send("TREE e1 0 0 1")
+        b.pump(0.2)
+        a = join(at(100))
+        got = [line for line in stored(a, at(100)) if line.startswith(("TREE", "TRNK"))]
+        check("stam : opnieuw gegroeid en weer omgehakt, dan ligt er een nieuwe stam", "TREE 0 e1 0 0 1" in got and "TRNK 0 000000e1" not in got, str(got))
+        b.send("TREE a2 0 0 0\nTREE 11223344 1 0 0\nTREE a3 0 0 0\nODEL 5e6f7a8c 1\nTRNK a3")
+        b.pump(0.2)
+
         # Herstart van de relay : de open wereld blijft bewaard.
         time.sleep(6.0)
         for peer in peers:
@@ -1700,13 +2203,14 @@ def world_event_tests(check):
             saved = json.load(f)
         saved["felled"] += ["zz 0 0 0", "a9 0 0", 7]
         saved["broken"] += ["nee", None]
+        saved["no_trunk"] += ["nee", None, "a8"]
         with open(state, "w", encoding="utf-8") as f:
             json.dump(saved, f)
         relay = start_relay(port, state, limits=dict(limits, MAX_GONE=10))
         a, c = join(), join()
         got = stored(c)
         check("herstart : bomen en kapotte voorwerpen teruggelezen, onzin overgeslagen",
-              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "ODEL 0 5e6f7a8c 1"], str(got))
+              got == ["TREE 0 a2 0 0 0", "TREE 0 11223344 1 0 0", "TREE 0 a3 0 0 0", "ODEL 0 5e6f7a8c 1", "TRNK 0 000000a3"], str(got))
 
         # Bloedmaan : alles groeit weer aan, ook bij wie hem zelf nog niet had.
         a.send("TIME 10.0 5 0 2500.0\nTIME 11.0 5 0 1.0\nSAVED 8")
@@ -1780,6 +2284,50 @@ def campfire_tests(check):
         b.expect("SAVED")
         got = b.take("CAMP") + a.take("CAMP")
         check("kampvuur : ongeldige regels en een verkeerde scene geweigerd, niets terug", not got, str(got))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def grass_tests(check):
+    """Gemaaid gras (GRAS) en brandend gras (BRND) : alleen naar dezelfde scene, nooit terug, ongeldige regels geweigerd."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b, c = Fake(port), Fake(port), Fake(port)
+        peers.extend((a, b, c))
+        a.send(f"{MTX_MATRIX} 0 MainField")
+        b.send(f"{MTX_MATRIX} 0 MainField")
+        c.send(f"{MTX_MATRIX} 0 CDungeon/Dungeon036")
+        for peer in peers:
+            peer.pump(0.3)
+        cut, burn = "1 15 833.50 133.00 -185.25 2.00 10.00 MainField", "-12 69 80000001 ff MainField"
+        a.send(f"GRAS {cut}\nBRND {burn}\nSAVED 1")
+        b.expect("SAVED")
+        c.expect("SAVED")
+        got = b.take("GRAS") + b.take("BRND")
+        check("gras : maaien en brand komen bij de ander", got == [f"GRAS {a.pid} {cut}", f"BRND {a.pid} {burn}"], str(got))
+        check("gras : niet naar een andere scene", not c.take("GRAS") + c.take("BRND"), str(c.lines))
+        for bad in ("GRAS 4 15 0 0 0 2 10", "GRAS 1 16 0 0 0 2 10", "GRAS 1 -1 0 0 0 2 10", "GRAS 1 1 nan 0 0 2 10",
+                    "GRAS 1 1 20001 0 0 2 10", "GRAS 1 1 0 0 0 0 10", "GRAS 1 1 0 0 0 61 10", "GRAS 1 1 0 0 0 2 0",
+                    "GRAS 1 1 0 0 0 2 101", "GRAS 1 1 0 0 0 2", "BRND 2001 0 1 0", "BRND 0 -2001 1 0", "BRND 0 0 100000000 0",
+                    "BRND 0 0 1", "BRND 0 0 zz 0"):
+            a.send(f"{bad} MainField")
+        a.send("GRAS 1 1 0 0 0 2 10 CDungeon/Dungeon036\nSAVED 2")
+        b.expect("SAVED")
+        got = b.take("GRAS") + b.take("BRND") + a.take("GRAS") + a.take("BRND")
+        check("gras : ongeldige regels en een verkeerde scene geweigerd, niets terug", not got, str(got))
+        # Een vloed aan berichten : hoogstens 100 per soort per seconde (het versturen kan net over een seconde heen gaan).
+        time.sleep(1.1)
+        for _ in range(10):
+            a.sock.sendall(f"GRAS {cut}\nBRND {burn}\n".encode() * 100)
+        a.send("SAVED 3")
+        b.expect("SAVED", seconds=20.0)
+        got = len(b.take("GRAS")), len(b.take("BRND"))
+        check("gras : een vloed aan berichten wordt afgeknepen", all(100 <= n < 1000 for n in got), str(got))
     finally:
         for peer in peers:
             peer.close()
@@ -2393,11 +2941,11 @@ def encounter_visit_tests(check):
         relay.wait()
 
 
-def ledger_tests(tmp, check):
+def ledger_tests(tmp, check, giver_first):
     """Journal des transferts (--ledger) : négociation, dépôt, attribution unique, redémarrage, réconciliation."""
     pa, pb, pc = "a" * 32, "b" * 32, "c" * 32
     tid, tid2 = "1" * 32, "2" * 32
-    path = os.path.join(tmp, "ledger.sqlite3")
+    path = os.path.join(tmp, f"ledger{int(giver_first)}.sqlite3")
     port = free_port()
     relay = start_relay(port, None, "--ledger", path)
     try:
@@ -2423,9 +2971,12 @@ def ledger_tests(tmp, check):
         offer = h.expect("TXV")
         check("journal : le partenaire voit l'objet en dépôt",
               offer == f"TXV {tid} {g.pid} Weapon_Sword_001 1 2200 0 0 {pa}", offer)
-        # Les deux réclament presque en même temps : une seule attribution.
-        h.send(f"TXC {tid}")
-        g.send(f"TXC {tid}")
+        # Les deux réclament presque en même temps : une seule attribution. Wie wint hangt anders van het toeval af, en de
+        # rest van deze reeks verschilt per winnaar : beide volgordes komen aan de beurt.
+        first, second = (g, h) if giver_first else (h, g)
+        first.send(f"TXC {tid}")
+        time.sleep(0.15)
+        second.send(f"TXC {tid}")
         g.pump(0.4)
         h.pump(0.1)
         replies = g.take("TXA") + g.take("TXF") + h.take("TXA") + h.take("TXF")
@@ -2433,6 +2984,7 @@ def ledger_tests(tmp, check):
         check("journal : deux réclamations simultanées, une seule acceptée",
               len(accepted) == 1 and any(r.endswith("deja_attribue") for r in replies), str(replies))
         h_won = any(r == f"TXA {tid} ASSIGNED" for r in accepted) and f"TXT {tid} {h.pid}" in g.lines
+        check("journal : wie het eerst vraagt, krijgt het", h_won != giver_first, str(replies))
         winner, loser = (h, g) if h_won else (g, h)
         g.take("TXT")
         h.take("TXT")
@@ -2501,8 +3053,14 @@ def ledger_tests(tmp, check):
         w.send("TXE")
         rec = w.expect("TXR")
         end = w.expect("TXRE")
-        check("journal : crédit non sauvegardé -> objet remis en dépôt", rec == f"TXR {tid} remis_en_depot" and end == "TXRE 1",
-              f"{rec} {end}")
+        # Is dit de gever, dan is zijn punt ook ouder dan zijn teruggenomen cadeau : dat voorwerp zit nog in die save (een
+        # exemplaar), dus de overdracht vervalt en niemand kan het nog eens pakken.
+        back = [f"TXR {refused} rendu_au_donneur"] if not h_won else []
+        check("journal : crédit non sauvegardé -> objet remis en dépôt", rec == f"TXR {tid} remis_en_depot"
+              and end == f"TXRE {1 + len(back)}" and [l for l in w.lines if l.startswith("TXR ")] == back, f"{rec} {end} {w.lines}")
+        w.take("TXR")
+        w.send(f"TXC {refused}")
+        check("journal : een afgesloten cadeau is niet nog eens te pakken", w.expect(f"TXF {refused}").startswith("TXF"))
         w.pump(0.3)
         offers = sorted(l.split()[1] for l in w.take("TXV"))
         check("journal : la réconciliation liste les objets en dépôt", offers == sorted([tid, tid2]), str(offers))
@@ -2802,8 +3360,33 @@ def rupee_tests(tmp, check):
         a.pump(0.2)
         check("rupees : ongeldige RUP/RUPJ genegeerd", not a.take("RUPT") and not b.take("RUPT"), f"{a.lines} {b.lines}")
 
-        a.send("RUP -4999 7")
-        check("rupees : na ongeldige regels gaat het gewoon door", a.expect("RUPT") == "RUPT 995000 7")
+        # Allebei tegelijk kopen en verkopen (999999 - 20 - 30 + 10 - 9 = 999950), allebei op hetzelfde totaal uit.
+        a.send("RUP -20 7\nRUP 10 8")
+        b.send("RUP -30 10\nRUP -9 11")
+        a.pump(0.5)
+        b.pump(0.1)
+        ra, rb = a.take("RUPT"), b.take("RUPT")
+        check("rupees : tegelijk kopen en verkopen telt precies een keer",
+              bool(ra and rb) and ra[-1] == "RUPT 999950 8" and rb[-1] == "RUPT 999950 11", f"{ra} {rb}")
+        # Storing : het laatste totaal is bekend, daarna komt wat er zonder verbinding af ging. Een keer, en de ander betaalt niet mee.
+        b.close()
+        a.expect(f"BYE {b.pid}")
+        a.send("RUP -50 9")
+        a.expect("RUPT")
+        b = Fake(port)
+        peers.append(b)
+        b.send("RUPJ 999950 12\nRUP -100 13")
+        b.pump(0.5)
+        a.pump(0.1)
+        ra, rb = a.take("RUPT"), b.take("RUPT")
+        check("rupees : uitgegeven tijdens een storing telt daarna precies een keer",
+              bool(ra and rb) and ra[-1] == "RUPT 999800 9" and rb[-1] == "RUPT 999800 13", f"{ra} {rb}")
+        a.send("RUP 199 10")
+        a.expect("RUPT")
+        b.expect("RUPT")
+
+        a.send("RUP -4999 11")
+        check("rupees : na ongeldige regels gaat het gewoon door", a.expect("RUPT") == "RUPT 995000 11")
         b.close()
         a.expect(f"BYE {b.pid}")
         time.sleep(0.5)
@@ -2823,6 +3406,20 @@ def rupee_tests(tmp, check):
         try:
             c.send("RUPJ 10 1")
             check("rupees : totaal na herstart teruggelezen (max met binnenkomst)", c.expect("RUPT") == "RUPT 995000 1")
+            c.send("RUP -100000 2")
+            c.expect("RUPT")
+            d = Fake(port)
+            try:
+                d.send("RUPJ 995000 1")
+                check("rupees : oudere save geeft uitgegeven geld niet terug", d.expect("RUPT") == "RUPT 895000 1")
+            finally:
+                d.close()
+            d = Fake(port)
+            try:
+                d.send("RUPJ 995001 1")
+                check("rupees : zelf toegevoegd geld telt wel", d.expect("RUPT") == "RUPT 995001 1")
+            finally:
+                d.close()
         finally:
             c.close()
     finally:
@@ -3249,6 +3846,9 @@ def main():
         check("WPN emplacement 5 toujours accepte", b.expect("WPN").startswith("WPN 1 5 "))
         a.send("WPN 6 0badf00d " + " ".join(["0.100"] * 12))
         check("WPN plek 6 (Sheikah Slate) doorgegeven", b.expect("WPN").startswith("WPN 1 6 "))
+        a.send("WPN 6 0badf00d " + " ".join(["0.100"] * 12) + " 3")
+        line = b.expect("WPN")
+        check("Sheikah Slate aan de riem (3) doorgegeven", line.startswith("WPN 1 6 ") and line.endswith(" 3"), line)
         a.send("WPN 7 783fbc7f " + " ".join(["0.100"] * 12) + " 2")
         line = b.expect("WPN")
         check("WPN plek 7 (pijl op de boog) met de hand doorgegeven", line.startswith("WPN 1 7 783fbc7f") and line.endswith(" 2"), line)
@@ -3330,6 +3930,14 @@ def main():
         check("de vorige houder kan het niet meer beeindigen", not rune_done(a, b), str(b.lines))
         b.send(f"RUNE 0 0badf00d 11 {held} MainField")
         a.expect("RUNE")
+        a.send(f"RUNE 1 0badf00f 11 {held} MainField")
+        b.expect("RUNE")
+        b.send(f"RUNE 2 0badf00f 12 {held} MainField")
+        check("Stasis gaat voor Magnesis van de ander", a.expect("RUNE").startswith("RUNE 2 2 0badf00f 12 "))
+        a.send(f"RUNE 1 0badf00f 13 {held} MainField")
+        check("Magnesis neemt Stasis niet over", not rune_done(a, b), str(b.lines))
+        b.send(f"RUNE 0 0badf00f 14 {held} MainField")
+        a.expect("RUNE")
         a.send(f"RUNE 1 0badf00d 12 {held} MainField")
         check("na het einde weer vrij", b.expect("RUNE").startswith("RUNE 1 1 0badf00d 12 "))
         time.sleep(1.7)
@@ -3361,6 +3969,38 @@ def main():
         a.send("SAVED 14")
         b.expect("SAVED")
         check("ongeldige RIMP niet doorgegeven", not b.take("RIMP"), str(b.lines))
+
+        # Pijlen in de vlucht : klaarleggen, vliegen, een keer inslaan.
+        def arrow_after(line):
+            a.send(line)
+            a.send("SAVED 17")
+            b.expect("SAVED")
+            return b.take("ARRW")
+
+        shot = "10.00 21.00 30.00 0.00 -1.00 55.00 MainField"
+        for line in ("ARRW 0 1 3 " + shot, "ARRW 1 1 7 " + shot, "ARRW 1 1 7 " + shot, "ARRW 2 1 7 " + shot):
+            a.send(line)
+            got = b.expect("ARRW")
+            check(f"pijl doorgegeven, fase {line[5]}", got == "ARRW 1 " + line[5:], got)
+        check("een pijl slaat maar een keer in", not arrow_after("ARRW 2 1 7 " + shot), str(b.lines))
+        check("geen inslag zonder vlucht", not arrow_after("ARRW 2 4 8 " + shot), str(b.lines))
+        for bad in ("ARRW 4 1 9 " + shot, "ARRW -1 1 9 " + shot, "ARRW 1 6 9 " + shot, "ARRW 1 -1 9 " + shot, "ARRW 1 1 0 " + shot,
+                    "ARRW 1 1 65536 " + shot, "ARRW 0 1 6 " + shot, "ARRW 1 1 9 nan 21 30 0 -1 55 MainField",
+                    "ARRW 1 1 9 10 21 30 0 -1 401 MainField", "ARRW 1 1 9 99999 21 30 0 -1 55 MainField",
+                    "ARRW 1 1 9 10 21 30 0 -1 55", "ARRW 1 1 9 10 21 30 0 -1 55 1 MainField",
+                    "ARRW 1 1 9 10 21 30 0 -1 55 CDungeon/Dungeon038", "ARRW"):
+            a.send(bad)
+        check("ARRW met verkeerde fase, soort, nummer, plek, snelheid, lengte of scene niet doorgegeven", not arrow_after("ARRW 1"), str(b.lines))
+        relay_code = types.SimpleNamespace(**runpy.run_path(os.path.join(RUN, "relay.py")))
+        heard, at, speed = {}, [1.0, 2.0, 3.0], [0.0, 0.0, 50.0]
+        flying = [relay_code.arrow_allowed(heard, 1, 0, n, at, speed, 100.0) for n in range(1, relay_code.MAX_ARROWS + 2)]
+        check("hoogstens 16 pijlen van een speler tegelijk", flying == [True] * relay_code.MAX_ARROWS + [False], str(flying))
+        check("bekende pijl mag door terwijl het vol is", relay_code.arrow_allowed(heard, 1, 0, 1, at, speed, 101.0))
+        check("inslag met een andere soort telt niet", not relay_code.arrow_allowed(heard, 2, 1, 2, at, speed, 101.0))
+        check("na 1,5 s stilte is er weer plaats, en telt de oude pijl niet meer", relay_code.arrow_allowed(heard, 1, 0, 99, at, speed, 102.0)
+              and not relay_code.arrow_allowed(heard, 2, 0, 3, at, speed, 102.0))
+        passed = sum(relay_code.arrow_allowed({"second": 200, "lines": n}, 0, 0, 1, at, speed, 200.5) for n in range(relay_code.MAX_ARROW_LINES + 50))
+        check("begrensd aantal regels per seconde", passed == relay_code.MAX_ARROW_LINES, str(passed))
 
         # Geparkeerde motor : soort 0/1, wereldmatrix en scene ; alleen naar wie in dezelfde scene is.
         spot = "1.000 0.000 0.000 -1130.250 0.000 1.000 0.000 238.500 0.000 0.000 1.000 1890.750"
@@ -3408,6 +4048,30 @@ def main():
         a.send("SAVED 14")
         b.expect("SAVED")
         check("HPRK met verkeerd uiterlijk, plek, lengte of scene niet doorgegeven", not b.take("HPRK"), str(b.lines))
+        # nl.7.12 : lopen en "weg" herhalen komen allemaal door ; vanuit een schrijn hoort de ander buiten niets, dus zijn
+        # paard blijft daar op de laatste plek staan (horse.cpp, ReceiveParked).
+        gone = "HPRK 0 0 0 0 0 " + " ".join(["0.000"] * 12)
+        for x in ("1890.750", "1893.250", "2001.750"):
+            a.send(mare.replace("1890.750", x))
+        a.send(gone + " MainField")
+        a.send(gone + " MainField")
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        got = [l.split() for l in b.take("HPRK")]
+        check("lopend en gefloten paard : elke plek en elke 'weg' in volgorde", [g[2] + " " + g[-2] for g in got]
+              == ["1 1890.750", "1 1893.250", "1 2001.750", "0 0.000", "0 0.000"], str(got))
+        a.send(mare)
+        b.expect("HPRK")
+        a.send(f"{MTX_MATRIX} 0 CDungeon/Dungeon038")
+        a.send(gone + " CDungeon/Dungeon038")
+        a.send(mare)
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        check("in een schrijn : geen 'weg' en geen plek naar de ander buiten", not b.take("HPRK"), str(b.lines))
+        a.send(MTX)
+        b.expect("MTX 1 ")
+        a.send(mare)
+        check("... en terug buiten weer wel", b.expect("HPRK") == "HPRK 1 " + mare[5:], str(b.lines))
         a.send("ZZZZ 1 2 3")
         a.send("SAVED 14")
         check("een bericht dat de relay niet kent wordt genegeerd, de verbinding blijft",
@@ -4238,10 +4902,13 @@ def main():
     shared_item_tests(check)
     with tempfile.TemporaryDirectory() as quest_tmp:
         quest_tests(quest_tmp, check)
+        terminal_tests(quest_tmp, check)
+        korok_reset_tests(quest_tmp, check)
     beast_angle_tests(check)
     life_scene_tests(check)
     world_event_tests(check)
     campfire_tests(check)
+    grass_tests(check)
     lease_stop_tests(check)
     lease_first_tests(check)
     aggro_tests(check)
@@ -4249,7 +4916,8 @@ def main():
     ruta_telemetry_tests(check)
     ruta_release_tests(tmp, check)
     mod_version_tests(tmp, check)
-    ledger_tests(tmp, check)
+    for giver_first in (False, True):
+        ledger_tests(tmp, check, giver_first)
     ledger_locked_tests(tmp, check)
     nickname_tests(check)
     encounter_tests(check)
@@ -4264,6 +4932,7 @@ def main():
     moon_renumber_tests(check)
     rupee_tests(tmp, check)
     mail_tests(tmp, check)
+    dropout_tests(tmp, check)
     seat_tests(check)
 
     failed = [n for n, ok in results if not ok]

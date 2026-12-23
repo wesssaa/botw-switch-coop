@@ -19,6 +19,17 @@ namespace coop::game {
      */
     void OnFrameStart();
 
+    /* Meting van OnFrameStart in dit beeld, voor de regel "perf (piek)" : op 22-12-2026 stond het spel in een co-op
+       sessie soms 50 tot 240 ms stil in dit deel, zonder dat het logboek zei waarin. Alleen de speldraad. */
+    struct FrameStartCost {
+        std::uint32_t m_SortUs = 0;   /* vorige acteurlijst bewaren en sorteren */
+        std::uint32_t m_WalkUs = 0;   /* de acteurlijst van het spel doorlopen */
+        std::uint32_t m_Queries = 0;  /* vragen aan het systeem of geheugen leesbaar is */
+        int m_Actors = 0;
+        bool m_Flushed = false;       /* leescache in dit beeld geleegd */
+    };
+    const FrameStartCost& LastFrameStartCost();
+
     /* true si [addr, addr+size) est mappe en lecture (avec cache, voir game.cpp). */
     bool CanReadMemory(std::uintptr_t addr, std::size_t size);
 
@@ -88,6 +99,9 @@ namespace coop::game {
     /* false si la version n'est pas supportee ou si le gestionnaire du monde n'existe pas. */
     bool ReadWorld(WorldState& out);
 
+    /* Kijkrichting van de camera over de grond (x, z ; lengte 1). false : niet leesbaar. Speldraad. */
+    bool ReadCameraHeading(float& x, float& z);
+
     /*
      * Demande au jeu de regler l'heure : ecrit TimeMgr::mNewTime, que le jeu
      * applique lui-meme a l'image suivante (worldTimeMgr.cpp, calc). 0 <= time < 360.
@@ -125,6 +139,17 @@ namespace coop::game {
      * A appeler depuis le fil principal du jeu. false si refuse ou non supporte.
      */
     bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle);
+
+    /* Wapens die een vijand bij het maken meekreeg : EquipItem1..4 en ArrowName. "None" = niets opgegeven. */
+    struct EnemyGear {
+        static constexpr int Items = 5, Arrow = 4, Length = 24;
+        bool m_Known = false; /* gelezen of gemeld ; onwaar = weten we niet */
+        char m_Items[Items][Length] = { "None", "None", "None", "None", "None" };
+    };
+    /* Alleen voor een Enemy_* die al draait (GetActorState 1). false : nog niet te lezen. Spelthread. */
+    bool ReadEnemyGear(std::uintptr_t actor, EnemyGear& out);
+    /* Zelfde aanvraag, met die wapens erbij. */
+    bool RequestCreateEnemy(const char* name, const float pos[3], const EnemyGear& gear, ActorHandle& handle);
 
     /*
      * Meme demande, sans poignee. Avec une poignee, le jeu laisse l'acteur endormi
@@ -167,6 +192,41 @@ namespace coop::game {
      */
     bool DeleteActor(std::uintptr_t actor);
 
+    /*
+     * Een kaartacteur opnieuw laten maken, precies zoals het spel dat doet bij weglopen en terugkomen : deleteLater en daarna
+     * bit 0x200 van zijn kaartobject (main+0x10964cc en main+0x1522fe0). Met dat bit zet unlinkProc (main+0x10a72b8) het
+     * kaartobject helemaal terug, dus het spel maakt de acteur weer en die leest zijn vlag opnieuw. Zonder dat bit (gewone
+     * DeleteActor) blijft hij weg tot de zone opnieuw geladen wordt. false : geen kaartobject of het spel weigert. Speldraad.
+     */
+    bool ReloadMapActor(std::uintptr_t actor);
+
+    /*
+     * Een slapende kaartacteur (toestand 0 : het spel tekent alleen zijn vervanger, bomen tot vlak bij de speler) wakker laten
+     * worden, hoe ver hij ook staat. Bit 7 van +0x524 slaat in het spel zelf alleen de afstandsregel over (main+0x15322f8) ; de
+     * rest van canWakeUp_ (main+0x1532b00 : natuurkunde, gekoppelde objecten) blijft gelden. Een paar beelden later is hij
+     * toestand 1. false : slaapt niet, of geen kaartobject. Speldraad.
+     */
+    bool WakeMapActor(std::uintptr_t actor);
+
+    /*
+     * Een kaartacteur tot zo'n 250 m houden en tekenen. Zonder dit ruimt het spel een verre, net gewekte boom na ~1,5 s weer op
+     * (main+0x15275a8 : met bit 7 van +0x524 geldt de kleine afstand +0x428), nog voor zijn stronk er is. Speldraad.
+     */
+    void KeepMapActor(std::uintptr_t actor);
+
+    /*
+     * Een verre acteur blijven berekenen. Het LOD-beheer pauzeert wie te ver weg of buiten beeld is (main+0x10bd8f0) ; een boom
+     * kijkt dan niet meer of hij om moet (main+0x151fe54 slaat alles over). Zelf haalt het spel een vallende boom ook uit de
+     * pauze (main+0x950db4), maar pas als de val begonnen is. Geldt zolang de acteur bestaat. false : geen LOD-stand. Speldraad.
+     */
+    bool KeepCalculating(std::uintptr_t actor);
+
+    /*
+     * DeleteActor, en ook de vervanger weg die het spel voor een slapend kaartobject tekent, met zijn botsing : zo doet het spel
+     * het zelf als een boom zonder wakkere acteur omgaat (main+0x1492760). Speldraad.
+     */
+    bool RemoveMapActor(std::uintptr_t actor);
+
     /* true si ce pointeur figure encore dans la liste d'ActorCreator (acteur vivant). */
     bool IsActorListed(std::uintptr_t actor);
 
@@ -179,6 +239,10 @@ namespace coop::game {
     int GetActorState(std::uintptr_t actor);
     /* BaseProc::mId, een volgnummer per acteur ; 0 = onbekend. */
     std::uint32_t GetActorId(std::uintptr_t actor);
+    /* Nog steeds dezelfde acteur : na het opruimen kan er op dit adres een ander staan. Fil du jeu. */
+    inline bool IsSameActor(std::uintptr_t actor, std::uint32_t id) {
+        return IsActorListed(actor) && GetActorId(actor) == id;
+    }
 
     /* Acteur associe a la poignee une fois sa creation terminee, sinon 0. */
     std::uintptr_t GetReadyActor(const ActorHandle& handle);
@@ -232,6 +296,17 @@ namespace coop::game {
     bool SetBodyTransform(std::uintptr_t body, const float mtx[12]);
     /* Type de mouvement du corps principal : 0 Dynamic, 1 Fixed, 2 Keyframed, 3 Unknown ; -1 sans corps (NOTES 6.23). */
     int GetActorMotionType(std::uintptr_t actor);
+    struct BodyState {
+        int m_Motion = -1;     /* als GetActorMotionType */
+        bool m_Awake = false;  /* Havok rekent er nu aan */
+        bool m_Fixed = false;  /* vastgezet door Stasis (of een andere pauze) */
+    };
+    BodyState ReadActorBody(std::uintptr_t actor);
+    /* Wakker maken zoals de eigen Magnesis bij loslaten, alleen als het lichaam dynamisch is : een voorwerp dat stilhing
+       slaapt, en valt anders niet. false als er niets te wekken was. Speldraad. */
+    bool WakeActorBody(std::uintptr_t actor);
+    /* Het einde van Stasis voor de natuurkunde : alle lichamen van de acteur weer los (en wakker). Speldraad. */
+    bool ReleaseActorBodies(std::uintptr_t actor);
     /* Fait exploser une bombe de la tablette (RemoteBomb::changeToExplodeChild, main 1.9.0). 0 si fait. Fil du jeu. */
     int ExplodeRemoteBomb(std::uintptr_t actor);
     /* Demande l'explosion comme la tablette (octet de detonation de l'IA, NOTES 6.22) : le jeu allume la forme chimique,
@@ -362,6 +437,8 @@ namespace coop::game {
        ruimt het op bij het sluiten. cleanup : geen menu open, meteen opruimen. Held : Link heeft het nu in zijn handen.
        Uitgeruste voorwerpen gaan nooit weg, behalve een deel van de pijlen. Fil du jeu. */
     TakeResult TakePouchItem(const PouchEntry& want, int count, bool cleanup);
+    /* De stapel met deze naam in de tas ; onwaar : die is er niet (of de tas is niet te lezen). Fil du jeu. */
+    bool FindPouchStack(const char* name, PouchEntry& out);
     /* Het spel zelf zou dit nu niet kunnen oppakken (vak vol, stapel boven 999). */
     bool CannotGetItem(const char* name, int count);
     /* Tijdelijke tas (Proef van het Zwaard, Eventide) : het spel gooit die straks weg. */
@@ -378,10 +455,6 @@ namespace coop::game {
        apres chaque ajout. A appeler apres avoir modifie un objet de l'inventaire. Fil du jeu. */
     bool SavePouchToGameData();
 
-    /* Uitgeruste stapel (pijlen) met `count` verkleinen ; removeItem slaat die over. Er blijft er minstens een over,
-       anders onwaar en niets veranderd. Daarna SavePouchToGameData. Fil du jeu. */
-    bool ReduceEquippedStack(const char* name, int count);
-
     /* Retire un exemplaire de l'objet `name` de l'inventaire (PauseMenuDataMgr::removeItem : un de moins pour
        une pile, sinon l'objet). target != 0 (arme) : c'est cet objet-la qui part ; false s'il est equipe ou
        introuvable. before / after : nombre d'entrees de la liste. Fil du jeu. */
@@ -391,7 +464,7 @@ namespace coop::game {
     int ListPouchWeapons(const char* name, std::uintptr_t* out, int max);
 
     /* Une arme, un arc ou un bouclier non equipe de ce nom, de cette durabilite et de ce bonus ; 0 si aucun. Fil du jeu. */
-    std::uintptr_t FindPouchWeapon(const char* name, int value, const WeaponBonus& bonus);
+    std::uintptr_t FindPouchWeapon(const char* name, int value, const WeaponBonus& bonus, bool equipped = false);
 
     /* La seule arme de ce nom absente de `before` (relevee avant un ramassage), 0 si aucune ou plusieurs. */
     std::uintptr_t FindNewPouchWeapon(const char* name, const std::uintptr_t* before, int beforeN);

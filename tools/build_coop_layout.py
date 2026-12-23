@@ -500,6 +500,10 @@ TEXTS = [
     # Titanen, kasteel van Hyrule en laatste proef : daar is de minimap het 3D-model rond (410, -216), 512 x 288. Eronder
     # is geen ruimte, dus onderin dat vak ; N_MiniMapPos_00 schuift per Titaan mee.
     dict(MINIMAP_TEXT, file="blyt/AppMapDungeon_00.bflyt", parent="N_MiniMapPos_00", pos=(410.0, -336.0)),
+    # Naam van de partner boven zijn levensbalk, vlak boven de getallen (T_HP_00 : midden op 11, 18 hoog). Zelfde ouder als de
+    # balk, dus zelfde plek, grootte en in- en uitvliegen. Bij vijanden blijft het vak leeg (partner_ui.cpp, UpdateNames).
+    dict(MINIMAP_TEXT, file="blyt/PaEnemyGauge_00.bflyt", new="T_CoopName_00", parent="N_Gauge_00", pos=(0.0, 28.0),
+         text_id="@T_CNam_00"),
 ]
 
 

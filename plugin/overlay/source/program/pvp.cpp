@@ -221,6 +221,7 @@ namespace coop::pvp {
         /* ---- fleches ---- */
         struct ArrowTrack {
             std::uintptr_t m_Actor = 0;
+            std::uint32_t m_Id = 0;
             float m_Prev[3] = {};
             std::uint64_t m_Since = 0;
             int m_Extra = 0;      /* fleche elementaire : +10 ; bombe : -1 (50 fixe) */
@@ -321,6 +322,7 @@ namespace coop::pvp {
                 Logging.Log("[botw-coop] elkaar raken : pijl %s niet gevolgd (geen plaats)", info.m_Name);
             if (free != nullptr) {
                 free->m_Actor = info.m_Actor;
+                free->m_Id = coop::game::GetActorId(info.m_Actor);
                 std::memcpy(free->m_Prev, info.m_Pos, sizeof(free->m_Prev));
                 free->m_Since = ctx->m_Now;
                 free->m_Extra = extra;
@@ -344,7 +346,7 @@ namespace coop::pvp {
             for (auto& a : s_Arrows) {
                 if (a.m_Actor == 0)
                     continue;
-                if (now - a.m_Since > ArrowLifeMs || !coop::game::IsActorListed(a.m_Actor) || coop::game::GetActorState(a.m_Actor) == 3) {
+                if (now - a.m_Since > ArrowLifeMs || !coop::game::IsSameActor(a.m_Actor, a.m_Id) || coop::game::GetActorState(a.m_Actor) == 3) {
                     static int s_EndLogs = 0;
                     if (a.m_Closest < 5.0f && s_EndLogs++ < 30)
                         Logging.Log("[botw-coop] elkaar raken : pijl klaar, %s, dichtst bij het lichaam %.2f m", a.m_Done ? "raak" : "mis",
