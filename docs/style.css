@@ -65,6 +65,8 @@ a:hover { color: var(--friend); }
 .after { margin-top: 1.5rem; }
 
 .shot { margin-bottom: 2.5rem; }
+.play { max-width: 492px; }
+.play figcaption { margin-top: .6rem; }
 .shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
 .steps { counter-reset: s; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.75rem 2.5rem; }
 .steps li { counter-increment: s; position: relative; padding-left: 2.75rem; }

@@ -490,8 +490,8 @@ Dutch.
 - **[LibHac](https://git.ryujinx.app/ryubing/libhac)** by Alex Barney and the Ryujinx team lets the launcher read your own game files.
 - The Ryujinx team, and everyone who documented how Breath of the Wild works.
 
-This fork adds the launcher in English and Dutch, automatic updates and extra co-op features. AI tools were used to help
-write the code and the texts.
+This fork adds the launcher in English and Dutch, automatic updates and extra co-op features. The ideas
+are mine, and the code and texts were made with the help of AI.
 
 ## License and legal
 
