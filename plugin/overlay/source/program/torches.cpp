@@ -42,16 +42,20 @@ namespace coop::torches {
         }
 
         /*
-         * Houtvuren en vuurstandaards uit de kaart (namen uit ActorInfo.product.sbyml). Alleen het aansteken wordt
-         * gedeeld, nooit het doven : regen, wind en opgebrand hout verschillen per wereld, en dan zouden de twee
-         * werelden elkaars vuur blijven aan- en uitzetten. Om dezelfde reden geen herhaling elke 5 s en hoogstens een
-         * melding per FireplaceEvery. Niet SignalFireWood (opdracht) ; hout uit een bundel heeft geen kaartnummer.
+         * Houtvuren en vuurstandaards uit de kaart (namen uit ActorInfo.product.sbyml). Aan en uit worden
+         * gedeeld. Hoogstens een melding per FireplaceEvery, dan altijd de stand van dat moment : zo blijven twee werelden
+         * elkaars vuur nooit snel aan- en uitzetten. Wie geladen heeft ziet weer de beginstand van de kaart ; daarom
+         * herhaalt wie een andere stand heeft die elke FireplaceRetell. De ander heeft dan niets te herhalen. Niet SignalFireWood (opdracht) ; hout uit een bundel heeft geen kaartnummer.
          */
-        constexpr std::uint64_t FireplaceEvery = 300;
+        constexpr std::uint64_t FireplaceEvery = 300, FireplaceRetell = 900;
 
         bool IsFireplace(const char* name) {
             return std::strcmp(name, "FireWood") == 0 || std::strstr(name, "TorchStand") != nullptr;
         }
+
+        /* Lantaarn met blauw vuur op de weg naar de twee labs. Zelfde IA (SwitchTorchSpType in de kaart) : hij telt alleen blauw
+           vuur en onthoudt het in een vlag. Alleen het aansteken wordt gedeeld ; de ovens blijven per speler (flags.cpp). */
+        bool IsLantern(const char* name) { return std::strcmp(name, "TwnObj_AncientCandlePoleRoofOff_A_01") == 0; }
 
         struct Tracked {
             std::uintptr_t m_Actor = 0;
@@ -64,8 +68,10 @@ namespace coop::torches {
             std::uint64_t  m_IgnoreIgnitionUntil = 0;
             bool           m_Seen = false;
             bool           m_Blue = false;
-            bool           m_Fireplace = false;    /* houtvuur of vuurstandaard, zie IsFireplace */
-            std::uint64_t  m_AnnouncedAt = 0;
+            bool           m_Fireplace = false;    /* IsFireplace en IsLantern */
+            bool           m_Lantern = false;      /* alleen het aansteken delen */
+            int            m_First = -1;           /* stand van de kaart bij het laden */
+            std::uint64_t  m_AnnouncedAt = 0, m_RetellAt = 0;
             bool           m_AnnouncePending = false;
             bool           m_LocalLit = false; /* allumee ici par le joueur local (annoncee), toujours allumee */
         };
@@ -112,7 +118,7 @@ namespace coop::torches {
         void Update(Tracked& t, const coop::game::ActorInfo& info) {
             std::memcpy(t.m_Pos, info.m_Pos, sizeof(t.m_Pos));
             t.m_Seen = true;
-            const int lit = !t.m_Fireplace ? coop::game::GetSwitchTorchLit(info.m_Actor)
+            const int lit = !t.m_Fireplace || t.m_Lantern ? coop::game::GetSwitchTorchLit(info.m_Actor)
                 : coop::game::GetActorState(info.m_Actor) == 1 ? coop::game::GetActorBurning(info.m_Actor) : -1;
             if (lit < 0)
                 return; /* etat illisible cette image (gelee, en creation...) : rien ne change */
@@ -126,8 +132,7 @@ namespace coop::torches {
                         Logging.Log("[botw-coop] fakkel : %08x %s voor de partner (niet teruggestuurd)", t.m_Hash,
                             lit == 1 ? "aan" : "uit");
                 } else if (s_Frames - t.m_Since >= SettleFrames) {
-                    t.m_AnnouncePending = !t.m_Fireplace
-                        || (lit == 1 && (t.m_AnnouncedAt == 0 || s_Frames - t.m_AnnouncedAt >= FireplaceEvery));
+                    t.m_AnnouncePending = !t.m_Lantern || lit == 1;
                     t.m_LocalLit = lit == 1 && !t.m_Fireplace;
                     coop::cutscene::NoteWorldChange(false);
                     if (lit == 0)
@@ -136,16 +141,24 @@ namespace coop::torches {
             }
             if (lit == 0)
                 t.m_LocalLit = false;
+            if (t.m_Lit != lit)
+                t.m_RetellAt = s_Frames + FireplaceRetell;
             t.m_Lit = lit;
-            if (t.m_AnnouncePending && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius && Announce(t)) {
+            if (s_Frames - t.m_Since < SettleFrames)
+                t.m_First = lit;
+            const bool wait = t.m_Fireplace && t.m_AnnouncedAt != 0 && s_Frames - t.m_AnnouncedAt < FireplaceEvery;
+            if (t.m_AnnouncePending && !wait && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius && Announce(t)) {
                 t.m_AnnouncePending = false;
                 t.m_AnnouncedAt = s_Frames;
+            } else if (t.m_Fireplace && !t.m_Lantern && lit != t.m_First && s_Frames >= t.m_RetellAt
+                && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius && Announce(t, true)) {
+                t.m_RetellAt = s_Frames + FireplaceRetell;
             }
         }
 
         bool OnScan(const coop::game::ActorInfo& info, void*) {
             if (info.m_Name == nullptr || info.m_HashId == 0
-                || !(IsTorch(info.m_Name) || (coop::config::g_FireSync && IsFireplace(info.m_Name))))
+                || !(IsTorch(info.m_Name) || IsLantern(info.m_Name) || (coop::config::g_FireSync && IsFireplace(info.m_Name))))
                 return false;
             Tracked* freeSlot = nullptr;
             for (Tracked& t : s_Tracked) {
@@ -169,8 +182,9 @@ namespace coop::torches {
             *freeSlot = Tracked {};
             freeSlot->m_Actor = info.m_Actor;
             freeSlot->m_Hash = info.m_HashId;
-            freeSlot->m_Blue = IsBlueTorch(info.m_Name);
-            freeSlot->m_Fireplace = IsFireplace(info.m_Name);
+            freeSlot->m_Lantern = IsLantern(info.m_Name);
+            freeSlot->m_Blue = freeSlot->m_Lantern || IsBlueTorch(info.m_Name);
+            freeSlot->m_Fireplace = freeSlot->m_Lantern || IsFireplace(info.m_Name);
             freeSlot->m_Since = s_Frames;
             /* Premier releve : etat de depart, jamais annonce (deja allumee au chargement, ou eteinte). */
             Update(*freeSlot, info);
@@ -201,7 +215,7 @@ namespace coop::torches {
                 Tracked* t = FindTracked(p.m_Hash);
                 if (t == nullptr || t->m_Lit < 0)
                     continue;
-                if (t->m_Fireplace && !p.m_Lit) {
+                if (t->m_Lantern && !p.m_Lit) {
                     p = Pending {};
                     continue;
                 }

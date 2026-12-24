@@ -172,28 +172,36 @@ namespace coop::grass {
             return true;
         }
 
-        void Ignite(std::uintptr_t grid, std::int32_t x, std::int32_t z, int& lit) {
+        /* Waarom een cel van de partner hier wel of niet vlam vat (sessie 23-12-2026 : vijf keer 0 van N). */
+        enum Lit : int { Aan, BuitenRaster, BijOnzeVoeten, GeenGras, AlVerbrand, AlHeet, Nat, LitCount };
+
+        Lit Ignite(std::uintptr_t grid, std::int32_t x, std::int32_t z) {
             const auto* origin = reinterpret_cast<const std::int32_t*>(grid + Grid_Origin);
             const std::int32_t key[2] = { x, z }, local[2] = { x - origin[0], z - origin[1] };
             if (local[0] < 0 || local[0] >= GridSize || local[1] < 0 || local[1] >= GridSize)
-                return;
+                return BuitenRaster;
             const float dx = (static_cast<float>(x) + 0.5f) * CellSize - s_Player[0].load(std::memory_order_relaxed);
             const float dz = (static_cast<float>(z) + 0.5f) * CellSize - s_Player[2].load(std::memory_order_relaxed);
             if (!coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed) && dx * dx + dz * dz < NoFriendlyFire * NoFriendlyFire)
-                return;
+                return BijOnzeVoeten;
             reinterpret_cast<void (*)(std::uintptr_t, const std::int32_t*)>(Main(ActivateCell))(grid, local);
             const auto cell = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, const std::int32_t*)>(Main(FindCell))(grid, key);
             if (cell == 0)
-                return;
+                return GeenGras;
             auto& state = *reinterpret_cast<std::uint8_t*>(cell + Cell_State);
             auto& heat = *reinterpret_cast<float*>(cell + Cell_Heat);
-            if ((state & State_Active) == 0 || (state & (State_Done | State_Burning)) != 0 || heat >= 1.0f
-                || *reinterpret_cast<const float*>(cell + Cell_Wet) >= 1.0f)
-                return;
+            if ((state & State_Active) == 0)
+                return GeenGras;
+            if ((state & (State_Done | State_Burning)) != 0)
+                return AlVerbrand;
+            if (heat >= 1.0f)
+                return AlHeet;
+            if (*reinterpret_cast<const float*>(cell + Cell_Wet) >= 1.0f)
+                return Nat;
             /* Warmte 1 : vanaf hier brandt een cel in het spel zelf. */
             state |= State_Heated;
             heat = 1.0f;
-            lit++;
+            return Aan;
         }
 
         void ReadFire(std::uintptr_t grid, std::uint64_t revision, std::uint64_t now) {
@@ -247,7 +255,7 @@ namespace coop::grass {
                             k = Known {};
                     }
                     Burn in;
-                    int lit = 0, asked = 0;
+                    int why[LitCount] = {}, asked = 0;
                     while (g_BurnIn.Pop(in)) {
                         if (TooOld(now, in.m_Frame) || in.m_Scope.m_StageRevision != revision)
                             continue; /* nog van voor het laden */
@@ -256,11 +264,13 @@ namespace coop::grass {
                                 const std::int32_t x = in.m_Tile[0] * 8 + (bit & 7), z = in.m_Tile[1] * 8 + (bit >> 3);
                                 asked++;
                                 Remember(x, z, now);
-                                Ignite(grid, x, z, lit);
+                                why[Ignite(grid, x, z)]++;
                             }
                     }
                     if (asked > 0 && s_FireLogs.Allow())
-                        Logging.Log("[botw-coop] gras : brand van de partner, %d van %d cellen hier aangestoken", lit, asked);
+                        Logging.Log("[botw-coop] gras : brand van de partner, %d van %d cellen hier aangestoken (te ver weg %d, bij onze voeten %d,"
+                                    " geen gras %d, brandt of verbrand %d, al heet %d, nat %d)", why[Aan], asked, why[BuitenRaster], why[BijOnzeVoeten],
+                            why[GeenGras], why[AlVerbrand], why[AlHeet], why[Nat]);
                 }
                 else
                     for (Burn old; g_BurnIn.Pop(old);) { }

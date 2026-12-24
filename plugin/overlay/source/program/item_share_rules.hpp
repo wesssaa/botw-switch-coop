@@ -20,6 +20,7 @@ namespace coop::item_share_rules {
      *   kampioenen (flags.cpp, GiveReward) ;
      * - wat ieder zelf moet krijgen, omdat het verhaal erop wacht : de zweefdoek (geen Obj_-naam) en de Sheikah-steen ;
      * - runes, camera, album en compendium : horen bij de toren- en labostappen en hebben hun eigen deelregel ;
+     * - de Donderhelm uit het verhaal van Naboris : die tussenstappen doet ieder zelf (flags.cpp, RelicSteps) ;
      * - pijlen (Obj_*Arrow*) en de zegels van de DLC-proeven (de quest telt ze per speler) ;
      * - kleine sleutels : in een shrine opent elke speler zijn eigen deur.
      */
@@ -27,7 +28,7 @@ namespace coop::item_share_rules {
         if (name == nullptr || !Starts(name, "Obj_"))
             return false;
         for (const char* no : { "Obj_DungeonClearSeal", "Obj_KorokNuts", "Obj_HeroSoul_", "Obj_DLC_HeroSoul_", "Obj_DLC_HeroSeal_", "Obj_DRStone", "Obj_Key",
-                 "Obj_RemoteBomb", "Obj_Magnetglove", "Obj_StopTimer", "Obj_IceMaker", "Obj_Camera", "Obj_Album", "Obj_PictureBook", "Obj_SheikPad" })
+                 "Obj_Armor_115_Head", "Obj_RemoteBomb", "Obj_Magnetglove", "Obj_StopTimer", "Obj_IceMaker", "Obj_Camera", "Obj_Album", "Obj_PictureBook", "Obj_SheikPad" })
             if (Starts(name, no))
                 return false;
         return std::string_view(name).find("SmallKey") == std::string_view::npos

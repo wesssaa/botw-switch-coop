@@ -41,9 +41,9 @@ static class RyujinxShortcuts
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Internet Explorer\Quick Launch"),
     };
 
-    static dynamic NewShell() => Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!)!;
+    internal static dynamic NewShell() => Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!)!;
 
-    static IEnumerable<string> Links(IEnumerable<string> folders)
+    internal static IEnumerable<string> Links(IEnumerable<string> folders)
     {
         var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         // Bureaublad: niet in gewone mappen erop kijken (dat kunnen er veel zijn).
@@ -116,7 +116,7 @@ static class RyujinxShortcuts
         && RyujinxLocator.ExeNames.Contains(Path.GetFileName(target), StringComparer.OrdinalIgnoreCase)
         && !(args ?? "").Split(' ').Any(x => x is "-r" or "--root-data-dir");
 
-    static bool Same(string a, string b)
+    internal static bool Same(string a, string b)
     {
         try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
         catch (Exception) { return false; }

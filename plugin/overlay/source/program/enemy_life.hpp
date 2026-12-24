@@ -33,6 +33,7 @@ namespace coop::enemy_life {
         std::uint64_t m_StageRevision = 0;
         int           m_From = 0;  /* afzender, 0 = opgeslagen stand van de server */
         std::uint64_t m_AtUs = 0;  /* ontvangen op */
+        std::uint32_t m_Before = 0; /* leven voor een klap van de speler zelf, 0 = onbekend (life_rules.hpp) */
     };
 
     inline coop::flags::Queue<LifeMsg> g_Outgoing; /* fil du jeu -> fil reseau */
@@ -150,6 +151,8 @@ namespace coop::enemy_life {
     bool IsFollowingPartner(std::uint32_t hashId);
     /* Vecht deze vijand nu (aggro_rules::IsFightSequence), hier of bij de partner ? Fil du jeu. */
     bool IsFighting(std::uint32_t hashId);
+    /* Vecht er nu een vijand in de buurt, hier of bij de partner ? Fil du jeu. */
+    bool AnyFight();
 
     /*
      * De partner heeft deze vijand verslagen (zijn vlag kwam ageFrames beelden geleden binnen) : waar als onze kopie

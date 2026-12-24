@@ -15,6 +15,8 @@
  *
  *   RUNE <soort> <HashId> <ms> <matrix 3x4> <scene>   soort 1 vastgehouden, 2 stilgezet, 3 losgelaten en nog in beweging, 0 klaar
  *   RIMP <HashId> <stoot x y z> <raakpunt x y z> <4 getallen van het spel> <scene>   klap op een stilgezet voorwerp
+ *   RSUM <HashId> <stoot x y z> <raakpunt x y z> <klappen> <scene>   alles bij elkaar, van de leider ; dat is de richtingspijl.
+ *        Bij elke verandering en elke seconde (CAP RSUM 1). Zonder RSUM telt ieder de klappen (RIMP) zelf op.
  *
  * De runes van de ander blijven vrij : zijn Magnesis- en Stasis-beheer in het spel wordt niet gebruikt, alleen het
  * voorwerp zelf (vlag "stilgezet", kleur, kettingen) wordt aangepast.
@@ -37,6 +39,14 @@ namespace coop::rune_share {
         float m_Impulse[3] = {};
         float m_Point[3] = {};
         std::int32_t m_Args[4] = {};
+    };
+
+    /* Verzamelde stoot van een stilgezet voorwerp : de richtingspijl. */
+    struct Sum {
+        coop::session::SpatialScope m_Scope;
+        std::uint32_t m_Hash = 0, m_Hits = 0;
+        float m_Impulse[3] = {};
+        float m_Point[3] = {};
     };
 
     /* Een lezer ; meerdere schrijvers mogen (klappen komen uit de actordraden van het spel). */
@@ -72,6 +82,8 @@ namespace coop::rune_share {
 
     inline Queue<Move, 64> g_Outgoing, g_Incoming;
     inline Queue<Impulse, 32> g_ImpulseOut, g_ImpulseIn;
+    inline Queue<Sum, 8> g_SumOut, g_SumIn;
+    inline std::atomic<bool> g_SumCap { false }; /* de server kent RSUM */
 
     void Install();
 
@@ -79,6 +91,8 @@ namespace coop::rune_share {
     void OnFrame();
     /* Speldraad, elk beeld dat de pop getekend wordt : straal van zijn Slate naar het voorwerp. */
     void OnFramePuppet(const float puppetMtx[12]);
+    /* Hoe steil de partner zijn Magnesis-voorwerp omhoog houdt (sinus, omlaag negatief) ; 0 als hij niets vasthoudt. Speldraad. */
+    float RemoteHeldRise();
 
     /* De gewone volgregels blijven van dit voorwerp af (wij of de partner zijn ermee bezig). Speldraad. */
     bool Owns(std::uint32_t hashId);

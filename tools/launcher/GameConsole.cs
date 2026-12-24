@@ -36,7 +36,7 @@ static class GameConsole
                 // Al een console (launcher vanaf de opdrachtregel): die gebruiken en later niet loskoppelen.
                 if (GetConsoleWindow() == IntPtr.Zero)
                 {
-                    if (!AllocConsole())
+                    if (!OpenMinimized())
                         return;
                     _allocated = true;
                     SetConsoleOutputCP(65001);
@@ -55,6 +55,35 @@ static class GameConsole
                 _out = null;
             }
         }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AllocOptions { public int Mode; public int UseShowWindow; public ushort ShowWindow; }
+
+    [DllImport("kernel32.dll")] static extern int AllocConsoleWithOptions(ref AllocOptions options, out int result);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+
+    /// <summary>
+    /// Klein in de taakbalk, zonder de focus te pakken: een zwart venster vol tekst boven op het spel leek iets waar de speler
+    /// wat mee moest. Wie wil meekijken, klikt het aan. Nieuwe Windows 11: meteen klein; anders vlak na het openen.
+    /// </summary>
+    static bool OpenMinimized()
+    {
+        const int minimized = 7;   // SW_SHOWMINNOACTIVE
+        try
+        {
+            var options = new AllocOptions { Mode = 1 /* nieuw venster */, UseShowWindow = 1, ShowWindow = minimized };
+            if (AllocConsoleWithOptions(ref options, out _) >= 0)
+                return true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Windows 10 of een oudere 11.
+        }
+        if (!AllocConsole())
+            return false;
+        ShowWindow(GetConsoleWindow(), minimized);
+        return true;
     }
 
     public static void WriteLine(string line)

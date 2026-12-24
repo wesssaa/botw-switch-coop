@@ -79,6 +79,8 @@ namespace coop::config {
                 g_Meal = flag != 0;
             if (std::sscanf(line, "extra_messages=%u", &flag) == 1)
                 g_ExtraMessages = flag != 0;
+            if (std::sscanf(line, "gestures=%u", &flag) == 1)
+                g_Gestures = flag != 0;
             if (std::sscanf(line, "starter_kit=%u", &flag) == 1)
                 g_StarterKit = flag != 0;
             if (std::sscanf(line, "minimap_edge=%u", &flag) == 1 && flag >= 40 && flag <= 1000)
@@ -92,6 +94,12 @@ namespace coop::config {
                 coop::rupees::g_ShareRupees = flag != 0;
             if (std::sscanf(line, "partner_hud_ingame=%u", &flag) == 1)
                 g_PartnerHudInGame.store(flag != 0, std::memory_order_relaxed);
+            if (std::sscanf(line, "partner_icon=%u", &flag) == 1)
+                g_PartnerIcon.store(flag != 0, std::memory_order_relaxed);
+            if (std::sscanf(line, "partner_pins=%u", &flag) == 1)
+                g_PartnerPins.store(flag != 0, std::memory_order_relaxed);
+            if (std::strncmp(line, "role=guest", 10) == 0)
+                g_RoleGuest = true;
             if (std::strncmp(line, "lang=", 5) == 0)
                 g_English = (line[5] == 'e' || line[5] == 'E') && (line[6] == 'n' || line[6] == 'N');
             if (std::sscanf(line, "desktop_hud_port=%u", &flag) == 1 && flag <= 65535)
@@ -523,7 +531,7 @@ namespace coop::config {
                 openRc, g_HostIp[0], g_HostIp[1], g_HostIp[2], g_HostIp[3], g_HostPort);
             return;
         }
-        static char text[1024];
+        static char text[2048];
         long size = 0;
         std::size_t got = 0;
         std::uint32_t rc = reinterpret_cast<GetSizeFn>(sizeAddr)(&size, file);
@@ -546,6 +554,8 @@ namespace coop::config {
             line = end;
         }
 
+        Logging.Log("[botw-coop] config: spelden van de partner : %s, zijn icoon op de kaart : %s", g_PartnerPins.load(std::memory_order_relaxed) ? "tonen" : "niet tonen",
+            g_PartnerIcon.load(std::memory_order_relaxed) ? "tonen" : "niet tonen");
         Logging.Log("[botw-coop] config: bestand gelezen (%lu bytes), relay = %u.%u.%u.%u:%u, sessiewachtwoord : %s",
             got, g_HostIp[0], g_HostIp[1], g_HostIp[2], g_HostIp[3], g_HostPort, g_Password[0] != '\0' ? "ja" : "nee");
     }

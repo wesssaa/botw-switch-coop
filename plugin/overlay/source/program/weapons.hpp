@@ -33,6 +33,7 @@ namespace coop::weapons {
     struct Pose {
         std::uint32_t m_Crc = 0;   /* CRC32 du nom de l'acteur Weapon_*, 0 = emplacement vide */
         float m_Rel[12] = {};      /* matrice 3x4 (lignes) de l'objet dans le repere de Link */
+        std::uint8_t m_Fire = 0;   /* 0 brandt niet, 1 brandt, 2 blauw vuur */
         std::uint8_t m_Hand = 0;   /* 1 linkerhand, 2 rechterhand, 3 riem (Slate) : de ontvanger hangt hem daar aan de pop */
     };
 
@@ -64,6 +65,21 @@ namespace coop::weapons {
     inline PoseSlot g_Local[Slots];
     /* Ecrit par le fil reseau (messages WPN du partenaire), lu par le fil du jeu. */
     inline PoseSlot g_Remote[Slots];
+    /*
+     * Brandend wapen : elk spel meet zijn eigen vuur (WPN ... <hand> <vuur>), dus doven door regen, water, wegstoppen of breken
+     * gaat vanzelf goed. De ander ziet de vlam van het spel op de kopie. Raakt die vlam lang genoeg iets van hout in Links
+     * eigen hand, dan steekt het eigen spel dat aan (game::IgniteWood). De kopie heeft zelf geen vuur dat iets doet : ze kan
+     * Link niet branden. Wat in de wereld staat (vuurkorf, fakkel in een heiligdom, gras) steekt het spel van de drager zelf
+     * aan ; dat is al gedeeld (TRCH, BRND, CAMP).
+     */
+    /* Wanneer (ms) het laatste bericht met vuur kwam : oud nieuws is uit. Netwerkdraad schrijft, speldraad leest. */
+    inline std::atomic<std::uint64_t> g_RemoteFireAt[Slots] {};
+    /* Brandt een wapen van de partner binnen reach meter van dit punt ? 0 nee, 1 ja, 2 blauw. Speldraad. */
+    int RemoteFlameNear(const float pos[3], float reach);
+    float RemoteFlameDistance(const float pos[3]); /* m tot de dichtste vlam aan een wapen van de partner, heel groot als er geen is */
+    /* Brandt het eenhandige wapen van de partner (fakkel) ? Dan houdt de pop het omhoog. Speldraad. */
+    bool RemoteWeaponBurns();
+
     /* Aanval bezig : wapens worden elk beeld gemeten, het netwerk mag ze tussendoor sturen. */
     inline std::atomic<bool> g_LocalFast { false };
 
@@ -88,6 +104,7 @@ namespace coop::weapons {
         std::uint32_t m_DropId = 0;  /* numero donne par le joueur qui a lache l'objet */
         int m_Owner = 0;             /* joueur qui a lache l'objet (Pick) */
         int m_Reason = 0;            /* Pick : 0 ramasse, 1 detruit (disparu pres de son joueur sans entrer dans l'inventaire) */
+        bool m_Quiet = false;        /* Drop : GDRX, buit van een vijand of opnieuw gemeld ; zonder melding op het scherm */
         float m_Pos[3] = {};
         coop::session::SpatialScope m_DropScope; /* uniquement la creation d'une copie au sol */
     };
@@ -144,6 +161,11 @@ namespace coop::weapons {
     /* Voorwerp dat hier net op de grond verscheen (houtbundel uit een stam, trees.cpp) : stil ? dan gedeeld als een
        weggelegd voorwerp, dus een keer op te pakken. false : partner weg of al gedeeld. Spelthread. */
     bool ShareFromWorld(std::uintptr_t actor);
+    /*
+     * Een vijand ging hier dood. Zijn buit ligt alleen in deze wereld (loot_rules.hpp : een keer buit) ; de ander krijgt hem
+     * ook te zien, en wie hem opraapt heeft hem. ownLoot : de ander krijgt zijn eigen buit, dan niets delen. Speldraad.
+     */
+    void NoteKill(const float pos[3], bool ownLoot);
 
     /* Le pantin disparait (ou le partenaire part) : retire les objets crees. */
     void RemoveAll(bool deleteActors);

@@ -137,8 +137,9 @@ namespace coop::saves {
         Marker s_SnapMarkers[MaxMarkers];
         int s_SnapCount = 0;
         std::atomic<bool> s_SnapValid { false };
-        /* Kenmerk van de teruggezette Koroks (saves.hpp, KorokMark), onder hetzelfde slot. */
-        std::uint32_t s_KorokMark = 0, s_SnapKorokMark = 0, s_KorokLoad = 0;
+        /* Kenmerk van de teruggezette Koroks en van de oude resten (saves.hpp, KorokMark), onder hetzelfde slot. */
+        constexpr const char* MarkNames[] = { " korok ", " resten " };
+        std::uint32_t s_KorokMark[2] = {}, s_SnapKorokMark[2] = {}, s_KorokLoad = 0;
         std::uint64_t s_Owed[MaxOwed] = {}, s_SnapOwed[MaxOwed] = {};   /* 0 : leeg */
         std::atomic<std::uint64_t> s_BusySinceUs { 0 };  /* 0 : aucune sauvegarde en cours */
 
@@ -177,7 +178,7 @@ namespace coop::saves {
                 s_SnapCount = s_MarkerCount;
                 for (int i = 0; i < s_MarkerCount; i++)
                     s_SnapMarkers[i] = s_Markers[i];
-                s_SnapKorokMark = s_KorokMark;
+                std::memcpy(s_SnapKorokMark, s_KorokMark, sizeof(s_KorokMark));
                 std::memcpy(s_SnapOwed, s_Owed, sizeof(s_Owed));
             }
             s_SnapValid.store(true, std::memory_order_release);
@@ -537,10 +538,11 @@ namespace coop::saves {
                 MarkerLock lock;
                 const bool snap = s_SnapValid.load(std::memory_order_acquire);
                 /* Kenmerk en wachtende beloningen staan achter de revisie : daar leest een oudere versie overheen. */
-                char extra[40 + MaxOwed * 17] = {};
+                char extra[64 + MaxOwed * 17] = {};
                 int used = 0;
-                if (const auto mark = snap ? s_SnapKorokMark : s_KorokMark; mark != 0)
-                    used += std::snprintf(extra, sizeof(extra), " korok %08x", static_cast<unsigned>(mark));
+                for (int i = 0; i < 2; i++)
+                    if (const auto mark = snap ? s_SnapKorokMark[i] : s_KorokMark[i]; mark != 0)
+                        used += std::snprintf(extra + used, sizeof(extra) - used, "%s%08x", MarkNames[i], static_cast<unsigned>(mark));
                 for (bool first = true; const std::uint64_t key : snap ? s_SnapOwed : s_Owed) {
                     if (key == 0)
                         continue;
@@ -571,7 +573,7 @@ namespace coop::saves {
         void ReadAnnex(int slot) {
             {
                 MarkerLock lock;
-                s_KorokMark = 0; /* zonder leesbare bijlage : niet teruggezet */
+                std::memset(s_KorokMark, 0, sizeof(s_KorokMark)); /* zonder leesbare bijlage : niet teruggezet */
                 std::memset(s_Owed, 0, sizeof(s_Owed));
                 s_KorokLoad++;
             }
@@ -588,7 +590,7 @@ namespace coop::saves {
             char* line = s_AnnexBuf;
             int index = 0;
             unsigned long revision = 0;
-            unsigned korok = 0;
+            unsigned marks[2] = {};
             std::uint64_t owed[MaxOwed] = {};
             static Marker parsed[MaxMarkers];
             int count = 0;
@@ -604,8 +606,9 @@ namespace coop::saves {
                 else if (index == 2)
                 {
                     ok = std::sscanf(line, "rev %lu", &revision) == 1 && revision > 0;
-                    if (const char* mark = std::strstr(line, " korok "))
-                        std::sscanf(mark, " korok %8x", &korok);
+                    for (int i = 0; i < 2; i++)
+                        if (const char* mark = std::strstr(line, MarkNames[i]))
+                            std::sscanf(mark + std::strlen(MarkNames[i]), "%8x", &marks[i]);
                     if (const char* list = std::strstr(line, " quest ")) {
                         list += 7;
                         for (std::uint64_t& key : owed) {
@@ -664,7 +667,8 @@ namespace coop::saves {
                 s_MarkerCount = count;
                 for (int i = 0; i < count; i++)
                     s_Markers[i] = parsed[i];
-                s_KorokMark = korok;
+                s_KorokMark[0] = marks[0];
+                s_KorokMark[1] = marks[1];
                 std::memcpy(s_Owed, owed, sizeof(s_Owed));
                 s_KorokLoad++;
             }
@@ -906,17 +910,17 @@ namespace coop::saves {
         return false;
     }
 
-    std::uint32_t KorokMark(std::uint32_t& load) {
+    std::uint32_t KorokMark(std::uint32_t& load, int kind) {
         MarkerLock lock;
         load = s_KorokLoad;
-        return s_KorokMark;
+        return s_KorokMark[kind];
     }
 
-    bool SetKorokMark(std::uint32_t mark, std::uint32_t load) {
+    bool SetKorokMark(std::uint32_t mark, std::uint32_t load, int kind) {
         MarkerLock lock;
         if (load != s_KorokLoad)
             return false;
-        s_KorokMark = mark;
+        s_KorokMark[kind] = mark;
         return true;
     }
 

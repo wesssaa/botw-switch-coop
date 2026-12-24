@@ -190,7 +190,10 @@ namespace coop::warp {
                     Logging.Log("[botw-coop] teleportatie : keten %s -> %lx, vtable %s, positie (%.2f, %.2f, %.2f)",
                         i == 0 ? "actor" : "globaal", candidates[i], vtOk ? "verwacht" : "ANDERS",
                         static_cast<double>(pos[0]), static_cast<double>(pos[1]), static_cast<double>(pos[2]));
-                if (readable && Dist(pos, st.m_Pos) <= 1.0f) {
+                /* Zwemmend zit het lichaam een stuk boven of onder de acteur : in de hoogte ruimer, met de goede vtable. */
+                const float bx = pos[0] - st.m_Pos[0], bz = pos[2] - st.m_Pos[2];
+                const bool upright = vtOk && bx * bx + bz * bz <= 1.0f && std::fabs(pos[1] - st.m_Pos[1]) <= 3.0f;
+                if (readable && (upright || Dist(pos, st.m_Pos) <= 1.0f)) {
                     which = i;
                     s_VtableOk = vtOk;
                     return candidates[i];
@@ -862,6 +865,16 @@ namespace coop::warp {
             /* Alleen met het gecontroleerde lichaam : anders blijft de valsnelheid staan en kan de bewaking niets. */
             int which = -1;
             if (HavokBody(st, which) == 0 || !s_VtableOk || !Place(st, s_Target, true)) {
+                /* Dan via een ontdekt reispunt : daarna staat Link op de grond en lukt de rest gewoon. */
+                char here[64];
+                float toPartner = 0.0f;
+                bool known = false;
+                const int i = coop::game::ReadStageKey(here) && std::strcmp(here, "MainField") == 0 && s_Req.m_Travels < MaxTravels
+                    ? BestTravelPoint(s_Target, MaxDistance, toPartner, known) : -1;
+                if (i >= 0 && known) {
+                    RequestTravel(i, st.m_Pos, "geen lichaam", d);
+                    return;
+                }
                 RequestFailed("Havok-lichaam niet gevonden");
                 return;
             }

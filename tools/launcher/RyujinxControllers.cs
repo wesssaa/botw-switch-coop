@@ -18,19 +18,19 @@ static class RyujinxControllers
         public string Key => $"{File}|{Keep}|{string.Join(",", Remove)}";
     }
 
-    static JsonObject Read(string file)
+    internal static JsonObject Read(string file)
     {
         try { return File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)) as JsonObject : null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
-    static bool IsTrue(JsonNode node) => node is JsonValue v && v.TryGetValue(out bool b) && b;
+    internal static bool IsTrue(JsonNode node) => node is JsonValue v && v.TryGetValue(out bool b) && b;
 
     /// <summary>
     /// Welk bestand geldt voor Zelda: de eigen instellingen van het spel, behalve als die de algemene controllers gebruiken; anders
     /// Config.json naast Ryujinx.exe als die er is, en anders die in de gegevensmap (zelfde volgorde als Ryujinx).
     /// </summary>
-    static (string File, bool ZeldaOnly) Effective(string dataDir, string exe)
+    internal static (string File, bool ZeldaOnly) Effective(string dataDir, string exe)
     {
         var game = Path.Combine(dataDir, "games", Setup.TitleId, "Config.json");
         if (Read(game) is { } own && !IsTrue(own["use_input_global_config"]))
@@ -43,10 +43,6 @@ static class RyujinxControllers
 
     static List<string> Players(string file) =>
         Read(file)?["input_config"] is JsonArray inputs ? inputs.Select(Player).Where(x => x != null).ToList() : null;
-
-    /// <summary>Is er wel een lijst met controllers, maar niet voor Player 1 of Handheld? Niet te lezen telt niet.</summary>
-    public static bool NoPlayerOne(string dataDir, string exe) =>
-        Players(Effective(dataDir, exe).File) is { } players && !players.Contains("Player1") && !players.Contains("Handheld");
 
     /// <summary>De spelers die teveel zijn, of null: hoogstens een speler, of niet te lezen.</summary>
     public static Extra Find(string dataDir, string exe)

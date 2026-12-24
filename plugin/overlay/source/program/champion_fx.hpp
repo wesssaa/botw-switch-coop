@@ -21,6 +21,11 @@ namespace coop::champion_fx {
     void ForgetPuppet();
     void ClearRemote();
 
+    /* Effecten die op de eigen Link kunnen lopen en die de pop overneemt (anim_state.cpp, NoteEffects). */
+    constexpr const char* Watched[] = { "Chemical_Fire", "Chemical_Electricity", "Chemical_Wet", "Breath" };
+    constexpr int WatchedCount = sizeof(Watched) / sizeof(Watched[0]);
+    bool LocalRuns(int watched); /* loopt nu, of begon sinds de vorige vraag */
+
     /* Losse effecten van het spel (ELink), ook voor rune_share.cpp. Alleen 1.9.0. */
     struct Handle {
         std::uintptr_t m_Effect = 0;
@@ -37,8 +42,16 @@ namespace coop::champion_fx {
         Handle m_Visual, m_Sound;
     };
     void Emit(std::uintptr_t actor, const char* name, Part part, Pair& pair); /* onbekende sleutel of geen gebruiker : niets */
+    /* Zet beeld en geluid vast op een plek (wereldmatrix 3x4). Nodig voor ArrowHit en Chemical_Explosion : die hebben in ELink
+       Matrix 0 en volgen hun acteur niet, dus zonder dit spelen ze op (0, 0, 0). Het spel doet het na elke start zelf ook. */
+    void Place(Pair& pair, const float (&mtx)[12]);
     bool Playing(const Pair& pair);
     void Stop(Pair& pair);
+
+#ifdef COOP_TEST_KIT
+    /* De ontploffing (Chemical_Explosion) die het spel bij from start, komt van to, met beeld en geluid van to. 0, 0 : uit. */
+    void RedirectExplosion(std::uintptr_t from, std::uintptr_t to);
+#endif
 
 #ifdef COOP_TEST_CHAMPION_FX
     void DebugEmit(Effect effect);

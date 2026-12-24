@@ -59,7 +59,8 @@ This mod is young and changes quickly. Expect bugs.
 **Still shaky:**
 
 - Newer parts have had little testing in real play: giving several items at once, arrows shot by your friend, objects
-  moved with runes, trees and broken objects after loading, enemies that appear at night, and long-distance teleports.
+  moved with runes, trees and broken objects after loading, enemies that appear at night, long-distance teleports, and
+  shared fire, weather and Blood Moons.
 - We have not played the whole story from start to finish with this version. A quest or puzzle may get stuck.
 - The other player can stutter or briefly be in the wrong place, especially on a slow connection or PC.
 
@@ -76,7 +77,7 @@ Each player needs all of this on their own PC:
 | [Ryujinx](https://git.ryujinx.app/) | Already set up with your own keys (`prod.keys`) and firmware. |
 | Breath of the Wild | Your own legal dump of the Switch version, as an `.nsp` or `.xci` file. |
 | The 1.9.0 update | Your own dump, as an `.nsp` file. Other game versions do not work. |
-| A controller | Set up in Ryujinx as Player 1. |
+| A controller or keyboard | You choose it in the launcher, under **Settings > Controls**. |
 | Internet | Needed for the first installation and for updates. |
 | A private VPN | Only if you are not in the same home. We use [Radmin VPN](https://www.radmin-vpn.com/). See [the other options](#ways-to-connect). |
 
@@ -134,7 +135,7 @@ The host and the friend both do this once. This is the launcher:
    You can switch the language with **EN | NL**.
 5. **Let it fetch the mod.** The launcher tells you that `botw-coop-mod-nl.zip` is missing and offers to fetch it from
    this repository. Choose **Yes**. Leave the zip next to the launcher and don't unpack it.
-6. **Open Settings** and choose:
+6. **Open Settings** and choose, under **Files**:
    - your emulator (`Ryujinx.exe`);
    - your base game (`.nsp` or `.xci`);
    - the 1.9.0 update (`.nsp`).
@@ -165,8 +166,8 @@ VPN. [This table](#ways-to-connect) shows what else might work. With Radmin VPN 
 2. The host creates a network with a name and a strong password.
 3. The friend joins that network with the same name and password.
 4. You should now see each other in the Radmin VPN window.
-5. The host opens **Settings** in the launcher and ticks **Play over the internet with a VPN**. Without it, the server
-   only listens on the home network.
+5. The host opens **Settings > Playing together** in the launcher and ticks **Play over the internet with a VPN**.
+   Without it, the server only listens on the home network.
 
 Only let people you trust into that VPN network. You don't need to open a port in your router, and please don't: the
 server is not made to face the open internet.
@@ -181,7 +182,7 @@ Send it to your friend in a private message and never post it in public.
 2. In the launcher, choose **I'm hosting**.
 3. Fill in **Your name**. Your friend sees it in the game.
 4. Fill in a **Game password**. It is optional, but recommended. Use letters without accents and no spaces.
-5. Decide whether you can hurt each other with the **Hitting each other** switch. It is off by default, and your choice
+5. Decide whether you can hurt each other with the **Friendly fire** switch. It is off by default, and your choice
    counts for both of you.
 6. Click **Copy** next to your address and send it to your friend, together with the password.
 7. Click **Play**.
@@ -203,9 +204,7 @@ The address you type is readable on screen, so cover it if you are streaming.
 
 The first time, both choose **New Game**. Later you both continue your co-op save. Once you are in the world you see
 "Coop: connected", and a little later you see each other. If the connection drops, the mod keeps trying to reconnect by
-itself.
-
-You can also choose **Two players on this PC**. That runs the game twice, so it needs a very strong PC.
+itself. If the host stays away, the friend's game pauses, saves and closes after five minutes.
 
 ## What you share and what stays yours
 
@@ -226,8 +225,8 @@ You can also choose **Two players on this PC**. That runs the game twice, so it 
 
 Your friend is a moving Link in your world with their own clothes, weapons, shield and bow. You see them walk, climb,
 swim, glide, ride and fight, up to about 500 metres away. You can see where they are on the map and minimap. The mod can
-also show their name and online status in the pause menu, their distance and direction near the minimap, and their
-hearts above their head.
+also show their name and online status in the pause menu and their hearts above their head. At the bottom of the screen
+you see who is playing: **P1** (blue) is always the host and **P2** (red) is the friend.
 
 ### Giving items
 
@@ -270,7 +269,7 @@ Enemies have the same health and position for both of you, so you can fight them
 gold ones, Lynels, Hinoxes, Taluses and Moldugas) drop loot for both players if you are both nearby. Normal enemies
 drop their loot once, so share it.
 
-**Hitting each other** is off by default. Swords, arrows and bombs then do nothing to your friend. Only the host can
+**Friendly fire** is early in development and off by default. Swords, arrows and bombs then do nothing to your friend. Only the host can
 turn it on, on the main screen under **I'm hosting**, and it counts for both players from the next time the host clicks
 Play. When it is on, you can block your friend's hits from the front by holding **ZL** with a shield.
 
@@ -314,33 +313,36 @@ You see your friend ride and glide. Everyone has their own horses and motorcycle
 | Hold the left stick in for 1.5 s | Ask to go to your friend, or say **yes** |
 | Hold the right stick in for 1.5 s | Ask your friend to come, or say **no** |
 | **A** on an item in your bag, then **Give to** | Give something to your friend. They say **yes** first |
-| **ZL** with a shield | Block hits, including your friend's if hitting each other is on |
+| **ZL** with a shield | Block hits, including your friend's if friendly fire is on |
 
-A short press on a stick still does what it does in the normal game. The **Controls…** button in the launcher shows an
-overview.
+A short press on a stick still does what it does in the normal game. **Settings > Controls** in the launcher
+shows an overview. There you also choose your controller or keyboard and set the buttons. A new controller is picked by
+itself, and you can switch your usual controller on after the game has started.
 
 ## Launcher settings
 
 | Setting | What it does | Default |
 | --- | --- | --- |
-| Hitting each other | You can hurt each other. Only the host chooses. | Off |
+| Friendly fire | You can hurt each other. Only the host chooses. Early in development. | Off |
 | Unbreakable weapons | Weapons never break. | On |
 | Game password | Only people with this password can join. The same for both. | Empty |
 | Ryujinx profile for co-op | The profile that co-op uses. The game won't start without one. | You choose |
 | Play over the internet with a VPN | The host's server also listens on the VPN address. | Off |
 | Ignore Missing Services | Ryujinx setting that game version 1.9.0 needs. | On |
 | Teleport only with permission | Your friend has to say yes first. | On |
-| Show partner in the game | Name, distance, direction and hearts in the game. | On |
+| Show partner in the game | Name and hearts in the game. | On |
 | Partner panel | A small extra window over the game with information about your friend. | Off |
 | Conversations with characters | Each on your own, by invitation, or shared. | Shared |
 
-Other buttons:
+More in Settings:
 
-- **Performance…** changes Ryujinx settings for Zelda only.
-- **New co-op game…** lets the host start over. The old shared progress is kept in a dated folder.
-- **Previous version** goes back to the version you had before an update.
-- **Logs to send** collects log files for a bug report.
-- **Uninstall** removes the mod from the emulator. The launcher's working files stay in `%LOCALAPPDATA%\BotwCoop`. On the
+The settings are in five parts: **Files**, **Controls**, **Playing together**, **Performance** and **Other**.
+
+- **Performance** changes Ryujinx settings for Zelda only.
+- **New co-op game** lets the host start over. The old shared progress is kept in a dated folder.
+- **Backup of your settings** makes a copy, or restores an older one.
+- **Something not working?** shows the log, or collects log files for a bug report.
+- **Remove the mod** removes the mod from the emulator. The launcher's working files stay in `%LOCALAPPDATA%\BotwCoop`. On the
   host's PC that folder **also contains your shared progress**, so think before you delete it.
 
 ## Updating
@@ -446,17 +448,17 @@ Turn on **Ignore Missing Services** in the launcher's Settings.
 
 ### The game asks for a controller or closes
 
-Set up only **Player 1** in Ryujinx. Each PC has one player, so Player 2 and higher have to be off. The launcher warns
+Choose your controller in the launcher under **Settings > Controls**. Set up only **Player 1** in Ryujinx. Each PC has one player, so Player 2 and higher have to be off. The launcher warns
 you about this.
 
 ### It runs slowly
 
-First check how the game runs without the mod. Then look at **Performance…** in the launcher. The host's PC also runs
+First check how the game runs without the mod. Then look at **Settings > Performance** in the launcher. The host's PC also runs
 the server, so let the player with the stronger PC host.
 
 ### How do I report a problem?
 
-Click **Logs to send**. It puts a zip file on your desktop. Nothing is sent by itself. Look through it before you
+Open **Settings > Other** and click **Make a file**. It puts a zip file on your desktop. Nothing is sent by itself. Look through it before you
 share it, because logs can contain player names. Then open an
 [issue](https://github.com/wesssaa/botw-switch-coop/issues) and describe what you both did and saw, and which version
 you use. Never post your address, password, keys, game files or saves.

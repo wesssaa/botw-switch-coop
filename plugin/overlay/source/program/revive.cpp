@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstdio>
 #include "net_probe.hpp"
-#include "pvp.hpp"
 
 using coop::config::Tr;
 
@@ -69,12 +68,6 @@ namespace coop::revive {
             }
             if (coop::status::g_RemoteLife.load() <= 0) {
                 why = "partner is zelf dood";
-                return false;
-            }
-            const std::uint64_t pvp = coop::pvp::g_LastHitMs.load(std::memory_order_acquire);
-            /* Alleen met elkaar raken aan : anders was het een ongelukje (vallende steen of kist) en mag hij gewoon redden. */
-            if (coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed) && pvp != 0 && coop::clock::NowMs() - pvp < 3000) {
-                why = "gedood door de partner zelf";
                 return false;
             }
             if (PartnerLeft() > 0) {

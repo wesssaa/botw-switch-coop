@@ -6,6 +6,7 @@
 #include "dialogue.hpp"
 #include "flags.hpp"
 #include "game.hpp"
+#include "host_wait.hpp"
 #include "log_budget.hpp"
 #include "tpa.hpp"
 #ifdef COOP_DIALOGUE_TRACE
@@ -577,14 +578,15 @@ namespace coop::notify {
             if (s_Queue[i].m_Tag == tag && std::strcmp(s_Queue[i].m_Text, copy) == 0)
                 duplicate = true;
         const int next = (head + 1) % QueueSize;
-        if (!duplicate && (tag == TagTpaIn || tag == TagGiveOffer)) {
+        const auto first = [](int t) { return t == TagTpaIn || t == TagGiveOffer || t == TagHostWait; };
+        if (!duplicate && first(tag)) {
             /* Iemand wacht op ons antwoord : voor de gewone berichten, en nooit weg door een volle wachtrij (dan valt het
                laatste gewone bericht af). */
             Slot kept[QueueSize];
             int n = 0;
             const auto take = [&](bool question) {
                 for (int i = s_Tail.load(std::memory_order_relaxed); i != head && n < QueueSize - 1; i = (i + 1) % QueueSize)
-                    if ((s_Queue[i].m_Tag == TagTpaIn || s_Queue[i].m_Tag == TagGiveOffer) == question)
+                    if (first(s_Queue[i].m_Tag) == question)
                         kept[n++] = s_Queue[i];
             };
             take(true);
@@ -640,15 +642,25 @@ namespace coop::notify {
         return s_CloseAt != 0 && s_ShownTag.load(std::memory_order_relaxed) == tag;
     }
 
+    bool IsStanding(int tag) {
+        return IsShowing(tag) && StandingInfo(exl::util::GetMainModuleInfo().m_Total.m_Start) != 0;
+    }
+
     void UpdateShownText() {
         /* Zoals het spel zijn eigen tekst zet (main+0xe84940, layout op +0x20, "T_Text_00"), maar dan met UTF-8. */
         constexpr std::uintptr_t SetTextById = 0xe849a0, InfoLayout = 0x20;
-        static char s_Last[32] = {};  /* voortgang die er nu staat ; leeg : de gewone tekst */
-        const bool standing = IsShowing(TagTpaIn);
+        static char s_Last[64] = {};  /* voortgang die er nu staat ; leeg : de gewone tekst */
+        const bool waiting = IsShowing(TagHostWait), standing = waiting || IsShowing(TagTpaIn);
         if (!standing)
             s_Last[0] = '\0';
         char hold[sizeof(s_Last)] = {};
-        if (!standing || (coop::tpa::HoldText(hold, sizeof(hold)), std::strcmp(hold, s_Last) == 0))
+        if (!standing)
+            return;
+        if (waiting)
+            coop::host_wait::Text(hold, sizeof(hold));
+        else
+            coop::tpa::HoldText(hold, sizeof(hold));
+        if (std::strcmp(hold, s_Last) == 0)
             return;
         const auto base = exl::util::GetMainModuleInfo().m_Total.m_Start;
         const auto info = StandingInfo(base);
@@ -679,6 +691,9 @@ namespace coop::notify {
             return;
         }
         const std::uint64_t now = coop::clock::NowMs();
+        /* Alleen onze eigen pauze (host weg) : de wereld staat stil, maar het hoofdscherm loopt door. Banners gaan dan gewoon
+           open en ook weer dicht (gezien 23-12-2026 : de melding was na een paar seconden weg). */
+        const bool hudRuns = coop::game::PauseReasons() == coop::game::PauseHostWait;
         if (s_ReadySince == 0)
             s_ReadySince = now;
         /* Pas dans les 12 premieres secondes en jeu : le « monde pret » du plugin arrive avant la fin du
@@ -695,7 +710,7 @@ namespace coop::notify {
                 s_Extended = 0;
             } else if (now - s_SpaceRead >= 250) {
                 if (coop::game::WorldState w; coop::game::ReadWorld(w)) {
-                    if (s_SpaceRead != 0 && w.m_BloodMoonTimer == s_SpaceMoon && s_Extended < 60000) {
+                    if (s_SpaceRead != 0 && !hudRuns && w.m_BloodMoonTimer == s_SpaceMoon && s_Extended < 60000) {
                         const std::uint64_t dt = now - s_SpaceRead;
                         s_NextShow += dt;
                         s_Extended += dt;
@@ -716,7 +731,8 @@ namespace coop::notify {
         if (s_CloseAt != 0 && now >= s_CloseAt) {
             const auto main = exl::util::GetMainModuleInfo().m_Total.m_Start;
             /* Een open teleportvraag blijft staan (de teller loopt 3 s) tot het antwoord, of tot er een ander bericht wacht. */
-            if (s_ShownTag.load(std::memory_order_relaxed) == TagTpaIn && !HasWaiting() && HoldOpen(main))
+            const int shown = s_ShownTag.load(std::memory_order_relaxed);
+            if ((shown == TagHostWait || (shown == TagTpaIn && !HasWaiting())) && HoldOpen(main))
                 s_CloseAt = now + 1000;
             else if (CloseEarly(main, now))
                 s_CloseAt = 0;
@@ -763,7 +779,7 @@ namespace coop::notify {
             }
             if (s_WaitSince == 0)
                 s_WaitSince = now;
-            if (now - s_MoonMoved > 300 && now - s_WaitSince < 120000)
+            if (!hudRuns && now - s_MoonMoved > 300 && now - s_WaitSince < 120000)
                 return;
         }
         s_WaitSince = 0;

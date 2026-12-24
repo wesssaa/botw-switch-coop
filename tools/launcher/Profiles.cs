@@ -24,7 +24,7 @@ static class RyujinxProfiles
     {
         var file = FileFor(dataDir);
         File.Copy(file, file + ".bak", true);
-        File.WriteAllText(file, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        RyujinxSession.WriteJson(file, root);   // in een keer vervangen : stroomuitval laat geen halve profielenlijst achter
     }
 
 #if UPDATE_TEST
@@ -53,6 +53,10 @@ static class RyujinxProfiles
     {
         if (RyujinxRunning())
             return true;
+#if UPDATE_TEST
+        if (RunningForTest != null)
+            return false;
+#endif
         var name = Path.GetFileNameWithoutExtension(chosenExe);
         if (string.IsNullOrEmpty(name))
             return false;   // nog niets gekozen (een lege naam zou elk proces geven)
@@ -61,6 +65,32 @@ static class RyujinxProfiles
             p.Dispose();
         return same.Length > 0;
     }
+
+    /// <summary>Elke open Ryujinx die niet van deze co-op-sessie is (<paramref name="own"/> = de eigen processen).</summary>
+    public static List<int> Others(IEnumerable<(int Id, string Name)> all, params int[] own) =>
+        all.Where(p => p.Name.StartsWith("Ryujinx", StringComparison.OrdinalIgnoreCase) && !own.Contains(p.Id)).Select(p => p.Id).ToList();
+
+    public static List<int> Others(params int[] own)
+    {
+        var all = new List<(int, string)>();
+        foreach (var p in Process.GetProcesses())
+            using (p)
+                all.Add((p.Id, p.ProcessName));
+        return Others(all, own);
+    }
+
+    /// <summary>
+    /// Een tweede Ryujinx tijdens de co-op opent met het co-op-profiel. Het eigen profiel eerder terugzetten kan niet veilig:
+    /// die tweede zou dan de eigen save openen terwijl de co-op-mod nog aan kan staan, en ProfileGuard ziet niet meer in
+    /// welke van de twee er gewisseld wordt.
+    /// </summary>
+    public static string SecondOpenMessage(string coopProfile) => L.T(
+        $"Je hebt een tweede Ryujinx geopend terwijl jullie co-op spelen. Die gebruikt nu ook het co-op-profiel « {coopProfile} », niet je eigen profiel.\n\n" +
+            "Sluit die tweede Ryujinx weer en start er geen Zelda in. Je co-op-spel kan gewoon open blijven.\n\n" +
+            "Na de co-op, als elke Ryujinx dicht is, staat je eigen profiel vanzelf weer goed.",
+        $"You opened a second Ryujinx while playing co-op. It now also uses the co-op profile « {coopProfile} », not your own profile.\n\n" +
+            "Close that second Ryujinx and do not start Zelda in it. Your co-op game can stay open.\n\n" +
+            "After co-op, once every Ryujinx is closed, your own profile is back by itself.");
 
     /// <summary>Weigering als Ryujinx al open staat; de launcher sluit een open Ryujinx nooit zelf.</summary>
     public static string AlreadyOpenMessage => L.T("Ryujinx staat al open. Sla je spel op, sluit Ryujinx en probeer het dan opnieuw.\n\nAnders kan het verkeerde profiel gekozen worden. Zie je geen venster? Sluit Ryujinx dan via Taakbeheer.",
@@ -197,53 +227,93 @@ static class RyujinxProfiles
         }
     }
 
-    /// <summary>Zet het profiel van voor de co-op terug (als dat nog moet en Ryujinx dicht is).</summary>
-    public static void RestoreIfPending(Settings s, Action<string> log)
+    /// <summary>Zet het profiel van voor de co-op, de co-op-mod en een oude spellenlijst terug, als Ryujinx dicht is.</summary>
+    /// <returns>Waar = er hoeft niets meer terug.</returns>
+    /// <param name="stop">Zie <see cref="RestoreWhenClosed"/>; opnieuw gevraagd als niemand anders meer bezig is.</param>
+    public static bool RestoreIfPending(Settings s, Action<string> log, Func<bool> stop = null)
     {
-        RyujinxSession.RestoreIfPending(s, log);
-        if (RyujinxRunning())
-            return;
+        using var alone = RyujinxSession.Exclusive();
+        if (stop?.Invoke() == true)
+            return true;   // net gestart: die sessie zet zelf terug
+        if (alone == null || RyujinxRunning(s.RyujinxExe))
+            return !RyujinxSession.NeedsRestore(s) && string.IsNullOrEmpty(Settings.Load().ProfileRestoreId);
+        RyujinxSession.Restore(s, log);
+        Performance.ApplyPending(s.RyujinxExe, log);   // keuzes bij Prestaties die op het sluiten van Ryujinx wachtten
         // Andere processen (hulpproces, tweede launcher) kunnen het al gedaan hebben: stand van schijf nemen.
         var disk = Settings.Load();
+        if (disk.LoadFailed)
+            return false;   // even niet te lezen : wat wij nog weten houden en later opnieuw
         s.ProfileRestoreId = disk.ProfileRestoreId;
         s.ProfileRestoreDataDir = disk.ProfileRestoreDataDir;
-        if (string.IsNullOrEmpty(s.ProfileRestoreId))
-            return;
-        try
+        if (!string.IsNullOrEmpty(s.ProfileRestoreId))
         {
-            var dir = string.IsNullOrEmpty(s.ProfileRestoreDataDir) ? s.RyujinxDataDir() : s.ProfileRestoreDataDir;
-            if (List(dir).Any(p => p.Id == s.ProfileRestoreId))
+            try
             {
-                SetLastOpened(dir, s.ProfileRestoreId);
-                var name = List(dir).First(p => p.Id == s.ProfileRestoreId).Name;
-                log?.Invoke(L.T($"Profiel teruggezet: {name}", $"Profile restored: {name}"));
+                var dir = string.IsNullOrEmpty(s.ProfileRestoreDataDir) ? s.RyujinxDataDir() : s.ProfileRestoreDataDir;
+                var profiles = List(dir);
+                // Even niet te lezen is iets anders dan « bestaat niet meer »: dan bewaren en later opnieuw.
+                if (profiles.Count == 0 && File.Exists(FileFor(dir)))
+                    throw new IOException(L.T("de profielen van Ryujinx zijn nu niet te lezen", "the Ryujinx profiles cannot be read right now"));
+                if (profiles.Any(p => p.Id == s.ProfileRestoreId))
+                {
+                    SetLastOpened(dir, s.ProfileRestoreId);
+                    var name = profiles.First(p => p.Id == s.ProfileRestoreId).Name;
+                    log?.Invoke(L.T($"Profiel teruggezet: {name}", $"Profile restored: {name}"));
+                }
+                s.ProfileRestoreId = "";
+                s.ProfileRestoreDataDir = "";
+                s.Save();
             }
-            s.ProfileRestoreId = "";
-            s.ProfileRestoreDataDir = "";
-            s.Save();
+            catch (Exception e)
+            {
+                log?.Invoke(L.T("Profiel niet teruggezet: ", "Profile not restored: ") + e.Message);
+            }
         }
-        catch (Exception e)
+        return string.IsNullOrEmpty(s.ProfileRestoreId) && !RyujinxSession.NeedsRestore(s);
+    }
+
+    /// <summary>
+    /// Zet meteen terug, of anders zodra elke Ryujinx dicht is, hoe lang dat ook duurt: na de co-op opent een speler soms
+    /// direct zijn gewone Ryujinx, en die mag niet tussendoor aangepast worden.
+    /// </summary>
+    /// <param name="settings">Steeds opnieuw gevraagd: het hulpproces mag geen oude instellingen terugschrijven.</param>
+    /// <param name="stop">Waar = een nieuwere sessie zet zelf terug.</param>
+    public static void RestoreWhenClosed(Func<Settings> settings, Action<string> log, Func<bool> stop)
+    {
+        var told = false;
+        for (int failed = 0; failed < 5 && !stop();)
         {
-            log?.Invoke(L.T("Profiel niet teruggezet: ", "Profile not restored: ") + e.Message);
+            var s = settings();
+            if (RestoreIfPending(s, log, stop))
+                return;
+            if (!RyujinxRunning(s.RyujinxExe))
+                failed++;   // wel dicht, maar niet gelukt (bestand even bezet)
+            else if (!told)
+            {
+                told = true;
+                log?.Invoke(L.T("Er is nog een Ryujinx open. Je eigen profiel en instellingen komen terug zodra die dicht is.",
+                    "Ryujinx is still open. Your own profile and settings return as soon as it is closed."));
+            }
+            Thread.Sleep(1000);
         }
     }
 
-    /// <summary>Wacht tot het spel (pid) dicht is en zet dan het profiel terug. Draait zonder venster.</summary>
+    /// <summary>Wacht tot het spel (pid, 0 = al dicht) klaar is en zet dan het profiel terug. Draait zonder venster.</summary>
     public static int WaitAndRestore(int pid)
     {
         try
         {
-            using var p = Process.GetProcessById(pid);
-            p.WaitForExit();
+            if (pid > 0)
+            {
+                using var p = Process.GetProcessById(pid);
+                p.WaitForExit();
+            }
         }
         catch (ArgumentException)
         {
             // Al dicht.
         }
-        Thread.Sleep(2000);
-        for (int i = 0; i < 30 && RyujinxRunning(); i++)
-            Thread.Sleep(2000);
-        RestoreIfPending(Settings.Load(), null);
+        RestoreWhenClosed(Settings.Load, null, () => false);
         return 0;
     }
 }

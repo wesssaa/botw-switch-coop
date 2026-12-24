@@ -39,6 +39,7 @@ namespace coop::notify {
         TagTpaOut = 2,    /* onze teleportvraag aan de partner (tpa.cpp) */
         TagGiveOffer = 3, /* aanbod van de partner bij snel geven (transfers.cpp) */
         TagNoPartner = 4, /* « geen partner » (tpa.cpp, warp.cpp) : hooguit een keer per 10 s, wat er ook om vraagt */
+        TagHostWait = 6,  /* de host is weg (host_wait.cpp) : blijft staan tot Cancel */
         TagExtra = 5,     /* wat de partner doet, geen antwoord nodig : alleen in beeld met extra_messages=1 */
     };
 
@@ -53,6 +54,9 @@ namespace coop::notify {
 
     /* Fil du jeu : de banner van deze soort staat nu in beeld (TagTpaIn blijft staan tot Cancel of een ander bericht). */
     bool IsShowing(int tag);
+
+    /* Fil du jeu : hetzelfde, en hij staat er helemaal (niet meer in beweging). */
+    bool IsStanding(int tag);
 
     /* Tekenaar van het hoofdscherm : een staande banner toont de voortgang van het houden (tpa::HoldText). */
     void UpdateShownText();

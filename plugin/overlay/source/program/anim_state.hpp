@@ -73,6 +73,12 @@ namespace coop::anim_state {
         Waterfall,    /* waterval op (Zora-harnas) */
         SandSeal,     /* achter een zandrob */
         SneakWhistle, /* gehurkt fluiten */
+        /* V1.1 */
+        MoveUnsteady, /* wankelt terwijl hij over een smalle rand loopt */
+        TreeTop,      /* zit op een spitse boomtop */
+        ZoraRide,     /* op de rug van de Zora (Vah Ruta) */
+        SitFire,      /* zit bij een kampvuur (filmpje Demo007_1) */
+        Cooking,      /* staat bij een kookpan (filmpje Demo001_0) */
         Count,
     };
 
@@ -95,7 +101,10 @@ namespace coop::anim_state {
      * Wat de speler in de hand heeft. Reist als ACT <HoldCode + waarde> : een oudere module kent die codes niet en doet dan
      * niets. Rijdend en in de lucht zegt het wat het bovenlijf doet, want de stand zelf blijft dan rijden of vallen.
      */
-    enum Hold : std::uint8_t { HoldNone, HoldSword, HoldLsword, HoldSpear, HoldBow, HoldRideAim, HoldRideWhistle, HoldAirAim, HoldCount };
+    enum Hold : std::uint8_t { HoldNone, HoldSword, HoldLsword, HoldSpear, HoldBow, HoldRideAim, HoldRideWhistle, HoldAirAim,
+        /* V1.1 : zware slag opladen in het zadel, motor in een slip, schuin glijdend of met gas, boog op het schild, van een helling
+           rollen (de stand blijft dan vallen). Hoogstens nog een erbij. */
+        HoldRideCharge, HoldRideDrift, HoldRideSlide, HoldRideBoost, HoldSurfAim, HoldRoll, HoldCount };
     constexpr std::uint8_t HoldCode = 240;
     std::uint8_t LocalHold();
     /* Soort van het uitgeruste wapen (pvp.cpp leest de tas) : HoldSword, HoldLsword, HoldSpear of HoldNone. */
@@ -133,6 +142,7 @@ namespace coop::anim_state {
         UpperMelee, UpperHeld, /* idem met het soort wapen ertussen (_S, _L, _P ; ook _B) */
         RideCut,   /* slag te paard of op de motor */
         ByState,   /* geen eigen reeks : de stand laat het zien */
+        Effect,    /* geen reeks : effect van het spel op zijn lijf, om de anderhalve seconde herhaald (puppet_look.cpp) */
     };
     ActionKind KindOfAction(std::uint8_t code);
 
@@ -144,7 +154,7 @@ namespace coop::anim_state {
     void ReleaseGuard();
     /* Actiecode : de partner ving een klap op met zijn schild (pantin : GuardHit). */
     constexpr std::uint8_t ActBowCharge = 8, ActBowShoot = 9;
-    constexpr std::uint8_t ActGuardHit = 17;
+    constexpr std::uint8_t ActJump = 10, ActDamageMid = 13, ActGuardHit = 17;
     constexpr std::uint8_t ActStep = 31; /* zijsprong : richting kiest de ontvanger */
     constexpr std::uint8_t ActThrow = 37, ActPutDown = 38; /* steen of bom : kiest de ontvanger (wat hij het laatst droeg) */
     constexpr std::uint8_t ActEat = 74, ActBikeJump = 118;
@@ -156,7 +166,11 @@ namespace coop::anim_state {
         ActRideOnU = 130, ActBikeOnL = 131, ActBikeOnR = 132, ActBikeOnB = 133, ActBikeOnU = 134;
     constexpr std::uint8_t ActRideOffL = 135, ActRideOffR = 136, ActRideOffB = 137, ActBikeOffL = 138, ActBikeOffR = 139;
     constexpr std::uint8_t ActRideJump = 140, ActRideReady = 141, ActRideDead = 145, ActBrake = 152, ActTurn = 153, ActStepLand = 154;
+    /* Vuur, stroom, nat en adem in de kou op Link zelf : volgorde als champion_fx::Watched. */
+    constexpr std::uint8_t ActFxFirst = 187;
+    constexpr std::uint8_t ActLand = 98, ActShock = 69;
     constexpr std::uint8_t ActClimbJump = 47, ActHitUpper = 159, ActHitSneak = 160; /* lichte klap : alleen het bovenlijf, of gehurkt */
+    constexpr std::uint8_t ActWallDash = 165, ActGlideOn = 166, ActReload = 169, ActRush = 21, ActRoll = 32; /* paraglider open, nieuwe pijl op de boog */
 
     /*
      * De laatste acties op volgorde (nl.7.11) : een korte boogtrek met schot of twee slagen vlak na elkaar vallen vaak tussen
@@ -168,6 +182,9 @@ namespace coop::anim_state {
     /* Derniere action locale et compteur (fil du jeu -> fil reseau). */
     inline std::atomic<std::uint8_t> g_LocalAction { 0 };
     inline std::atomic<std::uint32_t> g_LocalActions { 0 };
+    /* Effecten op Link (bit i = champion_fx::Watched[i]) die nog gemeld moeten worden. Niet in de rij hierboven : dat zijn echte
+       acties, en die zeggen elders dat hij net sloeg of schoot (enemy_life.cpp, weapons.cpp, arrows.cpp). */
+    inline std::atomic<std::uint8_t> g_LocalEffects { 0 };
     /* Derniere action du joueur distant et compteur (fil reseau -> fil du jeu). */
     inline std::atomic<std::uint8_t> g_RemoteAction { 0 };
     inline std::atomic<std::uint32_t> g_RemoteActions { 0 };
@@ -184,6 +201,24 @@ namespace coop::anim_state {
     constexpr std::uint32_t FirstUnread(std::uint32_t seen, std::uint32_t count, std::uint32_t max) {
         return count - seen > max ? count - max : seen;
     }
+
+    /*
+     * Meetregel (V1.1) : elke reeks van Link die de pop niet kan tonen komt een keer in het log, "animatie zonder pop: <naam>".
+     * NextMissing geeft die namen een voor een aan de netwerkdraad (ANIM, na CAP ANIM 1), dan staan ook die van de partner erin.
+     */
+    bool NextMissing(char (&out)[48]);
+    void NotePartnerMissing(const char* name);
+    /* Meldt een reeks aan de partner zonder dat Link hem speelt (gesture.cpp). */
+    void NoteLocalSequence(const char* name);
+    /*
+     * Gebaar (gesture.cpp) : tot dit tijdstip (clock::NowMs) laat de hook geen "Wait" toe in sleuf 0 en 1 van onze Link. Het vermoeden
+     * is dat zijn wachttoestand die reeks steeds terugzet (proef 23-12-2026 : een beeld na het gebaar speelde "Wait" weer). Elke andere reeks
+     * gaat gewoon door en heft dit meteen op.
+     */
+    inline std::atomic<std::uint64_t> g_KeepIdleOutUntil { 0 };
+    inline std::atomic<std::uint32_t> g_IdleKeptOut { 0 };
+    /* Reeks die nu loopt in deze sleuf (bank 0) van deze acteur ; leeg als dat niet te lezen is. Fil du jeu. */
+    const char* RunningOn(std::uintptr_t actor, int slot = 0);
 
     /*
      * Outil de developpement (telemetrie de combat) : derniere sequence du creneau 0 d'une liste

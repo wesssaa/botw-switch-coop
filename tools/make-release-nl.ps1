@@ -1,6 +1,9 @@
 # Maakt een GitHub-release van de Nederlandse versie, die de launcher (SelfUpdate.cs) bij het starten aanbiedt.
 # Assets: botw-coop-mod-nl.zip, BotwCoopLauncher.exe en update.json (versies + SHA-256).
 # Gebruik:  .\make-release-nl.ps1 -Zip <pad\botw-coop-mod-nl.zip> -Exe <pad\BotwCoopLauncher.exe> [-Publish]
+# VERSION in de zip is de technische naam: "v1.1-nl.10.1" voor V1.1, "v1.2-nl.10.2" voor V1.2, "v1.2.1-nl.10.2.1" voor V1.2.1.
+# De staart is alleen voor launchers tot en met 0.99.4: die lezen het nummer achter "-nl." en moeten dat hoger vinden dan
+# 7.14, anders bieden ze de mod niet aan. Spelers zien "V1.1"; ook de tag en de titel van de uitgave zijn zonder staart.
 # Zonder -Publish wordt alleen update.json gemaakt en getoond (er gaat niets naar GitHub).
 param(
     [Parameter(Mandatory)] [string] $Zip,
@@ -22,6 +25,13 @@ try {
 } finally { $archive.Dispose() }
 
 $launcher = (Get-Item $Exe).VersionInfo.ProductVersion -replace '\+.*$', ''
+if ($mod -notmatch '^v(?<name>1\.(?<rest>\d+(\.\d+)?))-nl\.10\.(?<tail>[\d.]+)$' -or $Matches.tail -ne $Matches.rest) {
+    throw "VERSION in de zip is '$mod'; verwacht zoiets als v1.1-nl.10.1 (zie boven in dit script)."
+}
+$name = $Matches.name
+if (($launcher -replace '\.0$', '') -ne $name) { throw "Launcher $launcher hoort niet bij mod $name (Version in BotwCoopLauncher.csproj)." }
+$tag = "v$name"
+$title = "V$name - NL/English - Windows (Ryujinx)"
 $out = Join-Path ([System.IO.Path]::GetTempPath()) ("botwcoop-release-" + [guid]::NewGuid())
 New-Item -ItemType Directory $out | Out-Null
 Copy-Item $Zip (Join-Path $out "botw-coop-mod-nl.zip")
@@ -37,9 +47,10 @@ $json = Join-Path $out "update.json"
 Get-Content $json
 
 if ($Publish) {
-    if (-not $Notes) { $Notes = "Mod $mod, launcher $launcher" }
-    gh release create $mod -R $Repo --title $mod --notes $Notes `
+    if (-not $Notes) { $Notes = $title }
+    gh release create $tag -R $Repo --title $title --notes $Notes `
         (Join-Path $out "botw-coop-mod-nl.zip") (Join-Path $out "BotwCoopLauncher.exe") $json
 } else {
+    Write-Host "Titel: $title (tag $tag)"
     Write-Host "Klaar in $out (niet gepubliceerd; voeg -Publish toe)."
 }

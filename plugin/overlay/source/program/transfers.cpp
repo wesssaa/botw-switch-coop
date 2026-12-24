@@ -6,6 +6,7 @@
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "gesture.hpp"
 #include "item_share.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
@@ -421,7 +422,7 @@ namespace coop::transfers {
             bool m_Fits = false;           /* ontvanger : hier is plek voor (QuickAnswer) */
             bool m_Yes = false;            /* ontvanger : ja gezegd in het menu, gaat weg zodra het menu dicht is */
             bool m_HeldShown = false;      /* gever : al gezegd dat het voorwerp eerst terug moet */
-            char m_From[40] = {};          /* naam van de andere speler, voor de banners */
+            char m_From[sizeof(coop::net_probe::PlayerName)] = {};          /* naam van de andere speler, voor de banners */
             std::uint64_t m_Mail = 0;      /* Take, Credit : opdracht van de relay, melden als het gebeurd is */
         };
         Quick s_Quick[QuickSlots];
@@ -1197,6 +1198,7 @@ namespace coop::transfers {
                                 Say(msg);
                             }
                             q = Quick {};
+                            coop::gesture::Request(coop::gesture::Kind::HandOver);
                         } else {
                             Logging.Log("[botw-coop] geven : besluit %u niet verzonden (verbinding weg), voorwerp gaat terug", serial);
                             q.m_Step = QStep::Return;
@@ -1335,6 +1337,7 @@ namespace coop::transfers {
                         }
                         if (have > 0) {
                             Logging.Log("[botw-coop] geven : opdracht %u, %s x%d weggehaald", q.m_Serial, q.m_Item.m_Name, q.m_Item.m_Count);
+                            coop::gesture::Request(coop::gesture::Kind::HandOver);
                             if (BundleDescribe(q, what, sizeof(what))) {
                                 const char* format = Tr("%s nam %s aan", "%s accepted %s");
                                 FitBanner(what, format, q.m_From);
@@ -1383,6 +1386,7 @@ namespace coop::transfers {
                             break;
                         Logging.Log("[botw-coop] geven : %s x%d ontvangen van J%d (aanbod %u)", q.m_Item.m_Name, q.m_Item.m_Count, q.m_Peer, q.m_Serial);
                         QuickGot(q);
+                        coop::gesture::Request(coop::gesture::Kind::HandOver);
                         coop::mail::Done(q.m_Mail);
                         q = Quick {};
                         break;

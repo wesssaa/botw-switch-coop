@@ -7,10 +7,11 @@
  * Koroks die een speler al had voordat de partij opnieuw begon (tools/relay.py, KRST). Elke save zet ze een keer op nul en
  * krijgt dan het kenmerk van de lijst (bijlage van de spelstand, saves.cpp) ; vanaf dan zijn het gewone gedeelde Koroks. Het
  * kenmerk hoort bij de spelstand : wie een oudere spelstand laadt, begint daar opnieuw. Niets hiervan zonder KRST.
+ * Kaartvoorwerpen uit een oude wereld (OLDF) gaan net zo, met een eigen lijst en een eigen kenmerk.
  */
 namespace coop::korok_reset {
 
-    constexpr int MaxFlags = 32; /* MAX_RESET_FLAGS van de relay */
+    constexpr int MaxFlags = 64; /* MAX_OLD_FLAGS van de relay ; past in een regel (net_probe.cpp, MaxLineLen) */
 
     struct List {
         std::uint32_t m_Tag = 0;      /* kenmerk ; 0 : geen lijst */
@@ -43,7 +44,7 @@ namespace coop::korok_reset {
         return *p == '\0';
     }
 
-    /* Wat achter "KRST " staat : <kenmerk> <0|1> <hash> ... Bij een fout blijft out leeg. */
+    /* Wat achter "KRST " of "OLDF " staat : <kenmerk> <0|1> <hash> ... Bij een fout blijft out leeg. */
     constexpr bool Parse(const char* p, List& out) {
         out = List {};
         List list;
@@ -108,8 +109,9 @@ namespace coop::korok_reset {
         std::atomic<std::uint32_t> m_Flags[MaxFlags] = {};
     };
 
-    inline Shared g_List;
-    /* Kenmerk dat de spelstand van nu heeft (KRSD), 0 : nog niet. Alleen de speldraad zet het. */
-    inline std::atomic<std::uint32_t> g_Ready { 0 };
+    enum Kind { Koroks, Leftovers, KindCount };
+    inline Shared g_List[KindCount];
+    /* Kenmerk dat de spelstand van nu heeft (KRSD, OLFD), 0 : nog niet. Alleen de speldraad zet het. */
+    inline std::atomic<std::uint32_t> g_Ready[KindCount] = {};
 
 }

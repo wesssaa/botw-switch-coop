@@ -54,10 +54,13 @@ namespace coop::bombs {
     /* Fil du jeu, chaque image. */
     void OnFrame();
 
-    /* Bompijl van de partner (arrows.cpp, spelthread) : elk beeld hoeveel bommen klaar moeten liggen (0 : ruim op) en waar ze
-       wachten ; StartBlast laat er een ontploffen op at. Onwaar : er ligt er nog geen klaar. */
+#ifdef COOP_TEST_KIT
+    /* Tweede manier voor de bompijl van de partner (arrows.cpp, spelthread ; testmaat "pijl variant 2") : elk beeld hoeveel
+       onzichtbare bommen klaar moeten liggen (0 : ruim op) en waar ze wachten ; StartBlast laat er een ontploffen op at, met
+       beeld en geluid van acteur look. Onwaar : er ligt er nog geen klaar. */
     void PrepareBlasts(int count, const float (&park)[3]);
-    bool StartBlast(const float (&at)[3]);
+    bool StartBlast(const float (&at)[3], std::uintptr_t look);
+#endif
 
     /* Bommen die nu in onze wereld ontploffen, van ons en van de partner. Geschreven op de speldraad, elke draad leest. */
     inline SeqValue<coop::blast_rules::List> g_Blasts;

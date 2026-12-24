@@ -141,7 +141,7 @@ static class ProfileSetup
             Text = text, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false,
             MaximizeBox = false, ShowInTaskbar = false, BackColor = Theme.Bg, ForeColor = Theme.Text, Font = Theme.Font(10f), ClientSize = client, KeyPreview = true,
         };
-        dialog.HandleCreated += (_, _) => Theme.DarkTitleBar(dialog.Handle);
+        _ = Reveal.Attach(dialog);
         return dialog;
     }
 

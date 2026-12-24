@@ -12,8 +12,12 @@
  *
  * - maker : CAMP <plek 0..7> <nummer> <0 weg / 1 ligt er / 2 brandt> <x y z> <scene>, bij een verandering en elke seconde ;
  * - ander : zelfde acteur op die plaats, aangestoken of gedoofd als het bij de maker verandert, weg als het daar opraakt ;
- * - een kopie wordt nooit gemeld. Dooft of verdwijnt ze hier vanzelf, dan komt ze niet terug ;
- * - loopt de maker weg of valt hij uit, dan blijft de kopie van deze speler liggen : het spel ruimt haar zelf op.
+ * - steekt de ander zijn kopie aan (vuursteen, pijl, wapen) of dooft ze daar (regen, water), dan vraagt hij de maker hetzelfde
+ *   te doen : CAMX <maker> <plek> <nummer> <1 aan / 0 uit> <scene>. De maker meldt het daarna gewoon met CAMP ;
+ * - meldt de maker niets meer (geladen, dood, ver weg, weggevallen), dan wordt de kopie na AdoptFrames ons eigen hout en melden
+ *   wij het. Wie terugkomt krijgt het vuur dus weer te zien. Ligt er bij hem nog hout op die plek, dan is dat de kopie ;
+ *   melden allebei hetzelfde vuur, dan houdt het laagste spelernummer het ;
+ * - verdwijnt een kopie hier vanzelf, dan komt ze niet terug.
  */
 namespace coop::campfire {
 
@@ -27,6 +31,18 @@ namespace coop::campfire {
         std::uint32_t m_State = State_Gone;
         float         m_Pos[3] = {};
     };
+
+    /* Vraag aan de maker : zijn vuur aan of uit, omdat de kopie bij de ander zo veranderde. */
+    constexpr std::uint64_t AskLifetimeMs = 3000;
+    struct Ask {
+        coop::session::SpatialScope m_Scope;
+        std::uint64_t m_TimeMs = 0;
+        std::uint32_t m_Serial = 0;
+        int           m_Owner = 0;
+        bool          m_Lit = false;
+    };
+    inline SeqValue<Ask> g_AskOutgoing[Slots]; /* spelthread -> netthread */
+    inline SeqValue<Ask> g_AskIncoming[Slots]; /* netthread -> spelthread */
 
     inline SeqValue<Fire> g_Local[Slots];  /* spelthread -> netthread */
     inline SeqValue<Fire> g_Remote[Slots]; /* netthread -> spelthread */

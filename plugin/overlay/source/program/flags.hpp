@@ -48,6 +48,8 @@ namespace coop::flags {
 
     /* HashId de placement des ennemis lies a une quete individuelle. */
     bool IsQuestLocalEnemy(std::uint32_t placementId, const char* scene);
+    /* Baas in een van de vier Goddelijke Beesten ; niet die van het kasteel. */
+    bool IsBeastBoss(std::uint32_t placementId);
 
     /*
      * Ecrit le minuteur de lune de sang dans le drapeau numerique WM_BloodyMoonTimer.
@@ -57,6 +59,11 @@ namespace coop::flags {
     void LogMoonFlagState(const char* tag);
     /* 1 si le joueur a quitte le plateau (drapeau FirstTouchdown), 0 sinon, negatif si inconnu. */
     int QueryLeftPlateau();
+    /* Rode dag : de nacht erna is het bloedmaan (vlag WM_BloodyDay). Fil du jeu. */
+    bool IsBloodyDay();
+    bool SetBloodyDay(bool on);
+    /* Aantal vlaggen op 1 dat een bloedmaan wist. Leest de hele tabel : niet elk beeld. Fil du jeu. */
+    int CountMoonFlags();
 
     /*
      * Ecrit le compteur de jours dans le drapeau entier WM_NumberOfDays (que TimeMgr relit
@@ -86,6 +93,8 @@ namespace coop::flags {
     constexpr std::uint32_t Change_MoonReset = 2; /* drapeau « lune de sang » revenu a 0 chez nous */
     constexpr std::uint32_t Change_MoonSet   = 3; /* drapeau « lune de sang » passe a 1 */
     constexpr std::uint32_t Change_Live      = 4; /* voorwerp dat vanzelf terugkomt, hier net gepakt of kapot */
+    constexpr std::uint32_t Change_MoonReal  = 5; /* hier was net de echte bloedmaan (moon_sync.cpp, zonder vlag) */
+    constexpr std::uint32_t Change_MoonDone  = 6; /* stil bijgewerkt na de bloedmaan van de sessie (idem) */
 
     /* File a un producteur et un consommateur, sans verrou. */
     template <typename Message = Change, std::uint32_t Capacity = 4096>

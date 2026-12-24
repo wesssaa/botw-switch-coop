@@ -94,11 +94,11 @@ namespace coop::saves {
     int TakeSettleCandidates(Marker* out, int max);
 
     /*
-     * Kenmerk van de Koroks die opnieuw begonnen zijn (korok_reset.hpp), per spelstand, vastgelegd zoals de markeringen.
+     * Kenmerk van de Koroks (of met kind 1 : de oude resten) die opnieuw begonnen zijn (korok_reset.hpp), per spelstand, vastgelegd zoals de markeringen.
      * load : gaat omhoog bij elke geladen spelstand. SetKorokMark weigert als er sinds die load weer een geladen is.
      */
-    std::uint32_t KorokMark(std::uint32_t& load);
-    bool SetKorokMark(std::uint32_t mark, std::uint32_t load);
+    std::uint32_t KorokMark(std::uint32_t& load, int kind = 0);
+    bool SetKorokMark(std::uint32_t mark, std::uint32_t load, int kind = 0);
 
     /*
      * Questbeloningen die nog niet in de tas pasten (quest_share.cpp), ook per spelstand : de vlag van de stap staat er al,

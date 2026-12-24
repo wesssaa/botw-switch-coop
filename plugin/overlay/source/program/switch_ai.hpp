@@ -31,12 +31,38 @@ namespace coop::switch_ai {
         return !pulse && !autonomous && version != 0 ? state : -1;
     }
 
+    /*
+     * Tijdschakelaar waar een van beiden op staat (PULSE, CAP PULSE 1). SWAI meldt alleen aan en uit : liep de tijd bij de een
+     * af, dan ging hij ook uit bij wie er nog op stond. Nu meldt wie erop staat dat elke RefreshUs, en houdt de ander zijn eigen
+     * schakelaar zolang aan. Komt er LeaseUs niets, dan telt het spel daar zelf af.
+     */
+    struct PulseHold {
+        static constexpr std::uint64_t RefreshUs = 250000;
+        static constexpr std::uint64_t LeaseUs = 900000;
+        bool          m_Here = false;     /* hier staat er iets op */
+        std::uint64_t m_SentUs = 0;       /* 0 = nog niet gemeld */
+        std::uint64_t m_PartnerUs = 0;    /* laatste melding dat er bij de partner iets op staat, 0 = niet */
+
+        /* Iets te melden : erop, elke RefreshUs opnieuw, en een keer eraf. */
+        constexpr bool Observe(bool here, std::uint64_t now) {
+            const bool changed = here != m_Here;
+            m_Here = here;
+            return changed || (here && (m_SentUs == 0 || now - m_SentUs >= RefreshUs));
+        }
+        constexpr bool ByPartner(std::uint64_t now) const {
+            return !m_Here && m_PartnerUs != 0 && (now <= m_PartnerUs || now - m_PartnerUs < LeaseUs);
+        }
+        /* SWAI "uit" van de partner terwijl er hier iets op staat : zijn tijd is om, die van ons niet. */
+        constexpr bool Keeps(bool on) const { return m_Here && !on; }
+    };
+
     struct Msg {
         std::uint32_t m_Hash = 0;
         std::uint32_t m_On = 0;
         std::uint32_t m_Ver = 0;   /* numero de changement x 256 + joueur auteur (1..255) */
         std::uint64_t m_Frame = 0; /* image du jeu a l'envoi ; a la reception, image de reception */
         coop::session::SpatialScope m_Scope;
+        std::uint64_t m_PulseUs = 0; /* PULSE in plaats van SWAI : gemeten of ontvangen op */
     };
 
     class Queue {
@@ -69,6 +95,7 @@ namespace coop::switch_ai {
     inline Queue g_Outgoing; /* fil du jeu -> fil reseau */
     inline Queue g_Incoming; /* fil reseau -> fil du jeu */
 
+    inline std::atomic<bool> g_PulseCap { false }; /* CAP PULSE 1 */
     inline std::atomic<std::uint64_t> g_GameFrame { 0 };
     constexpr std::uint64_t MaxAgeFrames = 90;
     constexpr std::uint32_t WaterTimerHash = 0xf601fd6f; /* sanctuaire 026, NOTES 6.37 */

@@ -18,11 +18,11 @@ static_assert(Read("12345678 0").m_Tag == 0 && Read("12345678 0 ").m_Tag == 0 &&
 static_assert(Read("00000000 0 0000000a").m_Tag == 0 && Read("12345678 2 0000000a").m_Tag == 0);
 static_assert(Read("12345678 0 0000000a ").m_Tag == 0 && Read("12345678 0 000000a").m_Tag == 0 && Read("12345678 0 0000000aa").m_Tag == 0);
 static_assert(Read("12345678 0 0000000A").m_Tag == 0 && Read("12345678 0 00000000").m_Tag == 0);
-/* 32 passen, 33 niet. */
+/* 64 passen, 65 niet. */
 #define FOUR "00000001 00000002 00000003 00000004"
 #define SIXTEEN FOUR " " FOUR " " FOUR " " FOUR
-static_assert(Read("12345678 0 " SIXTEEN " " SIXTEEN).m_Count == 32);
-static_assert(Read("12345678 0 " SIXTEEN " " SIXTEEN " 00000005").m_Tag == 0);
+static_assert(Read("12345678 0 " SIXTEEN " " SIXTEEN " " SIXTEEN " " SIXTEEN).m_Count == 64);
+static_assert(Read("12345678 0 " SIXTEEN " " SIXTEEN " " SIXTEEN " " SIXTEEN " 00000005").m_Tag == 0);
 
 /* 13 Koroks, niets ingeruild. */
 static_assert(SeedsToTake(13, 13, 0) == 13);

@@ -124,7 +124,7 @@ class Fake:
         self.sock.close()
 
 
-def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_stdin=False):
+def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_stdin=False, output=None):
     command = [sys.executable, "-u"]
     # De nepspelers sturen maar af en toe een plek. Op een volle pc zit er soms meer dan 3 s tussen, dan staat een speler voor
     # de relay in geen enkele scene en stopt de reeks. Een test die het verlopen zelf bekijkt, geeft de echte 3.0 mee.
@@ -152,8 +152,11 @@ def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_s
     command.extend(extra)
     env = dict(os.environ, BOTW_COOP_SHUTDOWN_STDIN="1") if shutdown_stdin else None
     errors = tempfile.TemporaryFile()
+    stdout = open(output, "wb") if output else subprocess.DEVNULL
     proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE if shutdown_stdin else None,
-                            stdout=subprocess.DEVNULL, stderr=errors)
+                            stdout=stdout, stderr=errors)
+    if output:
+        stdout.close()
     deadline = time.monotonic() + 90.0  # alleen wachten op de start ; op lage prioriteit naast het spel gemeten : tot 28 s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -607,6 +610,47 @@ def mail_tests(tmp, check):
         relay.wait()
 
 
+def broken_state_tests(tmp, check):
+    """Een half geheugenbestand (stroomuitval) : opzij, de kopie gebruiken, en zonder kopie toch starten."""
+    state = os.path.join(tmp, "kapot.json")
+    log = os.path.join(tmp, "kapot.log")
+
+    def lines():
+        return "".join(open(log, encoding="utf-8").readlines()) if os.path.exists(log) else ""
+
+    def session(flag=None):
+        port = free_port()
+        relay = start_relay(port, state, "--log", log, limits={"STATE_SAVE_TICKS": 1, "STATE_COPY_EVERY": 0.0})
+        p = Fake(port)
+        try:
+            if flag:
+                p.send(f"FLAG {flag} 1")
+            p.send("STATE")
+            time.sleep(1.0)
+            p.pump(0.5)
+            return " ".join(p.take("FLAG"))
+        finally:
+            p.close()
+            relay.kill()
+            relay.wait()
+
+    session("0000a001")
+    session("0000a002")
+    check("geheugenbestand : er is een tweede kopie", os.path.exists(state + ".bak") and "flags" in open(state + ".bak", encoding="utf-8").read())
+    with open(state, "w", encoding="utf-8") as f:
+        f.write('{"flags": ["0000a0')
+    got = session()
+    check("geheugenbestand kapot : de server start met de kopie", "0000a001" in got and os.path.exists(state + ".kapot"))
+    check("geheugenbestand kapot : staat in het log", "reservekopie van het geheugenbestand is gebruikt" in lines())
+    with open(state, "w", encoding="utf-8") as f:
+        f.write('{"flags": ["0000a003", null, "zz", 5], "moon_flags": null, "time": 5}')
+    check("geheugenbestand met verkeerde waarden : de goede regels blijven", session().count("0000a003") == 1)
+    for name in (state, state + ".bak"):
+        with open(name, "wb") as f:
+            f.write(b"\x00" * 40)
+    check("geheugenbestand en kopie kapot : de server start leeg", session() == "" and "geen bruikbare reservekopie" in lines())
+
+
 def dropout_tests(tmp, check):
     """Wegvallen midden in geven, kopen, redden, teleporteren en een kist openen : niets kwijt, niets dubbel, niemand blijft wachten."""
     state = os.path.join(tmp, "wegval.json")
@@ -950,6 +994,92 @@ def korok_reset_tests(tmp, check):
             p.close()
         relay.kill()
         relay.wait()
+
+
+def leftovers_tests(tmp, check):
+    """Kaartvoorwerpen uit een oude wereld (oude-resten.txt) : elke save een keer op nul, daarna gewoon gedeeld. Los van de Koroks."""
+    port = free_port()
+    state = os.path.join(tmp, "resten.json")
+    host_id, guest_id = "a1" * 16, "b2" * 16
+    old = [f"{0x0b000000 + i:08x}" for i in range(48)]
+    korok = "0aaaaaa1"
+    peers = []
+
+    def enter(save, *caps):
+        p = Fake(port)
+        peers.append(p)
+        for cap in caps:
+            p.send(f"CAP {cap} 1")
+        p.send(f"PROF {save}")
+        p.send(MTX)
+        return p
+
+    def flags_of(p):
+        for kind in ("FLAG ", "FLAGR ", "FLAGL "):
+            p.take(kind)
+        p.send("STATE")
+        p.expect("STATEEND")
+        return {x.split()[2] for kind in ("FLAG ", "FLAGR ", "FLAGL ") for x in p.take(kind)}
+
+    def stop():
+        for p in peers:
+            p.close()
+        peers.clear()
+        relay.kill()
+        relay.wait()
+
+    with open(os.path.join(tmp, "resten.niet-delen.txt"), "w", encoding="utf-8") as f:
+        f.write(f"{korok}\nklaar a1a1a1a1\n")
+    with open(state, "w", encoding="utf-8") as f:
+        json.dump({"flags": [*old, "22220000"], "moon_flags": []}, f)
+    relay = start_relay(port, state)
+    try:
+        a = enter(host_id, "KRST")
+        korok_task = a.expect("KRST")
+        check("oude resten : zonder bestand verandert er niets", flags_of(a) == {*old, "22220000"} and not a.take("OLDF"), "")
+        stop()
+        with open(os.path.join(tmp, "resten.oude-resten.txt"), "w", encoding="utf-8") as f:
+            f.write("# hash, voorwerp, plek\n" + "".join(f"{h}  # TwnObj_X [1, 2, 3]\n" for h in old))
+        relay = start_relay(port, state)
+        a, b, c = enter(host_id, "KRST", "OLDF"), enter(guest_id, "KRST", "OLDF"), enter("c3" * 16, "KRST")
+        task = a.expect("OLDF")
+        tag = task.split()[1]
+        check("oude resten : elke save krijgt de lijst van 48, in een regel", task == f"OLDF {tag} 0 {' '.join(old)}"
+              and b.expect("OLDF") == task and len(task) < 1024, task)
+        check("oude resten : het kenmerk van de Koroks blijft gelijk", a.expect("KRST") == korok_task and tag != korok_task.split()[1], "")
+        check("oude resten : uit de partij", flags_of(a) == {"22220000"}, "")
+        for kind in ("FLAG", "FLAGL", "FLAGR"):
+            b.send(f"{kind} {old[0]} 1")
+        b.send("FLAG 22220001 1")
+        a.expect(f"FLAG {b.pid} 22220001")
+        check("oude resten : een save die nog niet zover is geeft ze niet door", not any(a.take(k) for k in ("FLAG ", "FLAGL", "FLAGR")), "")
+        a.send(f"KRSD {tag}")
+        a.send(f"FLAG {old[1]} 1")
+        a.send(f"OLFD {tag}")
+        a.send(f"FLAG {old[2]} 1")
+        a.send("FLAG 22220002 1")
+        b.expect(f"FLAG {a.pid} 22220002")
+        check("oude resten : nieuw aangestoken lantaarn telt voor de partij", flags_of(a) == {old[2], "22220000", "22220001", "22220002"}, "")
+        check("... maar wacht bij wie nog niet op nul staat", not b.take("FLAG"), str(b.lines))
+        b.send(f"OLFD {tag}")
+        check("... en komt daarna", old[2] in flags_of(b), "")
+        b.send(f"FLAG {old[3]} 1")
+        check("oude resten : terug van gast naar host", a.expect("FLAG") == f"FLAG {b.pid} {old[3]} 1", "")
+        c.send(f"FLAG {old[4]} 1")
+        c.send(f"OLFD {tag}")
+        c.send(f"FLAG {old[4]} 1")
+        check("oude resten : nl.7.14 krijgt en geeft ze niet, geen opdracht", not flags_of(c) & set(old) and not c.take("OLDF")
+              and old[4] not in flags_of(a), "")
+        time.sleep(6.5)
+        stop()
+        relay = start_relay(port, state)
+        a = enter(host_id, "OLDF")
+        a.expect("OLDF")
+        a.send(f"OLFD {tag}")
+        check("oude resten : na een nieuwe start blijft wat er sindsdien aanging",
+              flags_of(a) == {old[2], old[3], "22220000", "22220001", "22220002"}, "")
+    finally:
+        stop()
 
 
 def quest_tests(tmp, check):
@@ -1908,6 +2038,74 @@ def lease_first_tests(check):
         relay.wait()
 
 
+def life_together_tests(check):
+    """CAP LIFE : twee klappen tegelijk tellen allebei (plugin life_rules.hpp)."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"LIFE_TOGETHER": 1.0})
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(f"{MTX}\nCAP LIFE 1")
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        a.expect("CAP LIFE 1")
+
+        def stored(peer, enemy):
+            peer.take("LIFE ")
+            peer.send("STATE")
+            peer.expect("STATEEND")
+            return [line.split()[3] for line in peer.take("LIFE 0 ") if line.split()[2] == enemy]
+
+        a.send("LIFE 00000a01 80 100")
+        got = b.expect("LIFE ")
+        check("oudere mod krijgt het leven voor de klap niet", got == f"LIFE {a.pid} 00000a01 80 MainField", got)
+        b.send("LIFE 00000a01 70")
+        got = a.expect("LIFE ")
+        check("klap van een oudere mod blijft zoals hij was", got == f"LIFE {b.pid} 00000a01 70 MainField", got)
+        check("... en de server telt dan niets op", stored(a, "00000a01") == ["70"])
+
+        b.send("CAP LIFE 1")
+        b.expect("CAP LIFE 1")
+        a.send("LIFE 00000a02 80 100")
+        got = b.expect("LIFE ")
+        check("nieuwe mod krijgt het leven voor de klap", got == f"LIFE {a.pid} 00000a02 80 100 MainField", got)
+        b.send("LIFE 00000a02 70 100")
+        a.expect("LIFE ")
+        check("twee klappen tegelijk : de server telt ze allebei", stored(a, "00000a02") == ["50"])
+        b.send("LIFE 00000a02 40 70")
+        a.expect("LIFE ")
+        check("... ook een tweede klap van dezelfde speler", stored(a, "00000a02") == ["20"])
+        a.send("LIFE 00000a02 5 90")
+        b.expect("LIFE ")
+        check("... nooit onder 1 zonder echte dood", stored(a, "00000a02") == ["1"])
+        a.send("LIFE 00000a03 80 100")
+        b.expect("LIFE ")
+        b.send("LIFE 00000a03 50 80")
+        a.expect("LIFE ")
+        check("klappen na elkaar tellen een keer", stored(a, "00000a03") == ["50"])
+        a.send("LIFE 00000a03 0 50")
+        b.expect("LIFE ")
+        b.send("LIFE 00000a03 20 50")
+        a.expect("LIFE ")
+        check("een klap die nog onderweg was laat een verslagen vijand niet weer leven", stored(a, "00000a03") == ["0"])
+        a.send("LIFE 00000a04 80 100")
+        b.expect("LIFE ")
+        time.sleep(1.2)
+        b.send("LIFE 00000a04 70 100")
+        a.expect("LIFE ")
+        check("lang na elkaar : het laatste leven", stored(a, "00000a04") == ["70"])
+        a.send("LIFE 00000a05 x 9\nLIFE 00000a05 1 2 3\nLIFE 00000a06 9 10")
+        got = b.expect("LIFE ")
+        check("ongeldige LIFE niet doorgegeven", got == f"LIFE {a.pid} 00000a06 9 10 MainField", got)
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def life_scene_tests(check):
     port = free_port()
     relay = start_relay(port, None)
@@ -2284,6 +2482,30 @@ def campfire_tests(check):
         b.expect("SAVED")
         got = b.take("CAMP") + a.take("CAMP")
         check("kampvuur : ongeldige regels en een verkeerde scene geweigerd, niets terug", not got, str(got))
+
+        # CAMX : de vraag om aan of uit gaat alleen naar de maker.
+        c.send(home)
+        c.pump(0.3)
+        b.send(f"CAMX {a.pid} 0 1 1 MainField\nCAMX {a.pid} 0 1 0 MainField")
+        for bad in (f"{b.pid} 0 1 1", f"{a.pid} 8 1 1", f"{a.pid} 0 0 1", f"{a.pid} 0 1 2", f"{a.pid} 0 1"):
+            b.send(f"CAMX {bad} MainField")
+        b.send("SAVED 3")
+        a.expect("SAVED")
+        c.expect("SAVED")
+        got = a.take("CAMX")
+        check("kampvuur : aan en uit gevraagd aan de maker", got == [f"CAMX {b.pid} {a.pid} 0 1 {lit} MainField" for lit in (1, 0)], str(got))
+        check("kampvuur : de vraag gaat niet naar een ander", not c.take("CAMX"), str(c.lines))
+
+        # OFIR : wat bij een speler brandt.
+        a.send("OFIR 00ab12cd 1 MainField\nOFIR 00ab12cd 2 MainField\nOFIR 00ab12cd 0 MainField")
+        for bad in ("0 1 MainField", "00ab12cd 3 MainField", "00ab12cd -1 MainField", "zz 1 MainField", "00ab12cd 1",
+                    "00ab12cd 1 CDungeon/Dungeon036"):
+            a.send(f"OFIR {bad}")
+        a.send("SAVED 4")
+        b.expect("SAVED")
+        got = b.take("OFIR")
+        check("brand : aan, blauw en uit in volgorde, ongeldig geweigerd",
+              got == [f"OFIR {a.pid} 00ab12cd {fire} MainField" for fire in (1, 2, 0)], str(got))
     finally:
         for peer in peers:
             peer.close()
@@ -2602,6 +2824,56 @@ def encounter_tests(check):
         relay.wait()
 
 
+def beast_kill_tests(check):
+    """KILL : de laatste klap op een baas in een Goddelijk Beest telt voor allebei (plugin encounters.cpp)."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    fire, scene = "2835855b", "MainFieldDungeon/RemainsFire"
+    inside = f"{MTX_MATRIX} 0 {scene}"
+    try:
+        a, b, old = Fake(port), Fake(port), Fake(port)
+        peers.extend((a, b, old))
+        for c in (a, b):
+            c.send(f"{inside}\nCAP KILL 1")
+            c.expect("CAP KILL 1")
+        old.send(inside)
+        b.expect(f"MTX {a.pid} ")
+        b.expect(f"MTX {old.pid} ")
+        a.send(f"KILL {fire} MainField\nKILL 067c1183 {scene}\nKILL {fire} {scene}")
+        got = b.expect("KILL ")
+        check("Beestbaas verslagen : meteen naar de ander in dat Beest", got == f"KILL {a.pid} {fire} {scene}", got)
+        b.send(f"ENC {fire} 300 8000")
+        got = b.expect("KILL ")
+        check("... en opnieuw zolang de baas daar nog leeft", got == f"KILL {a.pid} {fire} {scene}", got)
+        old.send(f"ENC {fire} 300 8000")
+        old.pump(0.4)
+        check("... een oudere mod krijgt het niet", not old.take("KILL"), str(old.lines))
+        # Wie er later in komt, of net weer geladen heeft, hoort het zodra de baas bij hem leeft.
+        b.send(f"{MTX_MATRIX} 0 MainField\nENC {fire} 300 8000")
+        b.pump(0.4)
+        check("... buiten het Beest niets", not b.take("KILL"), str(b.lines))
+        b.send(f"{inside}\nENC {fire} 8000 8000")
+        check("... en weer wel zodra hij er staat", bool(b.expect("KILL ")))
+        # B's eigen kopie sterft daarna : dat verandert niets aan wie de eerste was.
+        b.send(f"KILL {fire} {scene}")
+        a.pump(0.3)
+        check("de dood bij de ander komt niet terug", not a.take("KILL"), str(a.lines))
+        a.send(f"ENC {fire} 8000 8000")
+        time.sleep(0.3)
+        b.send(f"ENC {fire} 8000 8000")
+        b.expect("ENCON")
+        b.pump(0.3)
+        a.pump(0.1)
+        check("wie hem versloeg en een oudere save laadt, begint voor allebei opnieuw", not b.take("KILL") and not a.take("KILL"),
+              f"{a.lines} / {b.lines}")
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def encounter_progress_tests(check):
     """Un retour hors phase reste individuel et la nouvelle tentative ne rejoue rien."""
     port = free_port()
@@ -2787,6 +3059,81 @@ def dialogue_line_tests(check):
         relay.kill()
         relay.wait()
 
+
+
+def stasis_arrow_tests(check):
+    """RSUM : de opgetelde stoot op een voorwerp in Stasis, alleen van wie het stilzette (plugin rune_share.hpp)."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(MTX)
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        held = MTX_MATRIX[4:]
+
+        def sums(line):
+            a.send(line)
+            a.send("SAVED 14")
+            b.expect("SAVED")
+            return b.take("RSUM")
+
+        total = "RSUM 0badf00d 800.0 200.0 0.0 10.0 20.0 30.0 2 MainField"
+        a.send(f"RUNE 2 0badf00d 20 {held} MainField")
+        b.expect("RUNE")
+        check("richtingspijl : een oudere mod krijgt RSUM niet", not sums(total), str(b.lines))
+        b.send("CAP RSUM 1")
+        b.expect("CAP RSUM 1")
+        a.send(total)
+        got = b.expect("RSUM")
+        check("richtingspijl doorgegeven", got == f"RSUM {a.pid} " + total[5:], got)
+        for bad in (total.replace("800.0", "nan"), total.replace("800.0", "2000000"), total.replace("0badf00d", "0badf00e"),
+                    total.replace("30.0", "20001"), total.replace(" 2 M", " 256 M"), total.replace(" 2 M", " -1 M"), total.replace(" 2 M", " M")):
+            a.send(bad)
+        check("ongeldige richtingspijl of een ander voorwerp niet doorgegeven", not sums("RSUM"), str(b.lines))
+        a.send(f"RUNE 0 0badf00d 21 {held} MainField")
+        b.expect("RUNE")
+        check("geen richtingspijl meer na het einde van Stasis", not sums(total), str(b.lines))
+    finally:
+        for peer in peers:
+            peer.sock.close()
+        relay.kill()
+        relay.wait()
+
+
+def missing_anim_tests(check):
+    """ANIM : animatie die de pop niet kan tonen, alleen voor modules met CAP ANIM 1."""
+    port = free_port()
+    relay = start_relay(port, None)
+    players = []
+    try:
+        a, b, legacy = [Fake(port) for _ in range(3)]
+        players.extend((a, b, legacy))
+        a.send("ANIM TeVroeg")
+        for player in (a, b):
+            player.send("CAP ANIM 1")
+            player.expect("CAP ANIM 1")
+        a.send("ANIM Stair\nANIM Stair\nANIM Demo007-1\nANIM\nANIM twee namen\nANIM " + "x" * 48 + "\nANIM ClimbNG")
+        got = [b.expect("ANIM "), b.expect("ANIM ")]
+        check("animatie zonder pop : een keer per naam naar de ander, met zijn nummer ; ongeldige namen vallen weg",
+              got == [f"ANIM {a.pid} Stair", f"ANIM {a.pid} ClimbNG"], repr(got))
+        for player in (b, legacy):
+            player.send("STATE")
+            player.expect("STATEEND")
+        check("... niets dubbel, en niets naar een oudere module", not b.take("ANIM ") and not legacy.take("ANIM "))
+        a.send("\n".join(f"ANIM N{i}" for i in range(500)) + "\nSTATE")
+        a.expect("STATEEND")
+        b.send("STATE")
+        b.expect("STATEEND")
+        check("... hoogstens 400 namen per speler", len(b.take("ANIM ")) == 398)
+    finally:
+        for player in players:
+            player.close()
+        relay.kill()
+        relay.wait()
 
 
 def dialogue_read_tests(check):
@@ -3253,6 +3600,82 @@ def blood_moon_tests(check):
         relay.wait()
 
 
+def late_wipe_tests(check):
+    """Het spel wist de vlaggen pas lang na de teruggevallen timer (sessie 23-12-2026 : 4 en 42 minuten later). Daarna
+    kwamen alle 179 verslagen vijanden terug bij wie al gewist had."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"MOON_WINDOW_S": 0.6})
+    peers = []
+    old = [f"bb0000{i:02x}" for i in range(20)]
+
+    def flags(peer):
+        peer.pump(0.2)
+        peer.take("FLAGR")
+        peer.send("STATE")
+        peer.expect("STATEEND")
+        return [line.split()[2] for line in peer.take("FLAGR 0 ")]
+
+    def send(peer, names, value):
+        peer.send("\n".join(f"FLAGR {h} {value}" for h in names))
+
+    try:
+        a, b = Fake(port), Fake(port)
+        peers += [a, b]
+        a.send("TIME 10.0 5 0 2800.0")
+        b.expect("TIME")
+        b.send("TIME 11.0 5 0 2800.0")
+        a.expect("TIME")
+        send(a, old, 1)
+        check("late wisbeurt : voor de bloedmaan heeft B alles", flags(b) == old, "")
+        a.send("TIME 12.0 6 0 0.0")
+        b.expect("TIME")
+        b.send("TIME 12.5 6 0 0.0")
+        a.expect("TIME")
+        time.sleep(0.8)   # langer dan het venster : zo ging het mis
+        send(a, old, 0)
+        time.sleep(0.8)
+        send(b, old, 1)   # B hersynchroniseert, zijn spel wiste nog niet
+        got = flags(a)
+        check("late wisbeurt : oude vlaggen van B komen niet terug bij A", got == [], str(got))
+        send(a, ["bb000003", "cc000001"], 1)   # opnieuw verslagen, en een nieuwe
+        b.expect("FLAGR")
+        b.pump(0.2)
+        b.take("FLAGR")
+        send(b, [*old, "cc000001"], 0)
+        b.pump(0.3)
+        back = sorted(line.split()[2] for line in b.take("FLAGR 0 "))
+        check("late wisbeurt : nieuwe kills van A blijven, ook bij B", back == ["bb000003", "cc000001"], str(back))
+        got = flags(a)
+        check("late wisbeurt : A houdt alleen zijn nieuwe kills", got == ["bb000003", "cc000001"], str(got))
+        time.sleep(0.8)
+        send(b, ["bb000005"], 1)
+        got = flags(a)
+        check("late wisbeurt : na zijn eigen wisbeurt telt B weer mee", "bb000005" in got, str(got))
+
+        # B laadt daarna een save van voor de bloedmaan : oude timer en oude vlaggen tellen niet.
+        a.send("TIME 20.0 6 0 8.0")
+        b.expect("TIME")
+        a.take("TIME")
+        b.send("TIME 21.0 6 0 2790.0")
+        line = a.expect("TIME")
+        check("oude save na de bloedmaan : A krijgt niet meteen weer bloedmaan", line.split()[5] == "8.0", line)
+        send(b, old, 1)
+        got = flags(a)
+        check("oude save na de bloedmaan : oude vlaggen genegeerd", got == ["bb000003", "bb000005", "cc000001"], str(got))
+
+        # Een gewone geladen save van A wist maar een paar vlaggen : dat is geen wisbeurt.
+        send(a, ["cc000001"], 0)
+        time.sleep(0.8)
+        send(b, ["cc000001"], 1)
+        got = flags(a)
+        check("geladen save : een losse vlag wordt weer gedeeld", "cc000001" in got, str(got))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def moon_renumber_tests(check):
     """Beide spelers weg na de bloedmaan van A ; B komt als eerste terug en krijgt het nummer van A."""
     port = free_port()
@@ -3289,6 +3712,447 @@ def moon_renumber_tests(check):
     finally:
         for peer in peers:
             peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def moon_sync_tests(tmp, check):
+    """CAP MOON : wie de bloedmaan van de sessie miste wordt stil bijgewerkt (klacht van 23-12-2026 : de host had hem alleen,
+    de vriend die later kwam kreeg een eigen). Dag 20 = speltijd 7200."""
+    day = 360.0
+    limits = {"MOON_GRACE_S": 0.6, "MOON_RED_WAIT_S": 0.3, "MOON_REPEAT_S": 0.2, "STATE_SAVE_TICKS": 1}
+    relays, peers = [], []
+
+    def server(state=None, **more):
+        port = free_port()
+        relays.append(start_relay(port, state, limits={**limits, **more}))
+        return port
+
+    def stop():
+        while peers:
+            peers.pop().close()
+        time.sleep(0.4)   # de relay schrijft zijn geheugen nog weg
+        for relay in relays:
+            relay.kill()
+            relay.wait()
+        relays.clear()
+
+    def join(port, save=None, source=None):
+        peer = Fake(port, source=source)
+        peers.append(peer)
+        peer.send("CAP MOON 1" + (f"\nPROF {save * 32}" if save else ""))
+        peer.expect("CAP MOON 1")
+        return peer
+
+    def tick(peer, absolute, timer, red=0):
+        """Een seconde van het spel : eerst de rode dag, dan de klok."""
+        peer.send(f"MOON {red}\nTIME {absolute % day:.3f} {int(absolute // day)} 0 {timer:.1f} 3")
+
+    def orders(peer, wait=0.25):
+        peer.pump(wait)
+        return peer.take("MOON")
+
+    def known(peer):
+        """De bloedmaanvlaggen die de relay bewaart, gevraagd door een speler die meetelt."""
+        peer.pump(0.2)
+        peer.take("FLAGR")
+        peer.send("STATE")
+        peer.expect("STATEEND")
+        return [line.split()[2] for line in peer.take("FLAGR 0 ")]
+
+    def saved(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    old = [f"bb0000{i:02x}" for i in range(12)]
+    try:
+        # 1. De klacht : host alleen, bloedmaan, vriend komt later met zijn stand van ervoor.
+        state = os.path.join(tmp, "moon-sync.json")
+        port = server(state)
+        a = join(port, "a")
+        tick(a, 19 * day + 350, 350.0, red=1)
+        a.send("\n".join(f"FLAGR {h} 1" for h in old) + "\nFLAG aa000001 1\nTREE 00001234 1 0 0\nODEL 00005678 1")
+        check("bloedmaan sessie : voor de bloedmaan onthoudt de relay alles", known(a) == old, "")
+        tick(a, 20 * day, 0.0, red=1)
+        a.send("MOON 2")
+        check("bloedmaan sessie : na MOON 2 zijn alle bloedmaanvlaggen weg", known(a) == [], "")
+        a.take("FLAG 0 ")
+        a.send("STATE")
+        a.expect("STATEEND")
+        check("bloedmaan sessie : kisten, schrijnen en Koroks blijven", a.take("FLAG 0 ") == ["FLAG 0 aa000001 1"], str(a.lines))
+        a.take("TREE")
+        a.take("ODEL")
+        a.send("FLAGR cc000001 1\nTREE 00004321 1 0 0")
+        tick(a, 20 * day + 100, 100.0)
+        check("bloedmaan sessie : wie hem zelf had krijgt geen opdracht", orders(a) == [], "")
+        b = join(port, "b")
+        tick(b, 12 * day, 2600.0)
+        got = b.expect("MOON")
+        check("vriend komt later : stil bijwerken, met de timer van de sessie", got == "MOON 2 100.0", got)
+        a.take("TIME")
+        b.send("STATE\n" + "\n".join(f"FLAGR {h} 1" for h in old) + "\nFLAGR bb000003 0")
+        b.expect("STATEEND")
+        flags = b.take("FLAGR")
+        check("vriend komt later : nog geen vlaggen, die zou hij zelf weer wissen", flags == [], str(flags))
+        tick(b, 20 * day + 101, 2601.0)
+        line = a.expect("TIME")
+        check("vriend komt later : zijn hoge timer komt niet bij de host", line.split()[5] == "100.0", line)
+        got = a.take("FLAGR")
+        check("vriend komt later : zijn oude verslagen vijanden komen niet terug bij de host", got == [], str(got))
+        time.sleep(0.3)
+        tick(b, 20 * day + 102, 2602.0)
+        got = b.expect("MOON")
+        check("vriend komt later : opdracht herhaald tot hij antwoordt", got == "MOON 2 100.0", got)
+        orders(b)
+        b.take("TREE")
+        b.send("MOON 3")
+        got = b.expect("FLAGR")
+        b.pump(0.4)
+        trees = b.take("TREE 0 ")
+        check("vriend bijgewerkt : krijgt wat er na de bloedmaan gebeurde",
+              got == "FLAGR 0 cc000001 1" and trees == ["TREE 0 00004321 1 0 0"], f"{got} {trees}")
+        tick(b, 20 * day + 103, 101.0)
+        b.send("FLAGR bb000005 1")
+        got = a.expect("FLAGR")
+        check("vriend bijgewerkt : telt weer gewoon mee", got == f"FLAGR {b.pid} bb000005 1" and orders(b) == [], got)
+        check("vriend bijgewerkt : allebei dezelfde stand", known(a) == known(b) == ["bb000005", "cc000001"], "")
+
+        # 2. Geen kettingreactie : de dagen erna krijgt niemand een opdracht en blijft de timer laag.
+        wrong = []
+        for i in range(1, 9):
+            for peer in (a, b):
+                tick(peer, 20 * day + 103 + i * 40, 101.0 + i * 40)
+            wrong += orders(a, 0.1) + orders(b, 0.1) + [t for p in (a, b) for t in p.take("TIME") if float(t.split()[5]) > 101 + i * 40]
+        check("na de bloedmaan : geen opdrachten en geen hogere timer meer", wrong == [], str(wrong))
+
+        # 3. Iemand laadt een save van voor de bloedmaan (ook de host zelf).
+        now = 20 * day + 440
+        tick(b, now, 440.0)
+        orders(a), orders(b)
+        a.take("TIME")
+        tick(a, 18 * day, 1900.0)
+        got = a.expect("MOON")
+        check("host laadt oude save : hij wordt stil bijgewerkt", got == "MOON 2 440.0" and orders(b) == [], got)
+        a.send("\n".join(f"FLAGR {h} 1" for h in old))
+        check("host laadt oude save : de vriend merkt er niets van", known(b) == ["bb000005", "cc000001"], "")
+        a.send("MOON 3")
+        orders(a)
+        tick(a, now + 1, 441.0)
+        check("host laadt oude save : na het bijwerken klaar", orders(a) == [], "")
+        # Dezelfde nacht opnieuw : de save is van vlak voor middernacht, de timer verraadt hem.
+        tick(a, 20 * day - 5, 355.0, red=1)
+        got = a.expect("MOON")
+        check("save van vlak voor de bloedmaan : ook stil bijgewerkt, geen tweede filmpje", got.startswith("MOON 2 "), got)
+        a.send("MOON 3")
+        orders(a)
+        # Een save van erna met een gewone timer : niets aan de hand.
+        tick(a, now - 100, 340.0)
+        check("save van na de bloedmaan : geen opdracht", orders(a) == [], "")
+
+        # 4. Server opnieuw gestart : de vriend was nog niet bijgewerkt en is dagen weg geweest.
+        b.close()
+        peers.remove(b)
+        a.expect("BYE")
+        c = join(port, "c")
+        tick(c, 5 * day, 30.0)
+        got = c.expect("MOON")
+        check("lage timer, maar een save van voor de bloedmaan : toch bijwerken", got.startswith("MOON 2 "), got)
+        stop()
+        moon = saved(state).get("moon")
+        check("bloedmaan bewaard : tijdstip en wie hem nog moet inhalen",
+              moon is not None and moon["at"] == 20 * day and moon["late"] == ["c" * 32], str(moon))
+        port = server(state)
+        c = join(port, "c")
+        tick(c, 25 * day, 300.0)
+        got = c.expect("MOON")
+        check("na een herstart van de server : nog steeds bijwerken", got.startswith("MOON 2 "), got)
+        c.send("MOON 3")
+        orders(c)
+        tick(c, 25 * day + 1, 301.0)
+        check("na een herstart van de server : een keer is genoeg", orders(c) == [], "")
+        b = join(port, "b")
+        tick(b, 21 * day, 350.0)
+        check("dagen weg, maar wel met de bloedmaan in de save : niets te doen", orders(b) == [], "")
+        stop()
+        moon = saved(state).get("moon")
+        check("bijgewerkte save staat niet meer op de lijst", moon is not None and moon["late"] == [], str(moon))
+
+        # 5. Allebei online, B is die middernacht ergens anders (schrijn, menu, laadscherm, tussenfilm, dood).
+        port = server(MOON_GRACE_S=1.2)
+        a, b, c, d = (join(port) for _ in range(4))
+        for i, peer in enumerate((a, b, c, d)):
+            tick(peer, 20 * day - 3 + i / 10, 357.0, red=1)
+        a.send("\n".join(f"FLAGR {h} 1" for h in old))
+        a.pump(0.2)
+        for peer in (a, b, c, d):
+            orders(peer, 0.05)
+        tick(a, 20 * day + 1, 1.0, red=1)
+        a.send("MOON 2")
+        for peer in (b, c, d):
+            tick(peer, 20 * day - 1, 359.0, red=1)
+        got = orders(b) + orders(c) + orders(d)
+        check("bloedmaan met vier : de anderen krijgen eerst de kans op hun eigen filmpje", got == [], str(got))
+        b.send("FLAGR bb000001 1\nMOON 2")   # B zag hem 2 s later zelf
+        a.send("FLAGR cc000002 1")
+        a.pump(0.2)
+        tick(b, 20 * day + 3, 2.0, red=1)
+        got = orders(a) + orders(b)
+        check("eigen filmpje kort na de ander : dezelfde bloedmaan, geen opdracht", got == [], str(got))
+        time.sleep(1.2)
+        for peer in (c, d):   # C bleef in een menu, D zat in een schrijn : het spel stelde hem daar een dag uit
+            tick(peer, 20 * day + 4, 0.0 if peer is d else 359.0, red=1)
+        got = [c.expect("MOON"), d.expect("MOON")]
+        check("menu of schrijn om middernacht : daarna stil bijwerken", all(g.startswith("MOON 2 ") for g in got), str(got))
+        for peer in (a, b):
+            tick(peer, 20 * day + 5, 5.0, red=1)   # het spel zet de rode dag pas na 150 beelden uit
+        got = orders(a) + orders(b)
+        check("rood van net na de bloedmaan begint geen nieuwe rode dag", got == [], str(got))
+        c.send("MOON 3")
+        orders(c)
+        check("bloedmaan met vier : C bijgewerkt, D nog niet", known(c) == ["cc000002"], "")
+        got = orders(d)
+        tick(d, 20 * day + 6, 1.0, red=1)
+        check("bloedmaan met vier : D houdt zijn opdracht", d.expect("MOON").startswith("MOON 2 "), str(got))
+        d.send("MOON 3")
+        orders(d)
+        for at in range(10, 201, 38):
+            for i, peer in enumerate((a, b, c, d)):
+                tick(peer, 20 * day + at + i, at + i)
+        check("bloedmaan met vier : daarna is iedereen gelijk", [orders(p, 0.1) for p in (a, b, c, d)] == [[]] * 4, "")
+
+        # 6. Rode dag : allebei tegelijk rood, dan ook allebei de volgende middernacht het filmpje.
+        base = 28 * day
+        for at in range(20 * 360 + 270, 28 * 360 + 1, 90):
+            for peer in (a, b, c, d):
+                tick(peer, at, min(at - 20 * 360, 2510))
+        for peer in (b, c, d):
+            tick(peer, base + 1, 2519.0)
+        tick(a, base + 2, 1.0, red=1)
+        for peer in (a, b, c, d):
+            orders(peer, 0.05)
+        time.sleep(0.4)
+        tick(a, base + 3, 2.0, red=1)
+        tick(b, base + 3, 2521.0)
+        got = b.expect("MOON")
+        check("rode dag : wie net te laag stond wordt ook rood", got == "MOON 1 2.0 28", got)
+        a.pump(0.2)
+        a.take("TIME")
+        tick(d, base + 3.5, 2521.0)
+        line = a.expect("TIME")
+        check("rode dag : hun oude timer telt niet mee", float(line.split()[5]) < 10.0, line)
+        tick(c, base - 20, 2499.0)
+        got = orders(c)
+        check("rode dag : met een klok die achterloopt nog niet (anders een dag te vroeg)", got == [], str(got))
+        tick(b, base + 4, 3.0, red=1)
+        check("rode dag : overgenomen, dan geen opdracht meer", orders(b) == [], "")
+        tick(a, base + day, 0.0, red=1)
+        a.send("MOON 2")
+        a.pump(0.2)
+        tick(b, base + day, 0.0, red=1)
+        b.send("MOON 2")
+        orders(b)
+        tick(a, base + day + 9, 9.0)
+        check("volgende bloedmaan van de sessie telt gewoon", orders(a) == [] and known(a) == [], "")
+        stop()
+
+        # 7. Bewaarde stand van nl.7.14 : geen record. Dan samen de hoogste timer, dus samen de volgende bloedmaan.
+        state = os.path.join(tmp, "moon-old.json")
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump({"flags": ["aa000001"], "moon_flags": ["bb000001"], "time": "100.000 20 0 400.0"}, f)
+        port = server(state)
+        a, b = join(port), join(port)
+        tick(a, 20 * day + 101, 401.0)
+        b.expect("TIME")
+        tick(b, 12 * day, 2600.0)
+        tick(a, 20 * day + 102, 402.0)
+        got = [t.split()[5] for t in (a.pump(0.3), a.take("TIME"))[1]]
+        check("stand van nl.7.14 : allebei de hoogste timer, zo valt hij bij allebei tegelijk",
+              got[-1:] == ["2600.0"] and orders(b) == [] and known(a) == ["bb000001"], str(got))
+        stop()
+        for bad in ({"at": 1e12, "timer": 5}, {"at": "x"}, {"at": True}, {"at": -5}, [1], {"at": 7000, "timer": "y", "late": [5, "z"]}):
+            with open(state, "w", encoding="utf-8") as f:
+                json.dump({"flags": [], "moon_flags": [], "time": "100.000 20 0 400.0", "moon": bad}, f)
+            port = server(state)
+            a = join(port)
+            tick(a, 20 * day + 101, 100.0)
+            ok = orders(a) == []
+            check(f"kapotte bloedmaanregel in het geheugen ({bad}) : de server loopt gewoon", ok, "")
+            stop()
+
+        # 8. Plateau nog niet af : dat spel kan geen bloedmaan krijgen, zijn timer loopt eindeloos door.
+        port = server()
+        a = join(port)
+        tick(a, 20 * day, 0.0, red=1)
+        a.send("MOON 2")
+        tick(a, 20 * day + 50, 50.0)
+        b = join(port)
+        tick(b, 20 * day + 51, 5000.0)
+        a.take("TIME")
+        got = b.expect("MOON")
+        tick(b, 20 * day + 52, 5001.0)
+        line = a.expect("TIME")
+        check("vriend nog op het plateau : geeft de host geen bloedmaan, wordt zelf stil bijgewerkt",
+              got == "MOON 2 50.0" and line.split()[5] == "50.0", f"{got} {line}")
+
+        # Een save uit de toekomst (zonder de vriend gespeeld) geeft de host ook geen extra bloedmaan.
+        c = join(port)
+        tick(c, 60 * day, 2400.0)
+        got = c.expect("MOON")
+        check("vriend met een latere dag : ook stil bijgewerkt", got == "MOON 2 50.0", got)
+        c.close()
+        peers.remove(c)
+        a.expect("BYE")
+
+        # 9. Iedereen loopt achter : de laatste timer telt, nooit meer dan de tijd sinds de bloedmaan.
+        b.close()
+        peers.remove(b)
+        a.expect("BYE")
+        tick(a, 10 * day, 2500.0)
+        got = a.expect("MOON")
+        check("alleen de host, met een oude save : timer van de sessie van daarvoor", got == "MOON 2 50.0", got)
+
+        # 10. Een plugin zonder CAP MOON hoort er niets van, en kan het ook niet sturen.
+        plain = Fake(port)
+        peers.append(plain)
+        plain.send("MOON 2\nTIME 10.0 9 0 2600.0")
+        check("oudere plugin : geen MOON", orders(plain, 0.5) == [], "")
+    finally:
+        stop()
+
+def sky_tests(check):
+    """CAP SKY : een weertabel voor de sessie, en het weer van wie dichtbij is (wens van 24-12-2026)."""
+    def table(first, second, third):
+        """Drie dagen, elk klimaat hetzelfde ; per dag een cijfer of zes."""
+        return "".join((d * 6)[:6] for d in (first, second, third)) * 20
+
+    peers = []
+
+    def join(port, sky=True):
+        peer = Fake(port)
+        peers.append(peer)
+        if sky:
+            peer.send("CAP SKY 1")
+            peer.expect("CAP SKY 1")
+        return peer
+
+    def now(peer, day, hour, weather=0, sky=None, at=None, scene="MainField", climate=0):
+        """Een seconde van het spel, met plek en tabel als die gegeven zijn."""
+        if at is not None:
+            peer.send(f"MTX 1 0 0 {at[0]} 0 1 0 {at[1]} 0 0 1 {at[2]} 0 {scene}")
+        peer.send(f"TIME {hour * 15:.1f} {day} {weather} 100.0 {climate}" + (f"\nSKY {day} {sky}" if sky else ""))
+
+    def got(peer, prefix="SKY ", wait=0.25):
+        peer.pump(wait)
+        return peer.take(prefix)
+
+    limits = {"STATE_SAVE_TICKS": 1}
+    port = free_port()
+    relay = start_relay(port, None, limits=limits)
+    try:
+        mine, his = table("0", "123012", "2"), table("2", "0", "7")
+        a = join(port)
+        now(a, 5, 12, sky=mine)
+        check("weer : de eerste tabel is die van de sessie, geen bericht terug", got(a) == [], "")
+
+        # Later erbij, met een eigen tabel : meteen die van de sessie.
+        b = join(port)
+        check("weer : wie erbij komt hoort de tabel van de sessie", got(b) == [f"SKY 5 {mine}"], "")
+        now(b, 5, 12, sky=his)
+        check("weer : een eigen tabel voor dezelfde dag wordt rechtgezet", got(b) == [f"SKY 5 {mine}"] and got(a) == [], "")
+        now(b, 5, 12.1, sky=mine)
+        check("weer : gelijk is stil", got(b) == [] and got(a) == [], "")
+
+        # Dagen achter : genegeerd tot zijn klok gelijk staat.
+        now(b, 2, 12, sky=his)
+        check("weer : een tabel van een oudere dag telt niet", got(b) == [] and got(a) == [], "")
+
+        # Nieuwe dag : opschuiven, de derde dag komt van wie eerst meldt, daarna ligt hij vast.
+        rolled = table("123012", "2", "3")
+        now(a, 6, 0.1, sky=rolled)
+        check("weer : nieuwe dag, iedereen dezelfde tabel", got(b) == [f"SKY 6 {rolled}"] and got(a) == [], "")
+        now(b, 6, 0.1, sky=table("123012", "2", "1"))
+        check("weer : wie als tweede dobbelt neemt de worp van de eerste over", got(b) == [f"SKY 6 {rolled}"] and got(a) == [], "")
+
+        # Alleen de nieuwe dag komt van de melder, ook als zijn eerste dagen anders zijn.
+        now(b, 7, 0.1, sky=table("7", "7", "1"))
+        want = table("2", "3", "1")
+        check("weer : bekende dagen blijven staan", got(a) == [f"SKY 7 {want}"] and got(b) == [f"SKY 7 {want}"], "")
+        now(a, 9, 6, sky=table("7", "0", "2"))
+        want = table("1", "0", "2")
+        check("weer : twee dagen verder (geslapen) schuift ook goed", got(b) == [f"SKY 9 {want}"] and got(a) == [f"SKY 9 {want}"], "")
+
+        # Iemand met een veel latere wereld komt erbij : het weer verspringt niet.
+        c = join(port)
+        got(c)
+        now(c, 60, 12, sky=his)
+        check("weer : sprong van weken, het weer van de sessie blijft", got(a) == [f"SKY 60 {want}"] == got(c), "")
+
+        # Een dag die nog niemand heeft bereikt, en onzin.
+        now(a, 60, 12.5)
+        for bad in (f"SKY 61 {his}", f"SKY 60 {his[:-1]}", f"SKY 60 {his[:-1]}9", f"SKY -1 {his}", f"SKY 1e3 {his}", "SKY 60", f"SKY 99999999 {his}"):
+            a.send(bad)
+        check("weer : onmogelijke regels genegeerd", got(a) == [] and got(c) == [], "")
+        now(a, 60, 13, sky=want)
+        check("weer : en de lijn leeft nog", got(a) == [] and bool(b.expect("TIME ")), "")
+
+        # Oudere plugin : houdt de oude regel en krijgt geen SKY.
+        old = join(port, sky=False)
+        old.send(f"SKY 60 {his}")
+        now(a, 60, 13.5, weather=2, climate=4)
+        line = old.expect("TIME 0 202.5")
+        check("weer : oudere plugin krijgt weer en klimaat van de referentie", line.split()[4] == "2" and line.split()[6] == "4", line)
+        check("weer : ... en geen SKY", got(old, "SKY") == [] and got(a) == [], "")
+        line = b.expect("TIME 0 202.5")
+        check("weer : nieuwe plugin krijgt daar geen weer meer in", line.split()[4] == "-1" and len(line.split()) == 6, line)
+    finally:
+        while peers:
+            peers.pop().close()
+        relay.kill()
+        relay.wait()
+
+    port = free_port()
+    relay = start_relay(port, None, limits=limits)
+    try:
+        # Dichtbij : het laagste nummer bepaalt, los pas op 400 m.
+        a, b, c = join(port), join(port), join(port)
+
+        def near(peer, x, weather=0, z=0, **more):
+            now(peer, 5, 12, weather=weather, at=(x, 200, z), **more)
+            return got(peer, "SKYN", 0.15)
+
+        near(a, 0, 7)
+        check("dichtbij : 250 m, dan het weer van de ander", near(b, 250) == ["SKYN 7"], "")
+        check("dichtbij : 350 m, nog vast", near(b, 350) == [], "")
+        near(a, 0, 2)
+        check("dichtbij : zijn weer wisselt, meteen door", got(b, "SKYN") == ["SKYN 2"], "")
+        check("dichtbij : 450 m, los", near(b, 450) == ["SKYN -1"], "")
+        check("dichtbij : 350 m, nog steeds los (geen geflikker op de rand)", near(b, 350) == [], "")
+        check("dichtbij : het laagste nummer volgt nooit", near(a, 300, 1) == [] and got(b, "SKYN") == ["SKYN 1"], "")
+
+        # Derde speler bij B, ver van A : hij volgt B.
+        near(a, 0, 7)
+        near(b, 290, 7)
+        check("dichtbij : derde speler volgt wie bij hem is", near(c, 580, 0) == ["SKYN 7"], "")
+        check("dichtbij : ... en springt naar A als die ook dichtbij is", near(b, 100, 3) == [] and near(c, 200, 0)[-1:] == ["SKYN 7"], "")
+        near(a, 0, 1)
+        check("dichtbij : dan telt A", got(c, "SKYN") == ["SKYN 1"], "")
+
+        # Schrijn, rare waarden, vertrek.
+        near(a, 0, 0, scene="CDungeon/Dungeon036")
+        check("dichtbij : A in een schrijn telt niet, C volgt B", got(c, "SKYN") == ["SKYN 3"] and got(b, "SKYN")[-1:] == ["SKYN -1"], "")
+        check("dichtbij : zelf in een schrijn, geen weer van buiten", near(c, 200, 0, scene="CDungeon/Dungeon036") == ["SKYN -1"], "")
+        near(c, 200)
+        near(b, 100, 500)
+        check("dichtbij : onbekende weersoort telt niet", got(c, "SKYN")[-1:] == ["SKYN -1"], "")
+        near(a, 0, 7)
+        got(c, "SKYN")
+        a.close()
+        time.sleep(0.2)
+        check("dichtbij : A weg, dan heeft B weer zijn eigen weer", near(b, 100, 2)[-1:] == ["SKYN -1"], "")
+        check("dichtbij : ... en volgt C hem", got(c, "SKYN")[-1:] == ["SKYN 2"], "")
+    finally:
+        while peers:
+            peers.pop().close()
         relay.kill()
         relay.wait()
 
@@ -3588,6 +4452,81 @@ def busy_state_tests(tmp, check):
                 relay.wait()
 
 
+def host_tests(check):
+    """Zonder host speelt een gast niet verder. De host is wie op de pc van de server speelt (127.0.0.1) ; 127.0.0.2 is een gast."""
+    def join(port, source=None, cap=True):
+        p = Fake(port, source=source, password="-")   # de mod antwoordt altijd ; zonder wachtwoord is alles goed
+        p.expect("WELCOME")
+        if cap:
+            p.send("CAP HOST 1")
+        return p
+
+    port = free_port()
+    output = tempfile.mktemp(suffix=".log")
+    relay = start_relay(port, None, "--host-rule", "1", output=output)
+    try:
+        guest = join(port, "127.0.0.2")
+        check("host : gast is er eerst, dan is de host er niet", guest.expect("HOST") == "HOST 2")
+        old = join(port, "127.0.0.3", cap=False)
+        host = join(port)
+        check("host : speelt op de pc van de server, dus geen gast", host.expect("HOST") == "HOST 0")
+        check("host : gast hoort dat hij er is", guest.expect("HOST") == "HOST 1")
+        guest.pump(1.5)
+        check("host : zonder plek (laden, titelscherm) is niet weg", not guest.take("HOST"))
+        old.close()
+        guest.pump(0.5)
+        check("host : andere gast weg verandert niets", not guest.take("HOST"))
+        host.close()
+        check("host : weg, gast hoort het", guest.expect("HOST") == "HOST 2")
+        host = join(port, cap=False)
+        check("host : met een oude mod telt hij ook", guest.expect("HOST") == "HOST 1")
+        guest.close()
+        host.pump(0.5)
+        check("host : gast weg, de host hoort niets", not host.take("HOST"))
+        host.close()
+        time.sleep(0.3)
+    finally:
+        relay.kill()
+        relay.wait()
+    with open(output, encoding="utf-8") as f:
+        counts = [line.split()[-1] for line in f if " GUESTS " in line]
+    check("host : aantal gasten in het log voor de launcher", counts == ["1", "2", "1", "0"], str(counts))
+    os.remove(output)
+
+    port = free_port()
+    relay = start_relay(port, None)
+    try:
+        guest = join(port, "127.0.0.2")
+        check("host : losse server zonder hostregel laat iedereen spelen", guest.expect("HOST") == "HOST 0")
+        guest.close()
+    finally:
+        relay.kill()
+        relay.wait()
+
+    port = free_port()
+    relay = start_relay(port, None, shutdown_stdin=True)
+    try:
+        guest = join(port, "127.0.0.2")
+        check("host : door de launcher gestart geldt de regel vanzelf", guest.expect("HOST") == "HOST 2")
+        guest.close()
+    finally:
+        relay.kill()
+        relay.wait()
+
+    port = free_port()
+    relay = start_relay(port, None, "--host-rule", "1", "--host-address", "127.0.0.2")
+    try:
+        guest = join(port)
+        check("host : proef, de speler op deze pc is de gast", guest.expect("HOST") == "HOST 2")
+        host = join(port, "127.0.0.2")
+        check("host : proef, de nep-host telt", guest.expect("HOST") == "HOST 1" and host.expect("HOST") == "HOST 0")
+        guest.close()
+        host.close()
+    finally:
+        relay.kill()
+        relay.wait()
+
+
 def seat_tests(check):
     """Hooguit twee spelers, en wie terugkomt krijgt altijd zijn plek."""
     def join(port, name, source=None):
@@ -3748,6 +4687,306 @@ def seat_tests(check):
         relay.wait()
 
 
+def mate_tests(check):
+    """--mates 1 : drie en vier spelers, ieder ziet er een als partner ; de wereld is van iedereen."""
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "4", "--mates", "1", limits={"MATE_HOLD": 0.5, "MATE_PIN": 3.0})
+    peers = []
+    still = "1 0 0 0 0 1 0 0 0 0 1 0"
+
+    def join(name):
+        p = Fake(port)
+        p.send("AUTH 0")
+        p.expect("WELCOME")
+        p.send("NICK " + name.encode().hex())
+        p.expect("RULE FF", 8.0)
+        peers.append(p)
+        return p
+
+    def at(p, x, scene="MainField"):
+        p.send(f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 {scene}")
+
+    def settle(seconds=1.4):
+        end = time.time() + seconds
+        while time.time() < end:
+            for p in peers:
+                p.pump(0.05)
+
+    def clear():
+        for p in peers:
+            p.pump(0.1)
+            p.lines.clear()
+
+    def senders(p, verb):
+        return {line.split()[1] for line in p.take(verb + " ")}
+
+    try:
+        a, b, c = join("Een"), join("Twee"), join("Drie")
+        at(a, 0), at(b, 100), at(c, 1000)
+        c.send("GEAR 1a2b3c4d 0 0"), b.send("GEAR 5a2b3c4d 0 0"), b.send("WPN 2 0badf00d " + " ".join(["0.100"] * 12))
+        b.send(f"VEH 1 {still}")
+        settle()
+        clear()
+        for p, x in ((a, 0), (b, 100), (c, 1000)):
+            at(p, x), p.send("HP 8 16"), p.send("ACT 3")
+        settle(0.6)
+        got = {p.pid: (senders(p, "MTX"), senders(p, "HP"), senders(p, "ACT")) for p in peers}
+        one = {str(a.pid)}, {str(b.pid)}
+        check("maat : ieder krijgt poses, leven en acties van een speler, de dichtstbijzijnde",
+              got == {a.pid: (one[1],) * 3, b.pid: (one[0],) * 3, c.pid: (one[1],) * 3}, str(got))
+
+        # De wereld blijft van iedereen.
+        c.send("FLAG 5ead9990 1"), c.send("LIFE cafe0001 40"), c.send("ODEL cafe0002")
+        settle(0.6)
+        check("maat : vlaggen, vijandleven en kapotte spullen gaan naar iedereen",
+              all(senders(p, verb) == {str(c.pid)} for p in (a, b) for verb in ("FLAG", "LIFE", "ODEL")), f"{a.lines} {b.lines}")
+        c.send("BRND 1 1 3 0 MainField")
+        check("maat : brandend gras van een ander komt op naam van de maat",
+              a.expect("BRND") == f"BRND {b.pid} 1 1 3 0 MainField" and b.expect("BRND") == f"BRND {a.pid} 1 1 3 0 MainField")
+        b.send("BRND 1 1 1 0 MainField")
+        check("maat : van de maat zelf onder zijn eigen nummer", a.expect("BRND").split()[1] == str(b.pid))
+
+        # c komt veel dichter bij a : a wisselt, met alles wat bij c hoort en zonder de resten van b.
+        clear()
+        at(c, 5), at(a, 0), at(b, 100)
+        settle()
+        lines = list(a.lines)
+        first = next((i for i, line in enumerate(lines) if line.startswith(f"MTX {c.pid} ")), 99)
+        gear = next((i for i, line in enumerate(lines) if line.startswith(f"GEAR {c.pid} 1a2b3c4d")), -1)
+        check("wissel : eerst de plek, dan de kleding van de nieuwe maat", first < gear, str(lines))
+        check("wissel : zijn naam", f"NICK {c.pid} {'Drie'.encode().hex()}" in lines, str(lines))
+        check("wissel : wapen en motor van de vorige gaan uit", any(line.startswith(f"WPN {c.pid} 2 00000000 ") for line in lines)
+              and any(line.startswith(f"VEH {c.pid} 0 ") for line in lines), str(lines))
+        check("wissel : niemand is weg", not any(line.startswith("BYE") for line in lines))
+
+        # Bijna even ver : niet heen en weer.
+        clear()
+        for x in (6, 4, 6, 4):
+            at(c, x), at(b, 5), at(a, 0)
+            settle(0.6)
+        check("even ver : a houdt zijn maat", senders(a, "MTX") == {str(c.pid)}, str(a.lines))
+
+        # Andere scene : wie hier is gaat voor.
+        at(c, 1, "CDungeon/Dungeon001"), at(b, 900), at(a, 0)
+        settle()
+        clear()
+        at(b, 900), at(c, 1, "CDungeon/Dungeon001")
+        settle(0.5)
+        check("andere scene : de speler in dezelfde wereld gaat voor", senders(a, "MTX") == {str(b.pid)})
+
+        # Een vraag van c aan a : die twee worden even elkaars maat, ook al is b dichterbij.
+        at(c, 3000), at(a, 0), at(b, 50)
+        settle()
+        clear()
+        c.send(f"TPQ 1 {a.pid}")
+        settle(0.5)
+        place = [i for i, line in enumerate(a.lines) if line.startswith(f"MTX {c.pid} ")]
+        asked = [i for i, line in enumerate(a.lines) if line == f"TPQ {c.pid} 1"]
+        check("vraag : a kent c eerst, dan pas komt de vraag", bool(place and asked) and place[0] < asked[0], str(a.lines))
+        clear()
+        b.send(f"TPQ 1 {a.pid}")
+        check("vraag : een derde krijgt nee zolang dat loopt", b.expect("TPR") == f"TPR {a.pid} 0")
+        a.pump(0.3)
+        check("vraag : en a merkt daar niets van", not a.take("TPQ"), str(a.lines))
+        b.send(f"GIVE 7 7 Item_Fruit_A 1 0 0 0 {a.pid}")
+        check("gift : zelfde, het voorwerp blijft bij de gever", b.expect("GIVR") == f"GIVR {a.pid} {b.pid} 7 0" and not a.take("GIVE"))
+        a.send(f"TPR 1 {c.pid}")
+        check("vraag : het antwoord komt aan", c.expect("TPR") == f"TPR {a.pid} 1")
+        settle(3.6)
+        at(a, 0), at(b, 50), at(c, 3000)
+        settle()
+        clear()
+        at(b, 50), at(c, 3000)
+        settle(0.5)
+        check("vraag : daarna weer de dichtstbijzijnde", senders(a, "MTX") == {str(b.pid)})
+
+        # Vierde speler, en iemand die weggaat.
+        d = join("Vier")
+        for _ in range(3):
+            at(a, 0), at(b, 50), at(c, 3000), at(d, 3010)
+            settle(0.6)
+        clear()
+        at(a, 0), at(b, 50), at(c, 3000), at(d, 3010)
+        settle(0.5)
+        pairs = {p.pid: senders(p, "MTX") for p in peers}
+        check("vier spelers : twee paren", pairs == {a.pid: {str(b.pid)}, b.pid: {str(a.pid)}, c.pid: {str(d.pid)}, d.pid: {str(c.pid)}}, str(pairs))
+        clear()
+        gone = d.pid
+        d.close()
+        peers.remove(d)
+        settle(1.4)
+        check("weg : alleen zijn maat hoort het", c.take("BYE") == [f"BYE {gone}"] and not a.take("BYE") and not b.take("BYE"))
+        at(b, 50), at(c, 3000), at(a, 0)
+        settle(0.5)
+        check("weg : zijn maat krijgt een nieuwe", len(senders(c, "MTX")) == 1)
+    except (AssertionError, OSError) as exc:
+        check("maat kiezen", False, str(exc))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def number_tests(tmp, check):
+    """Vaste spelernummers (CAP ROST 1) en de plek van wie niet je maat is (SPOT)."""
+    state = os.path.join(tmp, "nummers.json")
+    names = {"Host": "127.0.0.1", "Anna": "127.0.0.2", "Bram": "127.0.0.3", "Cas": "127.0.0.4"}
+    peers = []
+
+    def join(name, port, cap=True, nick=True, save=None):
+        p = Fake(port, source=names[name], password="-")
+        p.expect("WELCOME")
+        if cap:
+            p.send("CAP ROST 1")
+        if save:
+            p.send("PROF " + save)
+        if nick:
+            p.send("NICK " + name.encode().hex())
+        peers.append(p)
+        return p
+
+    def seats(p, seconds=0.5):
+        """{verbinding: (nummer, bijnaam)} volgens wat p hoorde ; de laatste regel telt."""
+        p.pump(seconds)
+        got = {}
+        for line in p.take("SEAT "):
+            _, pid, n, nick = line.split()
+            got[int(pid)] = (int(n), "" if nick == "-" else bytes.fromhex(nick).decode())
+        return got
+
+    def stop(relay):
+        for p in peers:
+            p.close()
+        peers.clear()
+        relay.kill()
+        relay.wait()
+
+    four = ("--max-players", "4", "--mates", "1", "--host-rule", "1")
+    port = free_port()
+    relay = start_relay(port, state, *four)
+    try:
+        # Eerst twee gasten, dan pas de host : die is toch P1.
+        anna = join("Anna", port)
+        check("nummers : een gast is nooit P1, ook niet als hij er het eerst is", seats(anna) == {anna.pid: (2, "Anna")})
+        bram = join("Bram", port)
+        host = join("Host", port)
+        want = {anna.pid: (2, "Anna"), bram.pid: (3, "Bram"), host.pid: (1, "Host")}
+        got = [seats(p) for p in (host, bram)]
+        check("nummers : host P1, de anderen op volgorde", got == [want, want], str(got))
+        cas = join("Cas", port, cap=False)
+        host.pump(0.4)
+        check("nummers : ook een oude mod krijgt er een, de anderen horen het", seats(host).get(cas.pid) == (4, "Cas"))
+        cas.pump(0.3)
+        check("oude mod : krijgt geen SEAT, SPOT of CAP ROST", not cas.take("SEAT") and not cas.take("SPOT") and not cas.take("CAP ROST"),
+              str(cas.lines))
+
+        # Weg en terug, in een andere volgorde : zelfde nummers.
+        for p in (anna, bram):
+            p.close()
+            peers.remove(p)
+        got = seats(host)
+        check("nummers : wie weggaat meldt de server aan iedereen", got.get(anna.pid) == got.get(bram.pid) == (0, ""), str(got))
+        bram = join("Bram", port)
+        anna = join("Anna", port)
+        got = seats(host)
+        check("nummers : na opnieuw verbinden hetzelfde nummer", got == {bram.pid: (3, "Bram"), anna.pid: (2, "Anna")}, str(got))
+        anna.send("NICK " + b"Annie".hex())
+        check("nummers : andere bijnaam, zelfde nummer", seats(host) == {anna.pid: (2, "Annie")})
+
+        # Oude verbinding staat nog open : pas een nummer als duidelijk is dat die dood is.
+        again = join("Bram", port)
+        got = seats(host, 4.0)
+        check("nummers : terug terwijl de oude verbinding nog openstaat", got == {bram.pid: (0, ""), again.pid: (3, "Bram")}, str(got))
+        peers.remove(bram)
+        bram.close()
+        time.sleep(1.2)
+    finally:
+        stop(relay)
+    with open(state, encoding="utf-8") as f:
+        text = f.read()
+    check("nummers : geen bijnaam in het bestand", "Bram" not in text and b"Bram".hex() not in text and '"numbers"' in text)
+
+    port = free_port()
+    relay = start_relay(port, state, *four, limits={"MATE_HOLD": 0.5})
+    try:
+        cas = join("Cas", port)
+        bram = join("Bram", port)
+        annie = Fake(port, source=names["Anna"], password="-")
+        annie.expect("WELCOME")
+        annie.send("CAP ROST 1")
+        annie.send("NICK " + b"Annie".hex())
+        peers.append(annie)
+        host = join("Host", port)
+        got = seats(host, 1.0)
+        check("nummers : blijven na een herstart van de server", got == {cas.pid: (4, "Cas"), bram.pid: (3, "Bram"), annie.pid: (2, "Annie"),
+                                                                           host.pid: (1, "Host")}, str(got))
+        # SPOT : alleen over wie niet je maat is, en niet vaker dan nodig.
+        def at(p, x, scene="MainField"):
+            p.send(f"MTX 1 0 0.6 {x} 0 1 0 20 0 0 -0.8 30 0 {scene}")
+
+        def round_(times=1):
+            for _ in range(times):
+                at(host, 0), at(annie, 10), at(bram, 500), at(cas, 510, "CDungeon/Dungeon001")
+                for p in peers:
+                    p.pump(0.05)
+
+        bram.send("HP 7 12")
+        round_(16)
+        for p in peers:
+            p.lines.clear()
+        start = time.time()
+        round_(8)
+        took = time.time() - start
+        spots = host.take("SPOT ")
+        about = {int(line.split()[1]) for line in spots}
+        mates = {int(line.split()[1]) for line in host.take("MTX ")}
+        check("plek : van iedereen die niet je maat is", mates == {annie.pid} and about == {bram.pid, cas.pid}, f"{mates} {about}")
+        check("plek : met kijkrichting, leven en scene", f"SPOT {bram.pid} 500 20 30 0.6 -0.8 7 12 MainField" in spots, str(spots[:3]))
+        check("plek : niet vaker dan vijf keer per seconde", sum(line.startswith(f"SPOT {bram.pid} ") for line in spots) <= took / 0.2 + 2)
+    finally:
+        stop(relay)
+
+    # Twee spelers, zoals nu : geen SPOT ; wie een andere bijnaam kiest blijft P2.
+    port = free_port()
+    state = os.path.join(tmp, "nummers2.json")
+    relay = start_relay(port, state, "--max-players", "2", "--host-rule", "1")
+    try:
+        host, anna = join("Host", port), join("Anna", port)
+        check("twee spelers : host P1, gast P2", seats(host) == {host.pid: (1, "Host"), anna.pid: (2, "Anna")})
+        for _ in range(3):
+            host.send(MTX), anna.send(MTX)
+        host.pump(0.4)
+        check("twee spelers : geen SPOT", not host.take("SPOT") and bool(host.take("MTX")))
+        anna.close()
+        peers.remove(anna)
+        time.sleep(0.2)
+        anna = Fake(port, source=names["Anna"], password="-")
+        peers.append(anna)
+        anna.expect("WELCOME")
+        anna.send("CAP ROST 1")
+        anna.send("NICK " + b"Iemand anders".hex())
+        check("twee spelers : ook met een andere bijnaam is de gast P2", seats(host).get(anna.pid) == (2, "Iemand anders"))
+        anna.close()
+        peers.remove(anna)
+        time.sleep(0.2)
+        nameless = Fake(port, source=names["Anna"], password="-")
+        peers.append(nameless)
+        nameless.expect("WELCOME")
+        check("twee spelers : zonder bijnaam komt het nummer na even wachten", seats(host, 2.8).get(nameless.pid) == (2, ""))
+    finally:
+        stop(relay)
+
+    import runpy
+    numbers = runpy.run_path(os.path.join(RUN, "relay.py"))["Numbers"]()
+    numbers.read({"n" + "0" * 16: 2, "s" + "1" * 16: 3, "x": 2, "n" + "2" * 16: True, "n" + "3" * 16: 1, "n" + "4" * 16: "2"})
+    check("nummers : kapotte regels in het bestand tellen niet", numbers.keys == {"n" + "0" * 16: 2, "s" + "1" * 16: 3})
+    check("nummers : vol, dan het nummer van wie het langst weg is", numbers.pick(["n" + "9" * 16], False, {1}, 3) == 2)
+    check("nummers : niemand houdt een nummer bezet dat al speelt", numbers.pick(["n" + "0" * 16], False, {1, 2}, 4) == 4)
+    numbers.learn(["n" + "0" * 16], 1)
+    check("nummers : wie host wordt geeft zijn oude nummer vrij", numbers.keys == {"s" + "1" * 16: 3})
+
+
 def main():
     results = []
 
@@ -3854,6 +5093,18 @@ def main():
         check("WPN plek 7 (pijl op de boog) met de hand doorgegeven", line.startswith("WPN 1 7 783fbc7f") and line.endswith(" 2"), line)
         a.send("WPN 7 783fbc7f " + " ".join(["0.100"] * 12) + " x")
         check("WPN met een onzinhand niet doorgegeven", not b.take("WPN"), str(b.lines))
+        a.send("CAP FIRE 1")
+        check("CAP FIRE beantwoord", a.expect("CAP FIRE") == "CAP FIRE 1")
+        torch = "WPN 0 0badf00d " + " ".join(["0.100"] * 12) + " 2"
+        for fire in (" 1", " 2", ""):
+            a.send(torch + fire)
+            line = b.expect("WPN")
+            check(f"WPN met vuur{fire or ' uit'} doorgegeven", line == "WPN 1 " + torch[4:] + fire, line)
+        for fire in (" 3", " -1", " x", " 1 1"):
+            a.send(torch + fire)
+        a.send("ACT 98")
+        b.expect("ACT")
+        check("WPN met onzinvuur niet doorgegeven", not b.take("WPN"), str(b.lines))
         # Revenir a des poses fraiches sur la meme carte apres les tests de MTX.
         a.send(MTX)
         b.expect("MTX 1 ")
@@ -4365,6 +5616,14 @@ def main():
         a.send("SAVED 19")
         b.expect("SAVED")
         check("SWAI hors de 0/1, hachage nul ou invalide non retransmis", not b.take("SWAI"), str(b.lines))
+        a.send("PULSE 1a2b3c4d 1\nSWAI 1a2b3c4d 1 9")
+        b.expect("SWAI")
+        check("tijdschakelaar : een oudere mod krijgt PULSE niet", not b.take("PULSE"), str(b.lines))
+        b.send("CAP PULSE 1")
+        b.expect("CAP PULSE 1")
+        a.send("PULSE 1a2b3c4d 2\nPULSE 0 1\nPULSE 1a2b3c4d 1")
+        got = b.expect("PULSE")
+        check("tijdschakelaar : de partner hoort dat er iemand op staat", got == "PULSE 1 1a2b3c4d 1 MainField" and not b.take("PULSE"), got)
         dungeon = f"{MTX_MATRIX} 0 MainFieldDungeon/RemainsWater"
         b.send(dungeon)
         a.expect("MTX 2 " + dungeon[4:])
@@ -4406,6 +5665,10 @@ def main():
         line = b.expect("GDRP")
         check("objet lache au sol retransmis avec l'identifiant et la carte",
               line == "GDRP 1 3 Weapon_Sword_001 -2899.50 314.10 -560.20 1800 0 0 MainField", line)
+        a.send("GDRX 3 Item_Enemy_00 -2899.50 314.10 -560.20 1")
+        line = b.expect("GDRX")
+        check("GDRX (buit, of nog eens gemeld) komt met de scene bij de ander",
+              line == "GDRX 1 3 Item_Enemy_00 -2899.50 314.10 -560.20 1 0 0 MainField", line)
         a.send("GDRP 4 Weapon_Sword_001 nan 314.10 -560.20 1800")
         a.send("GDRP 4 ../x 1.0 2.0 3.0 1")
         a.send("GPCK 3 1")
@@ -4904,7 +6167,9 @@ def main():
         quest_tests(quest_tmp, check)
         terminal_tests(quest_tmp, check)
         korok_reset_tests(quest_tmp, check)
+        leftovers_tests(quest_tmp, check)
     beast_angle_tests(check)
+    life_together_tests(check)
     life_scene_tests(check)
     world_event_tests(check)
     campfire_tests(check)
@@ -4923,17 +6188,27 @@ def main():
     encounter_tests(check)
     encounter_visit_tests(check)
     encounter_progress_tests(check)
+    beast_kill_tests(check)
     beast_eye_tests(check)
     beast_eye_delay_tests(check)
     dialogue_line_tests(check)
     dialogue_read_tests(check)
+    stasis_arrow_tests(check)
+    missing_anim_tests(check)
     dialogue_resume_tests(check)
     blood_moon_tests(check)
+    late_wipe_tests(check)
     moon_renumber_tests(check)
+    moon_sync_tests(tmp, check)
+    sky_tests(check)
     rupee_tests(tmp, check)
     mail_tests(tmp, check)
     dropout_tests(tmp, check)
+    broken_state_tests(tmp, check)
     seat_tests(check)
+    mate_tests(check)
+    number_tests(tmp, check)
+    host_tests(check)
 
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} / {len(results)} essais passes")

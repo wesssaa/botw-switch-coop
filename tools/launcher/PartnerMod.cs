@@ -25,8 +25,10 @@ static class PartnerMod
     {
         if (string.Equals(mine, theirs, StringComparison.OrdinalIgnoreCase))
             return Diff.Same;
-        var a = SelfUpdate.NlVersion(mine);
-        var b = SelfUpdate.NlVersion(theirs);
+        var a = SelfUpdate.Number(mine);
+        var b = SelfUpdate.Number(theirs);
+        if (a != null && a == b && a.Major > 0)
+            return Diff.Same;   // "v1.1" en "v1.1-nl.10.1" zijn dezelfde versie
         return a == null || b == null || a == b ? Diff.Other : a < b ? Diff.MineOlder : Diff.TheirsOlder;
     }
 
@@ -56,14 +58,8 @@ static class PartnerMod
         return own.Announces && !server.HasModField ? Diff.TheirsOlder : Diff.Same;
     }
 
-    /// <summary>"v1.0.0-rc.5-nl.7.9" wordt "nl.7.9"; niet genoemd wordt "onbekend".</summary>
-    public static string Short(string version)
-    {
-        if (version == null)
-            return L.T("versie onbekend", "version unknown");
-        var i = version.IndexOf("nl.", StringComparison.Ordinal);
-        return i < 0 ? version : version[i..];
-    }
+    /// <summary>Naam voor de speler; niet genoemd wordt "onbekend".</summary>
+    public static string Short(string version) => version == null ? L.T("versie onbekend", "version unknown") : SelfUpdate.Show(version);
 
     /// <summary>Wat er aan de hand is en wat te doen, gezien vanuit de gast.</summary>
     public static string GuestText(Diff diff, string mine, string host)
@@ -97,10 +93,15 @@ static class PartnerMod
         };
     }
 
-    /// <summary>
-    /// Laatste modversie van een gast in de nieuwe hele regels van relais.log vanaf <paramref name="offset"/>, of null.
-    /// </summary>
-    public static string ReadGuest(string logPath, ref long offset)
+    /// <summary>Laatste modversie van een gast in deze regels van relais.log, of null.</summary>
+    public static string GuestVersion(string lines)
+    {
+        var last = Regex.Matches(lines, @"^\S+ MODVERSION (\S+)\r?$", RegexOptions.Multiline).LastOrDefault();
+        return last != null && IsVersion(last.Groups[1].Value) ? last.Groups[1].Value : null;
+    }
+
+    /// <summary>De nieuwe hele regels van relais.log vanaf <paramref name="offset"/>, of null.</summary>
+    public static string ReadLog(string logPath, ref long offset)
     {
         try
         {
@@ -120,8 +121,7 @@ static class PartnerMod
                 return null;
             }
             offset += end;
-            var last = Regex.Matches(Encoding.UTF8.GetString(data, 0, end), @"^\S+ MODVERSION (\S+)\r?$", RegexOptions.Multiline).LastOrDefault();
-            return last != null && IsVersion(last.Groups[1].Value) ? last.Groups[1].Value : null;
+            return Encoding.UTF8.GetString(data, 0, end);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

@@ -48,7 +48,17 @@ namespace coop::rune_share {
         constexpr std::uintptr_t AddImpulse = 0xb8e93c;   /* (DamageManager, stoot, raakpunt, 4 getallen) */
         constexpr std::uintptr_t RecordInit = 0xb8f98c, RecordReset = 0xb8f9e0, RecordEnd = 0xb905ec;
         constexpr std::uintptr_t Record_Hits = 0x10;      /* aantal in de lijst : is dit 0, dan geeft het spel geen stoot (0xb8ffac) */
-        constexpr std::uintptr_t Record_Impulse = 0x280;
+        constexpr std::uintptr_t Record_HitCount = 0x27c, Record_HasImpulse = 0x27d, Record_NoArrow = 0x27e, Record_Impulse = 0x280, Record_Point = 0x28c;
+        constexpr std::uintptr_t RecordPower = 0xb8fabc;  /* (klappenlijst, acteur) : 0..1, van geel naar rood */
+        constexpr std::uintptr_t DamageMgr_Record = 0x220;
+        /* Een plek : +0 verwijzing naar het voorwerp, +0x10 klappenlijst, +0x2b0 richtingspijl (effect BitaLocked_Vector, beeld en
+           geluid), +0x2e0 slot. De pijl kiest zijn kleur (geel, oranje, rood) bij het starten uit de kracht ; plaats, richting en
+           lengte zet het spel zelf (Matrix 0) : elk beeld, maar alleen voor de plekken in het beheer. */
+        constexpr std::uintptr_t Slot_Record = 0x10, Slot_Arrow = 0x2b0, Slot_Lock = 0x2e0;
+        constexpr std::uintptr_t LinkInit = 0x1517aa8, LinkSet = 0x1517e60, LinkClear = 0x1517f8c, LockInit = 0x151c;
+        constexpr std::uintptr_t StartArrow = 0xb3e5f8;   /* (beheer, acteur, klappenlijst) : nieuwe pijl, na elke klap */
+        constexpr std::uintptr_t PlaceArrow = 0xb3cedc;   /* (plek) */
+        constexpr std::uintptr_t StopArrow = 0x675e8c;    /* (plek + Slot_Arrow) */
         constexpr std::uintptr_t Actor_GetDamageMgr = 0x3f8; /* plek in de vtable */
         constexpr std::uintptr_t ActorEvent = 0x15211d4;  /* (acteur, 9) : geluid en effect van begin of eind, bij zijn calc */
         constexpr std::uintptr_t StartInit = 0x58194c, StartDone = 0x11d38b8, StartEffect = 0x11f58ac; /* kettingen */
@@ -104,6 +114,7 @@ namespace coop::rune_share {
             bool m_HasLast = false;
             float m_Fall = 0.0f;
             std::uint64_t m_ImpactMs = 0;
+            Sum m_Sum;                         /* laatste RSUM ; m_Hash 0 : geen, of al getoond */
         };
 
         Local s_Local[MaxLocal];
@@ -119,7 +130,9 @@ namespace coop::rune_share {
         std::atomic<std::uint32_t> s_RemoteFrozenHash { 0 };
         std::atomic<std::uintptr_t> s_OwnFrozen { 0 };
         std::atomic<std::uint32_t> s_OwnFrozenHash { 0 };
-        alignas(16) std::uint8_t s_Record[StasisSlotSize] = {};
+        alignas(16) std::uint8_t s_Slot[StasisSlotSize] = {}; /* nagemaakte plek voor het voorwerp van de partner */
+        std::uint8_t* const s_Record = s_Slot + Slot_Record;
+        std::atomic<std::uint64_t> s_OwnHitMs { 0 };
 
         coop::champion_fx::Handle s_Chains, s_Beam;
         std::uint64_t s_Frames = 0, s_BeamFrame = 0;
@@ -192,6 +205,17 @@ namespace coop::rune_share {
             }
         };
 
+        /* Het spel zoekt de plek op bij de klappenlijst en kent alleen de 16 van het beheer (vergelijkt beheer+0x70 enzovoort).
+           Voor onze eigen plek krijgt het een beheer dat er 0x60 voor begint : dan is het de eerste. Verder leest het daar niets. */
+        HOOK_DEFINE_TRAMPOLINE(StartArrowHook) {
+            static void Callback(std::uintptr_t manager, std::uintptr_t actor, std::uintptr_t record) {
+                if (record != reinterpret_cast<std::uintptr_t>(s_Record))
+                    Orig(manager, actor, record);
+                else if (s_RemoteFrozen.load(std::memory_order_acquire) == actor)
+                    Orig(reinterpret_cast<std::uintptr_t>(s_Slot) - StasisMgr_Slots, actor, record);
+            }
+        };
+
         HOOK_DEFINE_TRAMPOLINE(AddImpulseHook) {
             static void Callback(std::uintptr_t dm, const float* impulse, const float* point, int a, int b, int c, int d) {
                 const auto actor = At<std::uintptr_t>(dm + 0x18);
@@ -221,6 +245,7 @@ namespace coop::rune_share {
                 out.m_Args[1] = b & 1;
                 out.m_Args[2] = c & 1;
                 out.m_Args[3] = d;
+                s_OwnHitMs.store(coop::clock::NowMs(), std::memory_order_relaxed);
                 g_ImpulseOut.Push(out);
             }
         };
@@ -297,8 +322,25 @@ namespace coop::rune_share {
         }
 #endif
 
+        /* slot : een plek, van het beheer of de onze. */
+        void EndArrow(std::uintptr_t slot) {
+            const auto& arrow = At<coop::champion_fx::Pair>(slot + Slot_Arrow);
+            if (coop::champion_fx::Alive(arrow.m_Visual))
+                Call(StopArrow, slot + Slot_Arrow);
+            At<coop::champion_fx::Pair>(slot + Slot_Arrow) = {};
+        }
+
         void Freeze(Remote& r) {
+            static bool s_Ready = false;
+            if (!s_Ready) {
+                s_Ready = true; /* zoals main+0xb3c51c */
+                Call(LinkInit, static_cast<void*>(s_Slot));
+                Call(RecordInit, static_cast<void*>(s_Record));
+                Call(LockInit, static_cast<void*>(s_Slot + Slot_Lock));
+            }
             Call(RecordReset, static_cast<void*>(s_Record));
+            EndArrow(reinterpret_cast<std::uintptr_t>(s_Slot));
+            Call(LinkSet, static_cast<void*>(s_Slot), r.m_Actor, 0);
             s_RemoteFrozenHash.store(r.m_Hash, std::memory_order_relaxed);
             s_RemoteFrozen.store(r.m_Actor, std::memory_order_release);
             At<std::uint32_t>(r.m_Actor + Actor_Flags) |= FrozenBit;
@@ -340,6 +382,8 @@ namespace coop::rune_share {
             }
             coop::champion_fx::Fade(s_Chains);
             s_RemoteFrozen.store(0, std::memory_order_release);
+            EndArrow(reinterpret_cast<std::uintptr_t>(s_Slot));
+            Call(LinkClear, static_cast<void*>(s_Slot));
             const auto record = reinterpret_cast<std::uintptr_t>(s_Record);
             const float* v = &At<float>(record + Record_Impulse);
             if (Log())
@@ -557,6 +601,30 @@ namespace coop::rune_share {
         }
 #endif
 
+        /* Wij zijn de leider : onze opgetelde stoot is de pijl die de ander ook ziet. */
+        void SendSum(std::uint32_t hash, std::uintptr_t actor, std::uint64_t now) {
+            static Sum s_Sent;
+            static std::uint64_t s_SentMs = 0;
+            const auto mgr = Manager(StasisMgr);
+            const auto record = mgr != 0 && g_SumCap.load(std::memory_order_relaxed) ? FindRecordHook::Orig(mgr, actor) : 0;
+            if (record == 0 || At<std::uint8_t>(record + Record_HasImpulse) == 0)
+                return;
+            Sum sum;
+            sum.m_Scope.m_StageRevision = s_Stage;
+            sum.m_Hash = hash;
+            sum.m_Hits = At<std::uint8_t>(record + Record_HitCount);
+            std::memcpy(sum.m_Impulse, &At<float>(record + Record_Impulse), sizeof(sum.m_Impulse));
+            std::memcpy(sum.m_Point, &At<float>(record + Record_Point), sizeof(sum.m_Point));
+            const bool changed = sum.m_Hash != s_Sent.m_Hash || std::memcmp(sum.m_Impulse, s_Sent.m_Impulse, sizeof(sum.m_Impulse)) != 0;
+            if ((!changed && now - s_SentMs < 1000) || !g_SumOut.Push(sum))
+                return;
+            s_Sent = sum;
+            s_SentMs = now;
+            if (changed && Log())
+                Logging.Log("[botw-coop] Stasis samen : pijl op %08x gedeeld, stoot (%.0f, %.0f, %.0f), %u klap(pen)", hash,
+                    static_cast<double>(sum.m_Impulse[0]), static_cast<double>(sum.m_Impulse[1]), static_cast<double>(sum.m_Impulse[2]), sum.m_Hits);
+        }
+
         void UpdateLocal(std::uint64_t now, bool partner) {
             const auto grabbed = GrabbedActor();
             if (!partner) {
@@ -596,6 +664,7 @@ namespace coop::rune_share {
                 if (l.m_Actor == frozen && l.m_Kind == Frozen) {
                     s_OwnFrozenHash.store(l.m_Hash, std::memory_order_relaxed);
                     shared = frozen;
+                    SendSum(l.m_Hash, frozen, now);
                 }
                 if (Change(mtx, l.m_Ref) > 0.02f) {
                     std::memcpy(l.m_Ref, mtx, sizeof(mtx));
@@ -651,6 +720,8 @@ namespace coop::rune_share {
             r->m_HeardMs = now;
             if (!holds && r->m_Kind == Frozen && !r->m_Thaw && Here(*r) && IsFrozen(r->m_Actor)) {
                 /* Onze eigen Stasis zat er ook nog op : zijn einde telt voor allebei, anders blijft het hier in de lucht staan. */
+                if (const auto record = Manager(StasisMgr) != 0 ? FindRecordHook::Orig(Manager(StasisMgr), r->m_Actor) : 0; record != 0)
+                    EndArrow(record - Slot_Record);
                 Unfreeze(r->m_Actor);
                 if (Log())
                     Logging.Log("[botw-coop] Stasis samen : %08x ook hier los, de partner was eerst", r->m_Hash);
@@ -663,6 +734,8 @@ namespace coop::rune_share {
             }
             r->m_EndMs = 0;
             r->m_Kind = static_cast<Kind>(m.m_Kind);
+            if (r->m_Kind != Frozen)
+                r->m_Sum = {};
         }
 
         /* Schade als het voorwerp van de partner op onze speler valt. Los van "elkaar raken" : dit is gewone schade. */
@@ -766,9 +839,80 @@ namespace coop::rune_share {
             } else if (r.m_Thaw && !IsFrozen(actor)) {
                 At<std::uint32_t>(actor + Actor_Flags) |= FrozenBit; /* onze eigen Stasis liet net alles los */
             }
+            if (r.m_Thaw)
+                Call(PlaceArrow, static_cast<void*>(s_Slot)); /* doet niets zolang er geen pijl is */
             if (ended)
                 EndRemote(r, "ligt stil");
         }
+
+        std::uintptr_t DamageMgr(std::uintptr_t actor) {
+            const auto get = At<std::uintptr_t>(At<std::uintptr_t>(actor) + Actor_GetDamageMgr);
+            return reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(get)(actor);
+        }
+
+        /* De stoot van de leider geldt : sloegen we tegelijk, of kwam het voorwerp hier later in beeld, dan telde het hier anders op. */
+        void ApplySums(const coop::session::SpatialScope& scope, std::uint64_t now) {
+            Sum in;
+            while (g_SumIn.Pop(in))
+                if (Remote* r = FindRemote(in.m_Hash); r != nullptr && r->m_Kind == Frozen && in.m_Scope.Matches(scope))
+                    r->m_Sum = in;
+            /* Net zelf geslagen : wacht tot de leider die klap ook heeft, anders springt de pijl even terug. */
+            if (now - s_OwnHitMs.load(std::memory_order_relaxed) < 800)
+                return;
+            for (Remote& r : s_Remote) {
+                if (r.m_Hash == 0 || r.m_Sum.m_Hash == 0 || r.m_Kind != Frozen || r.m_EndMs != 0 || !Here(r) || !IsFrozen(r.m_Actor))
+                    continue;
+                const auto mgr = Manager(StasisMgr);
+                const auto record = mgr != 0 ? FindRecordHook::Callback(mgr, r.m_Actor) : 0;
+                const auto dm = record != 0 ? DamageMgr(r.m_Actor) : 0;
+                if (dm == 0)
+                    continue;
+                const Sum sum = r.m_Sum;
+                r.m_Sum = {};
+                float* const have = &At<float>(record + Record_Impulse);
+                float size = 0.0f, off = 0.0f;
+                for (int i = 0; i < 3; i++) {
+                    size += sum.m_Impulse[i] * sum.m_Impulse[i];
+                    off += (sum.m_Impulse[i] - have[i]) * (sum.m_Impulse[i] - have[i]);
+                }
+                if (size <= 0.0f || (At<std::uint8_t>(record + Record_HasImpulse) != 0 && off <= size * 0.0004f
+                    && At<std::uint8_t>(record + Record_NoArrow) == 0))
+                    continue; /* hetzelfde, op 2 % na, en onze pijl staat er al */
+                std::memcpy(have, sum.m_Impulse, sizeof(sum.m_Impulse));
+                std::memcpy(&At<float>(record + Record_Point), sum.m_Point, sizeof(sum.m_Point));
+                At<std::uint8_t>(record + Record_HitCount) = static_cast<std::uint8_t>(sum.m_Hits);
+                At<std::uint8_t>(record + Record_HasImpulse) = 1;
+                At<std::uint8_t>(record + Record_NoArrow) = 0;
+                if (At<std::uintptr_t>(dm + DamageMgr_Record) == 0)
+                    At<std::uintptr_t>(dm + DamageMgr_Record) = record; /* hieruit leest het spel de kracht voor de kleur */
+                const float power = reinterpret_cast<float (*)(std::uintptr_t, std::uintptr_t)>(Base() + RecordPower)(record, r.m_Actor);
+                if (const auto models = At<std::uintptr_t>(r.m_Actor + Actor_Models); models != 0)
+                    Call(StasisColor, Manager(MaterialMgr), models, 0, power);
+                StartArrowHook::Callback(mgr, r.m_Actor, record);
+                if (Log())
+                    Logging.Log("[botw-coop] Stasis samen : pijl van de partner op %08x, stoot (%.0f, %.0f, %.0f), kracht %.2f, %u klap(pen)", r.m_Hash,
+                        static_cast<double>(have[0]), static_cast<double>(have[1]), static_cast<double>(have[2]), static_cast<double>(power), sum.m_Hits);
+            }
+        }
+
+#ifdef COOP_TEST_KIT
+        /* Proef : staat de richtingspijl er bij ons, en waar ? */
+        void ProbeArrow(std::uint64_t now) {
+            static std::uint64_t s_Next = 0;
+            if (now < s_Next || s_RemoteFrozen.load(std::memory_order_relaxed) == 0)
+                return;
+            s_Next = now + 1000;
+            const auto& arrow = *reinterpret_cast<const coop::champion_fx::Pair*>(s_Slot + Slot_Arrow);
+            if (!coop::champion_fx::Alive(arrow.m_Visual) || !coop::game::CanReadMemory(arrow.m_Visual.m_Effect + 0xb4, 0x3c)) {
+                Logging.Log("[botw-coop] proef pijl : geen richtingspijl");
+                return;
+            }
+            const auto e = arrow.m_Visual.m_Effect;
+            Logging.Log("[botw-coop] proef pijl : plek (%.1f, %.1f, %.1f), richting (%.2f, %.2f, %.2f), lengte %.1f", static_cast<double>(At<float>(e + 0xcc)),
+                static_cast<double>(At<float>(e + 0xdc)), static_cast<double>(At<float>(e + 0xec)), static_cast<double>(At<float>(e + 0xc8)),
+                static_cast<double>(At<float>(e + 0xd8)), static_cast<double>(At<float>(e + 0xe8)), static_cast<double>(At<float>(e + 0xbc)));
+        }
+#endif
 
         void ApplyImpulses(const coop::session::SpatialScope& scope) {
             Impulse in;
@@ -782,8 +926,7 @@ namespace coop::rune_share {
                     actor = r->m_Actor;
                 if (actor == 0 || !coop::game::IsActorListed(actor) || !IsFrozen(actor))
                     continue;
-                const auto getDm = At<std::uintptr_t>(At<std::uintptr_t>(actor) + Actor_GetDamageMgr);
-                const auto dm = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(getDm)(actor);
+                const auto dm = DamageMgr(actor);
                 if (dm == 0)
                     continue;
                 /* Derde getal 1 (elke wapenklap, 0xbdc0ec) : "de schade zet zichzelf nog in de lijst". Die schade is er alleen bij
@@ -807,14 +950,17 @@ namespace coop::rune_share {
             Impulse i;
             while (g_ImpulseIn.Pop(i)) {
             }
+            Sum s;
+            while (g_SumIn.Pop(s)) {
+            }
         }
     }
 
     void Install() {
-        Call(RecordInit, static_cast<void*>(s_Record));
         MagneUpdateHook::InstallAtOffset(MagneUpdate);
         FindRecordHook::InstallAtOffset(FindRecord);
         AddImpulseHook::InstallAtOffset(AddImpulse);
+        StartArrowHook::InstallAtOffset(StartArrow);
     }
 
     bool Owns(std::uint32_t hashId) {
@@ -866,15 +1012,24 @@ namespace coop::rune_share {
             if (r.m_Hash != 0)
                 Follow(r, now);
         ApplyImpulses(scope);
+        ApplySums(scope, now);
+#ifdef COOP_TEST_KIT
+        ProbeArrow(now);
+#endif
     }
+
+    static float s_HeldRise = 0.0f;
+    float RemoteHeldRise() { return s_HeldRise; }
 
     void OnFramePuppet(const float puppetMtx[12]) {
         const Remote* held = nullptr;
         for (const Remote& r : s_Remote)
             if (r.m_Hash != 0 && r.m_Kind == Held && r.m_EndMs == 0 && (r.m_Actor != 0 || r.m_HasLast))
                 held = &r;
-        if (held == nullptr)
+        if (held == nullptr) {
+            s_HeldRise = 0.0f;
             return; /* OnFrame laat de straal doven */
+        }
 
         /* Begin : bovenkant van de Slate (midden + een halve Y-as, main+0xb99c18), anders voor de borst van de pop. */
         float slate[12];
@@ -903,6 +1058,7 @@ namespace coop::rune_share {
             return;
         for (float& v : dir)
             v /= length;
+        s_HeldRise = dir[1];
 
         if (!coop::champion_fx::Alive(s_Beam)) {
             const auto effects = Manager(EffectMgr);

@@ -95,7 +95,9 @@ public sealed class Setup
 
     readonly Action<string> _log;
     readonly Action<int> _progress;
-    static readonly HttpClient Http = CreateHttp();
+    // Pas maken als er iets te downloaden is: dat scheelt bij het opstarten.
+    static readonly Lazy<HttpClient> s_http = new(CreateHttp);
+    static HttpClient Http => s_http.Value;
 
     public Setup(Action<string> log, Action<int> progress)
     {
@@ -170,9 +172,34 @@ public sealed class Setup
     /// <summary>De host heeft ook de server nodig (kan weggehaald zijn door een virusscanner of opruimprogramma).</summary>
     static bool RelayMissing(Options o) => o.Settings.Host && !RelayFilesPresent();
 
-    /// <summary>Moet er voor het spelen geïnstalleerd worden, terwijl het modarchief ontbreekt?</summary>
-    public static bool NeedsArchive(Options o) =>
-        ZipVersion(o.LocalModZip) == null && (string.IsNullOrEmpty(o.Settings.InstalledVersion) || ModMissing(o) || RelayMissing(o));
+    /// <summary>Moet er voor het spelen (opnieuw) geïnstalleerd worden, ook als er geen andere versie klaarstaat?</summary>
+    public static bool NeedsInstall(Options o) => string.IsNullOrEmpty(o.Settings.InstalledVersion) || ModMissing(o) || RelayMissing(o);
+
+    /// <summary>Hetzelfde, terwijl het modarchief ontbreekt?</summary>
+    public static bool NeedsArchive(Options o) => ZipVersion(o.LocalModZip) == null && NeedsInstall(o);
+
+    /// <summary>Staat er naast de launcher een andere versie klaar die bij « Spelen » geïnstalleerd wordt?</summary>
+    public static bool NeedsUpdate(Options o) => !o.Settings.HoldVersion && ZipVersion(o.LocalModZip) is { } zip
+        && (zip != o.Settings.InstalledVersion || OtherBuild(o.Settings, o.LocalModZip));
+
+    /// <summary>
+    /// Zelfde versienaam, maar een andere inhoud dan wat er geïnstalleerd is (proefversie, of een opnieuw uitgegeven versie).
+    /// Vergelijkt met het bewaarde archief; is dat er niet, dan telt alleen de naam.
+    /// </summary>
+    internal static bool OtherBuild(Settings s, string zip)
+    {
+        try
+        {
+            if (s.HoldVersion || string.IsNullOrEmpty(s.InstalledModZip) || !File.Exists(s.InstalledModZip) || ZipVersion(zip) is not { } version
+                || version != s.InstalledVersion || ZipVersion(s.InstalledModZip) != version)
+                return false;
+            return !File.ReadAllBytes(zip).AsSpan().SequenceEqual(File.ReadAllBytes(s.InstalledModZip));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Avant de jouer : installe la derniere version du mod si celle installee est differente
@@ -197,24 +224,24 @@ public sealed class Setup
         }
         if (zipVersion == null)
         {
-            _log(L.T($"Geen modarchief gevonden ({LocalModZipName} naast de launcher): versie {o.Settings.InstalledVersion} blijft.",
-                $"No mod archive found ({LocalModZipName} next to the launcher): version {o.Settings.InstalledVersion} stays."));
+            _log(L.T($"Geen modarchief gevonden ({LocalModZipName} naast de launcher): versie {SelfUpdate.Show(o.Settings.InstalledVersion)} blijft.",
+                $"No mod archive found ({LocalModZipName} next to the launcher): version {SelfUpdate.Show(o.Settings.InstalledVersion)} stays."));
             return false;
         }
-        if (zipVersion == o.Settings.InstalledVersion)
+        if (zipVersion == o.Settings.InstalledVersion && !OtherBuild(o.Settings, o.LocalModZip))
         {
-            _log(L.T($"Mod is bijgewerkt ({o.Settings.InstalledVersion}).", $"Mod is up to date ({o.Settings.InstalledVersion})."));
+            _log(L.T($"Mod is bijgewerkt ({SelfUpdate.Show(o.Settings.InstalledVersion)}).", $"Mod is up to date ({SelfUpdate.Show(o.Settings.InstalledVersion)})."));
             return false;
         }
         if (o.Settings.HoldVersion)
         {
-            _log(L.T($"Versie {o.Settings.InstalledVersion} blijft na het terugzetten: versie {zipVersion} "
+            _log(L.T($"Versie {SelfUpdate.Show(o.Settings.InstalledVersion)} blijft na het terugzetten: versie {SelfUpdate.Show(zipVersion)} "
                  + "installeer je met de knop « Installeren / bijwerken ».",
-                 $"Version {o.Settings.InstalledVersion} stays after the rollback: install version {zipVersion} "
+                 $"Version {SelfUpdate.Show(o.Settings.InstalledVersion)} stays after the rollback: install version {SelfUpdate.Show(zipVersion)} "
                  + "with the « Install / update » button."));
             return false;
         }
-        _log(L.T($"Mod bijwerken: {o.Settings.InstalledVersion} → {zipVersion}", $"Updating mod: {o.Settings.InstalledVersion} → {zipVersion}"));
+        _log(L.T($"Mod bijwerken: {SelfUpdate.Show(o.Settings.InstalledVersion)} → {SelfUpdate.Show(zipVersion)}", $"Updating mod: {SelfUpdate.Show(o.Settings.InstalledVersion)} → {SelfUpdate.Show(zipVersion)}"));
         await InstallAsync(o);
         return true;
     }
@@ -328,6 +355,7 @@ public sealed class Setup
             Directory.Delete(fresh, true);
             throw new InvalidOperationException(L.T("Modarchief onvolledig (subsdk9 ontbreekt).", "Mod archive incomplete (subsdk9 is missing)."));
         }
+        SettingsBackup.Create(s, dataDir, _log);
         // Vanaf hier is de installatie half tot hij klaar is: dat staat op schijf, zodat « Spelen » hem na afbreken overdoet.
         s.InstallPending = true;
         s.Save();
@@ -335,7 +363,7 @@ public sealed class Setup
             Directory.Delete(modDir, true);
         Directory.Move(fresh, modDir);
         var modVersion = File.Exists(Path.Combine(modDir, "VERSION")) ? File.ReadAllText(Path.Combine(modDir, "VERSION")).Trim() : version;
-        _log(L.T($"Mod: versie {modVersion}", $"Mod: version {modVersion}"));
+        _log(L.T($"Mod: versie {SelfUpdate.Show(modVersion)}", $"Mod: version {SelfUpdate.Show(modVersion)}"));
         _progress(10);
 
         // 2. Fichiers generes depuis le jeu de l'utilisateur (une fois par version et par copie du jeu)
@@ -454,7 +482,7 @@ public sealed class Setup
     /// Garde l'archive de chaque version installee dans Work/versions (deux au plus : l'actuelle et la
     /// precedente). Les archives locales d'essai y sont copiees aussi, le fichier d'origine pouvant disparaitre.
     /// </summary>
-    static void RememberInstalledZip(Settings s, string zip, string modVersion)
+    internal static void RememberInstalledZip(Settings s, string zip, string modVersion)
     {
         var dir = Path.Combine(Work, "versions");
         Directory.CreateDirectory(dir);
@@ -489,13 +517,13 @@ public sealed class Setup
         if (!CanRollback(s))
             throw new InvalidOperationException(L.T("Er is geen vorige versie bewaard op deze pc.", "No previous version is kept on this PC."));
         var target = s.PreviousVersion;
-        _log(L.T($"Terug naar versie {target} (huidige: {s.InstalledVersion}).", $"Back to version {target} (current: {s.InstalledVersion})."));
+        _log(L.T($"Terug naar versie {SelfUpdate.Show(target)} (huidige: {SelfUpdate.Show(s.InstalledVersion)}).", $"Back to version {SelfUpdate.Show(target)} (current: {SelfUpdate.Show(s.InstalledVersion)})."));
         o.LocalModZip = s.PreviousModZip;
         await InstallAsync(o);
         s.HoldVersion = true;
         s.Save();
-        return L.T($"Versie {s.InstalledVersion} opnieuw geïnstalleerd. De andere speler moet dezelfde versie gebruiken.",
-            $"Version {s.InstalledVersion} reinstalled. The other player must use the same version.");
+        return L.T($"Versie {SelfUpdate.Show(s.InstalledVersion)} opnieuw geïnstalleerd. De andere speler moet dezelfde versie gebruiken.",
+            $"Version {SelfUpdate.Show(s.InstalledVersion)} reinstalled. The other player must use the same version.");
     }
 
     static void CheckInputs(Settings s)
@@ -547,11 +575,6 @@ public sealed class Setup
                 CopyTree(dir, Path.Combine(dst, Path.GetFileName(dir)), skipDirectory);
     }
 
-    internal static void CopyInitialPlayer2Saves(string src, string dst) => CopyTree(src, dst, dir =>
-        string.Equals(Path.GetFileName(dir), "coop", StringComparison.OrdinalIgnoreCase) &&
-        (File.Exists(Path.Combine(dir, "seeded")) || File.Exists(Path.Combine(dir, "profile.id")) ||
-            string.Equals(Path.GetFileName(Path.GetDirectoryName(dir)), "01007EF00011E000", StringComparison.OrdinalIgnoreCase)));
-
     void WriteModConfig(string target, Settings s)
     {
         var lines = new List<string>();
@@ -560,6 +583,8 @@ public sealed class Setup
             lines.Add($"relay={relay}");
         if (!string.IsNullOrEmpty(s.Password))
             lines.Add($"password={s.Password}");
+        if (!s.Host)
+            lines.Add("role=guest");   // ook zonder verbinding weet de mod dan dat hij op de host moet wachten (host_wait.cpp)
         lines.AddRange(Together.Lines);
         var cfg = Path.Combine(target, "romfs", "botw-coop.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(cfg)!);
@@ -570,8 +595,6 @@ public sealed class Setup
     /// <summary>Hote : son propre relais sur son adresse de reseau local ; invite : l'adresse saisie.</summary>
     public static string RelayFor(Settings s)
     {
-        if (s.LocalDuo)
-            return "127.0.0.1:47800";
         if (s.Host)
         {
             var ip = LanAddress();
@@ -966,7 +989,7 @@ public sealed class Setup
     /// </summary>
     public static string EnsureGameIcon(string keysPath, string nsp)
     {
-        var dest = Path.Combine(Work, "cache", "game-icon.jpg");
+        var dest = GameIconCache;
         if (File.Exists(dest))
             return dest;
         if (!File.Exists(keysPath) || !File.Exists(nsp))
@@ -994,6 +1017,11 @@ public sealed class Setup
         File.WriteAllBytes(dest, data.AsSpan(0, (int)got).ToArray());
         return dest;
     }
+
+    static string GameIconCache => Path.Combine(Work, "cache", "game-icon.jpg");
+
+    /// <summary>Het spelicoon als het al eerder gelezen is, anders null.</summary>
+    public static string CachedGameIcon() => File.Exists(GameIconCache) ? GameIconCache : null;
 
     static Nca ProgramNca(IStorage nspStorage, KeySet keys, string name) =>
         ContentNca(nspStorage, keys, name, NcaContentType.Program);
@@ -1158,21 +1186,6 @@ public sealed class Setup
     /// <summary>Zegt Windows dat dit bestand veranderd is (SHCNE_UPDATEITEM): Verkenner leest dan ook het icoon opnieuw.</summary>
     public static void IconChanged(string path) => SHChangeNotify(0x2000, 0x0005, path, IntPtr.Zero);
 
-    /// <summary>
-    /// Een keer per nieuwe launcher-exe: Windows onthoudt iconen per pad, dus na een update kan het oude (of lege) icoon in
-    /// beeld blijven. SHCNE_ASSOCCHANGED laat Verkenner alle iconen opnieuw opvragen, ook van snelkoppelingen en de taakbalk.
-    /// </summary>
-    public static void RefreshIconAfterUpdate(Settings s, string exe)
-    {
-        var key = $"{LauncherVersion}|{File.GetLastWriteTimeUtc(exe).Ticks}";
-        if (s.IconRefreshedFor == key)
-            return;
-        IconChanged(exe);
-        SHChangeNotify(0x08000000, 0, null, IntPtr.Zero);
-        s.IconRefreshedFor = key;
-        s.Save();
-    }
-
     /// <summary>Luistert er op deze pc al een server van het spel (ook die van een andere launcher)?</summary>
     public static bool RelayPortInUse() => System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
         .GetActiveTcpListeners().Any(x => x.Port == RelayPort);
@@ -1216,11 +1229,11 @@ public sealed class Setup
     {
         if (File.ReadAllText(relay).Contains("\"--friendly-fire\"", StringComparison.Ordinal))
         {
-            log(s.FriendlyFire ? L.T("Elkaar raken: aan (voor jullie allebei).", "Hitting each other: on (for both of you).")
-                : L.T("Elkaar raken: uit (voor jullie allebei).", "Hitting each other: off (for both of you)."));
+            log(s.FriendlyFire ? L.T("Friendly fire: aan (voor jullie allebei).", "Friendly fire: on (for both of you).")
+                : L.T("Friendly fire: uit (voor jullie allebei).", "Friendly fire: off (for both of you)."));
             return $" --friendly-fire {(s.FriendlyFire ? 1 : 0)}";
         }
-        log(L.T("Elkaar raken: deze versie van de mod kent de keuze van de host nog niet.", "Hitting each other: this version of the mod does not know the host's choice yet."));
+        log(L.T("Friendly fire: deze versie van de mod kent de keuze van de host nog niet.", "Friendly fire: this version of the mod does not know the host's choice yet."));
         return "";
     }
 
@@ -1230,11 +1243,11 @@ public sealed class Setup
         var relay = Path.Combine(modDirOverride ?? Path.Combine(Work, "mod"), "scripts", "relay.py");
         if (!File.Exists(python) || !File.Exists(relay))
             throw new InvalidOperationException(L.T("Installeer eerst de mod (Python en de server ontbreken).", "Install the mod first (Python and the server are missing)."));
-        var ip = s.LocalDuo ? "127.0.0.1" : LanAddress() ?? "127.0.0.1";
+        var ip = LanAddress() ?? "127.0.0.1";
         RelayIp = ip;
         // Par internet (choix de l'utilisateur) : ecoute aussi sur l'adresse du VPN prive, jamais sur
         // toutes les interfaces ni sur une adresse publique.
-        var vpn = s.UseVpn && !s.LocalDuo ? VpnAddress() : null;
+        var vpn = s.UseVpn ? VpnAddress() : null;
         var hosts = vpn == null ? ip : $"{ip},{vpn}";
         Directory.CreateDirectory(Path.GetDirectoryName(CoopSavePath)!);
         var args = $"-I \"{relay}\" --host {hosts} --state \"{CoopSavePath}\" --log \"{RelayLogPath}\"";
@@ -1243,9 +1256,7 @@ public sealed class Setup
             args += $" --ledger \"{CoopLedgerPath}\"";
         args += FriendlyFireArgument(relay, s, _log);
         var save = ReadCoopSave();
-        _log(s.LocalDuo
-            ? L.T($"Server start op {ip}:47800 voor de twee vensters op deze pc.", $"Server starting on {ip}:47800 for the two windows on this PC.")
-            : L.T($"Server start op {ip}:47800 (thuisnetwerk). Geef dit adres aan de andere speler als die bij jou thuis is.",
+        _log(L.T($"Server start op {ip}:47800 (thuisnetwerk). Geef dit adres aan de andere speler als die bij jou thuis is.",
                 $"Server starting on {ip}:47800 (home network). Give this address to the other player if they are at your home."));
         if (vpn != null)
             _log(L.T($"Via internet: server ook op {vpn}:47800 (VPN). Geef dit adres aan de andere speler als die van thuis speelt.",
@@ -1253,7 +1264,7 @@ public sealed class Setup
         if (vpn != null && string.IsNullOrEmpty(s.Password))
             _log(L.T("Let op: zonder wachtwoord kan iedereen in je VPN-netwerk meedoen. Spreek een wachtwoord af en vul het bij allebei in.",
                 "Note: without a password, anyone in your VPN network can join. Agree on a password and enter it on both sides."));
-        if (vpn == null && s.UseVpn && !s.LocalDuo)
+        if (vpn == null && s.UseVpn)
             _log(L.T("Via internet: geen VPN (Radmin VPN, Tailscale, ZeroTier) actief op deze pc, alleen het thuisnetwerk is open.",
                 "Over the internet: no VPN (Radmin VPN, Tailscale, ZeroTier) active on this PC, only the home network is open."));
         _log(save.Exists
@@ -1449,6 +1460,9 @@ public sealed class Setup
             return StartLoggedGame(startInfo, s, edenData, who, "eden", s.EdenImmediatePresent ? RestorePresent : null);
         }
         _log(who == null ? L.T("Ryujinx starten…", "Starting Ryujinx…") : L.T($"Ryujinx starten ({who})…", $"Starting Ryujinx ({PlayerLabel(who)})…"));
+        // Tot Ryujinx open is mag een ander proces niets terugzetten.
+        using var alone = RyujinxSession.Exclusive()
+            ?? throw new InvalidOperationException(L.T("De launcher zet nog instellingen van Ryujinx terug. Probeer het zo opnieuw.", "The launcher is still restoring Ryujinx settings. Try again in a moment."));
         // Eerst het profiel controleren: zonder het co-op-profiel start er niets (anders speel je op je eigen save).
         var isMainPlayer = rootDataDir == null || Path.GetFullPath(rootDataDir) != Path.GetFullPath(Player2DataDir);
         // Een open Ryujinx kan het gekozen profiel intussen veranderen: dan start er niets (speler 2 start wel naast speler 1).
@@ -1456,45 +1470,64 @@ public sealed class Setup
             throw new InvalidOperationException(RyujinxProfiles.AlreadyOpenMessage);
         if (isMainPlayer)
             RyujinxProfiles.CheckCoopProfile(s, s.RyujinxDataDir(rootDataDir));
-        var generation = Interlocked.Increment(ref RyujinxSession.Generation);
-        Durability.Apply(s, s.RyujinxDataDir(rootDataDir), _log);
-        RyujinxSession.EnableCoopMod(s, s.RyujinxDataDir(rootDataDir), _log);
-        if (openGui)
-            RyujinxSession.ShowOnlyBotw(s, s.RyujinxDataDir(rootDataDir), _log);
-        // Hoofdspeler (niet speler 2 van « met z'n tweeën »): co-op-profiel kiezen, na afloop terugzetten.
-        var mainPlayer = rootDataDir == null || Path.GetFullPath(rootDataDir) != Path.GetFullPath(Player2DataDir);
-        Action restoreProfile = null;
-        if (mainPlayer)
+        // Alleen de hoofdspeler : telde speler 2 mee, dan dacht het terugzetten van speler 1 dat er opnieuw gestart was en
+        // bleven het co-op-profiel en de mod aan staan (gevonden 23-12-2026).
+        var generation = isMainPlayer ? Interlocked.Increment(ref RyujinxSession.Generation) : 0;
+        // Van een vorige keer kan er nog iets terug moeten: eerst dat, dan pas de stand van nu onthouden.
+        if (isMainPlayer)
+            RyujinxProfiles.RestoreIfPending(s, _log);
+        try
         {
-            RyujinxProfiles.SelectForCoop(s, s.RyujinxDataDir(rootDataDir), _log);
-            restoreProfile = () =>
+            Durability.Apply(s, s.RyujinxDataDir(rootDataDir), _log);
+            RyujinxSession.EnableCoopMod(s.RyujinxDataDir(rootDataDir), isMainPlayer, _log);
+            // Hoofdspeler (niet speler 2 van « met z'n tweeën »): co-op-profiel kiezen, na afloop terugzetten.
+            Action restoreProfile = null;
+            if (isMainPlayer)
             {
-                try
+                RyujinxProfiles.SelectForCoop(s, s.RyujinxDataDir(rootDataDir), _log);
+                restoreProfile = () =>
                 {
-                    // Max. 10 minuten wachten (elke 2 s kijken) tot er geen Ryujinx meer draait.
-                    Thread.Sleep(2000);
-                    for (int i = 0; i < 300 && RyujinxProfiles.RyujinxRunning(); i++)
-                        Thread.Sleep(2000);
-                    // Intussen opnieuw gestart (bv. « Ryujinx opnieuw openen »): die sessie zet zelf terug.
-                    if (generation != Volatile.Read(ref RyujinxSession.Generation))
-                        return;
-                    RyujinxProfiles.RestoreIfPending(s, _log);
-                }
-                catch (Exception)
-                {
-                    // Launcher al dicht : het hulpproces (--restore-profile) of de volgende start zet het terug.
-                }
+                    try
+                    {
+                        // Meteen, voordat de speler zijn gewone Ryujinx kan openen. Is er intussen opnieuw gestart (bv.
+                        // « Ryujinx opnieuw openen »), dan zet die sessie zelf terug.
+                        RyujinxProfiles.RestoreWhenClosed(() => s, _log, () => generation != Volatile.Read(ref RyujinxSession.Generation));
+                    }
+                    catch (Exception)
+                    {
+                        // Launcher al dicht : het hulpproces (--restore-profile) of de volgende start zet het terug.
+                    }
+                };
+            }
+            // Chemin complet : Ryujinx part de son propre dossier, et un chemin relatif introuvable le fait
+            // retomber sur le dossier habituel de l'utilisateur (constate a l'essai du 2026-11-15).
+            var game = openGui ? "" : $"\"{s.BaseNsp}\"";
+            var args = rootDataDir == null ? game : $"--root-data-dir \"{Path.GetFullPath(rootDataDir)}\" {game}".TrimEnd();
+            var ryujinx = new ProcessStartInfo(s.RyujinxExe, args)
+            {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(s.RyujinxExe),
             };
+            return StartLoggedGame(ryujinx, s, s.RyujinxDataDir(rootDataDir), who, "ryujinx", restoreProfile);
         }
-        // Chemin complet : Ryujinx part de son propre dossier, et un chemin relatif introuvable le fait
-        // retomber sur le dossier habituel de l'utilisateur (constate a l'essai du 2026-11-15).
-        var game = openGui ? "" : $"\"{s.BaseNsp}\"";
-        var args = rootDataDir == null ? game : $"--root-data-dir \"{Path.GetFullPath(rootDataDir)}\" {game}".TrimEnd();
-        var ryujinx = new ProcessStartInfo(s.RyujinxExe, args)
+        catch (Exception) when (isMainPlayer)
         {
-            UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(s.RyujinxExe),
-        };
-        return StartLoggedGame(ryujinx, s, s.RyujinxDataDir(rootDataDir), who, "ryujinx", restoreProfile);
+            RyujinxProfiles.RestoreIfPending(s, _log);   // niet gestart: niets aangepast achterlaten
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Bewaart het log van de vorige keer als "naam.vorige.log". Ryujinx kan zijn eigen log niet altijd schrijven (mappentoegang
+    /// van Windows), en na een crash start iemand het spel meestal meteen opnieuw.
+    /// </summary>
+    internal static void KeepPreviousLog(string path)
+    {
+        try
+        {
+            if (File.Exists(path) && new FileInfo(path).Length > 0)
+                File.Move(path, Path.ChangeExtension(path, ".vorige.log"), true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* log nog open: dan alleen het nieuwe */ }
     }
 
     Process StartLoggedGame(ProcessStartInfo startInfo, Settings s, string dataDir, string who, string name, Action onExit = null)
@@ -1503,6 +1536,7 @@ public sealed class Setup
         startInfo.RedirectStandardOutput = true;
         startInfo.RedirectStandardError = true;
         var logName = who == null || who == Player1 ? $"{name}.log" : $"{name}-{who.Replace(' ', '-')}.log";
+        KeepPreviousLog(Path.Combine(Work, logName));
         var writer = new StreamWriter(new FileStream(Path.Combine(Work, logName), FileMode.Create, FileAccess.Write, FileShare.ReadWrite),
             new UTF8Encoding(false)) { AutoFlush = true };
         // Ryujinx : geen eigen (leeg) consolevenster, de launcher toont de regels in zijn eigen console.
@@ -1510,6 +1544,7 @@ public sealed class Setup
         if (console)
             startInfo.CreateNoWindow = true;
         var p = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        var loading = LoadingState.Of(p);
         var gate = new object();
         int streams = 2;
         void Write(string line)
@@ -1520,12 +1555,18 @@ public sealed class Setup
                     return;
                 if (line != null)
                 {
+                    if (line.Contains(HostAway.ClosedLine, StringComparison.Ordinal))
+                        HostAway.Closed = p;
                     writer.WriteLine(line);
+                    if (loading.Feed(line) is { } note)
+                        writer.WriteLine(note);
                     if (console)
                         GameConsole.WriteLine(line);
                 }
                 else if (--streams == 0)
                 {
+                    if (loading.Feed(null) is { } last)
+                        writer.WriteLine(last);
                     writer.Dispose();
                     if (console)
                         GameConsole.Close();
@@ -1570,6 +1611,8 @@ public sealed class Setup
             && !line.StartsWith("lang=", StringComparison.Ordinal)
             && !line.StartsWith("partner_hud_ingame=", StringComparison.Ordinal)
             && !line.StartsWith("starter_kit=", StringComparison.Ordinal)
+            && !line.StartsWith("partner_pins=", StringComparison.Ordinal)
+            && !line.StartsWith("partner_icon=", StringComparison.Ordinal)
             && !Together.IsLine(line)).ToList();
         lines.Add($"dialogue={Math.Clamp(settings.DialogueMode, 0, 2)}");
         lines.Add($"tp_consent={(settings.TpConsent ? 1 : 0)}");
@@ -1578,6 +1621,7 @@ public sealed class Setup
         lines.Add($"starter_kit={(settings.DeveloperMode && settings.StarterKit ? 1 : 0)}");
         // Taal van de meldingen in het spel volgt de launcher (NL | EN).
         lines.Add($"lang={(L.En ? "en" : "nl")}");
+        lines.Add($"partner_icon={(settings.PartnerIcon ? 1 : 0)}");
         lines.AddRange(Together.Lines);
         return lines;
     }
@@ -1592,7 +1636,7 @@ public sealed class Setup
     void StartWithPartnerHud(Process emulator, Settings settings, string dataDir, string who)
     {
         UdpClient receiver = null;
-        var nickname = (who == Player2 ? settings.SecondPlayerNickname : settings.PlayerNickname)?.Trim();
+        var nickname = (settings.PlayerNickname)?.Trim();
         bool enableHud = settings.EdenPartnerHud && System.Windows.Forms.Application.MessageLoop;
         bool sendName = nickname?.Length is > 0 and <= 24 && !nickname.Any(char.IsControl);
         var config = Path.Combine(ModTarget(dataDir), "romfs", "botw-coop.txt");
@@ -1627,7 +1671,7 @@ public sealed class Setup
             return;
         try
         {
-            var alias = who == Player2 ? settings.PartnerHudSecondName : settings.PartnerHudName;
+            var alias = settings.PartnerHudName;
             new PartnerHud(emulator.Id, receiver, alias ?? "", settings).Start();
         }
         catch (ArgumentException) { receiver.Dispose(); }
@@ -1668,7 +1712,7 @@ public sealed class Setup
         info.AppendLine($"launcher {LauncherVersion.ToString(3)}");
         info.AppendLine($"mod {s.InstalledVersion}");
         info.AppendLine($"emulateur {(Eden.IsEdenExe(s.RyujinxExe) ? "Eden" : "Ryujinx")}");
-        info.AppendLine($"mode {(s.LocalDuo ? "deux sur ce PC" : s.Host ? "hote" : "invite")}");
+        info.AppendLine($"mode {(s.Host ? "hote" : "invite")}");
         info.AppendLine($"relais {RelayFor(s)}");
         info.AppendLine($"mot de passe {(string.IsNullOrEmpty(s.Password) ? "non" : "oui (non copie)")}");
         info.AppendLine($"Windows {Environment.OSVersion.Version}");
@@ -1676,24 +1720,6 @@ public sealed class Setup
         using (var w = new StreamWriter(entry.Open(), new UTF8Encoding(false)))
             w.Write(Privacy.MaskLog(info.ToString()));
         return dest;
-    }
-
-    // ---- Deux joueurs sur le meme PC ----
-
-    /// <summary>
-    /// Deux fenetres sur ce PC : prepare le joueur 2, lance le joueur 1 (dossier habituel), puis le
-    /// joueur 2 (son dossier) quelques secondes plus tard, pour que le joueur 1 se connecte en premier.
-    /// Le relais (hote) doit deja tourner.
-    /// </summary>
-    public async Task<Process[]> StartLocalDuoAsync(Settings s, string dataDirOverride, Action<Process> firstStarted = null)
-    {
-        await Task.Run(() => PreparePlayer2(s, dataDirOverride));
-        var p1 = StartGame(s, dataDirOverride, Player1);
-        firstStarted?.Invoke(p1);
-        await Task.Delay(8000);
-        var p2 = StartGame(s, Player2DataDirFor(s), Player2);
-        _log(L.T("Twee vensters gestart: één controller per speler.", "Two windows started: one controller per player."));
-        return new[] { p1, p2 };
     }
 
     /// <summary>Namen van de spelers in het logboek (ook gebruikt voor de logbestanden).</summary>
@@ -1707,92 +1733,4 @@ public sealed class Setup
 
     /// <summary>Dossier de donnees du joueur 2 selon l'emulateur (Eden : sa propre copie d'Eden).</summary>
     public static string Player2DataDirFor(Settings s) => Eden.IsEdenExe(s.RyujinxExe) ? Eden.Player2DataDir : Player2DataDir;
-
-    /// <summary>
-    /// Prepare le dossier de donnees du joueur 2 a partir de celui du joueur 1 (lu seulement) :
-    /// cles (system), configuration de Ryujinx, liste des mises a jour du jeu ; micrologiciel
-    /// (bis\system\Contents) par jonction, sans copie ; comptes et sauvegardes copies la premiere
-    /// fois si demande (sinon le joueur 2 commence une nouvelle partie). Puis copie le mod installe
-    /// chez le joueur 1 (meme version, meme configuration de partie).
-    /// </summary>
-    public void PreparePlayer2(Settings s, string dataDirOverride)
-    {
-        var p1 = s.RyujinxDataDir(dataDirOverride);
-        var eden = Eden.IsEdenDataDir(p1);
-        var p2 = eden ? Eden.Player2DataDir : Player2DataDir;
-        var keys = KeysFile(p1);
-        if (!File.Exists(keys))
-            throw new InvalidOperationException(L.T($"Sleutels niet gevonden: {keys}.", $"Keys not found: {keys}."));
-        var firstTime = !Directory.Exists(Path.Combine(p2, "system"));
-        Directory.CreateDirectory(p2);
-        if (eden)
-        {
-            Eden.PreparePlayer2(s.RyujinxExe, s.Player2CopiesSave, _log);
-            EnsureEdenUpdate(p2, s.UpdateNsp);
-        }
-        else if (firstTime)
-        {
-            _log(L.T($"Speler 2: eigen Ryujinx-map voorbereiden ({p2})…", $"Player 2: preparing own Ryujinx folder ({p2})…"));
-            CopyTree(Path.Combine(p1, "system"), Path.Combine(p2, "system"));
-            if (File.Exists(Path.Combine(p1, "Config.json")))
-                File.Copy(Path.Combine(p1, "Config.json"), Path.Combine(p2, "Config.json"), true);
-            // Micrologiciel : jonction (pas de droits administrateur necessaires), pas de copie.
-            var firmware = Path.Combine(p1, "bis", "system", "Contents");
-            var link = Path.Combine(p2, "bis", "system", "Contents");
-            if (Directory.Exists(firmware) && !Directory.Exists(link))
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(link)!);
-                using var mk = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{firmware}\"")
-                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
-                mk?.WaitForExit(10000);
-                if (!Directory.Exists(link))
-                    throw new InvalidOperationException(L.T("Speler 2: koppeling naar de firmware van Ryujinx mislukt.", "Player 2: linking to Ryujinx's firmware failed."));
-            }
-            // Comptes (bis\system\save) toujours ; parties (bis\user\save) si demande.
-            var sysSave = Path.Combine(p1, "bis", "system", "save");
-            if (Directory.Exists(sysSave))
-                CopyTree(sysSave, Path.Combine(p2, "bis", "system", "save"));
-            var userSave = Path.Combine(p1, "bis", "user", "save");
-            if (s.Player2CopiesSave && Directory.Exists(userSave))
-            {
-                CopyInitialPlayer2Saves(userSave, Path.Combine(p2, "bis", "user", "save"));
-                _log(L.T("Speler 2: kopie van de solo-opslag van speler 1 als begin van het co-op-profiel.", "Player 2: copy of player 1's solo save as the start of the co-op profile."));
-            }
-            else
-            {
-                _log(L.T("Speler 2: nieuw spel (geen kopie van opslag).", "Player 2: new game (no copy of a save)."));
-            }
-            _log(L.T("Speler 2: stel de controller één keer in in het eigen venster van speler 2 (Options > Settings > Input); dat blijft bewaard.",
-                "Player 2: set up the controller once in player 2's own window (Options > Settings > Input); it is remembered."));
-        }
-        if (!eden)
-        {
-            if (s.FixIgnoreMissingServices)
-                FixRyujinxConfig(p2);
-            EnsureUpdateSelected(p2, s.UpdateNsp);
-        }
-
-        // Mod : meme contenu que chez le joueur 1, recopie seulement s'il a change.
-        var from = ModTarget(p1);
-        var to = ModTarget(p2);
-        if (!File.Exists(Path.Combine(from, "exefs", "subsdk9")))
-            throw new InvalidOperationException(L.T("Installeer eerst de mod.", "Install the mod first."));
-        var marker = Path.Combine(to, "copie-du-joueur1.txt");
-        var stamp = $"{s.InstalledVersion}|{s.GeneratedKey}|{File.GetLastWriteTimeUtc(Path.Combine(from, "exefs", "subsdk9")).Ticks}";
-        if (!File.Exists(marker) || File.ReadAllText(marker) != stamp)
-        {
-            _log(L.T("Speler 2: mod kopiëren…", "Player 2: copying the mod…"));
-            if (Directory.Exists(to))
-                Directory.Delete(to, true); // dossier du mod du joueur 2, cree par le launcher
-            CopyTree(from, to);
-            File.WriteAllText(marker, stamp);
-        }
-        else
-        {
-            // Partie (relais, mot de passe) : la meme que le joueur 1.
-            var cfg = Path.Combine(from, "romfs", "botw-coop.txt");
-            if (File.Exists(cfg))
-                File.Copy(cfg, Path.Combine(to, "romfs", "botw-coop.txt"), true);
-        }
-    }
 }

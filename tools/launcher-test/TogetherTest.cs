@@ -17,19 +17,26 @@ static class TogetherTest
         var romfs = Path.Combine(Setup.ModTarget(data), "romfs");
         var config = Path.Combine(romfs, "botw-coop.txt");
         var setup = new Setup(_ => { }, _ => { });
-        foreach (var (who, host, duo) in new[] { ("meespeler", false, false), ("host", true, false), ("samen op deze pc", true, true) })
+        foreach (var (who, host) in new[] { ("meespeler", false), ("host", true) })
         {
             // Opnieuw installeren zet een kale map neer.
             if (Directory.Exists(data))
                 Directory.Delete(data, true);
             Directory.CreateDirectory(romfs);
-            (s.Host, s.LocalDuo) = (host, duo);
+            s.Host = host;
             setup.ApplyPartySettings(s, data);
             check($"{who}: na installeren staat alles aan", Written(config, s_defaults));
             File.AppendAllLines(config, s_off);
             File.WriteAllLines(config, Setup.PlayerLines(File.ReadAllLines(config), s));
             check($"{who}: oude =0 bij het starten vervangen, niet dubbel", Written(config, s_defaults));
-            check($"{who}: adres en wachtwoord blijven staan", File.ReadAllLines(config).Contains("password=test") && (host && !duo || File.ReadAllLines(config).Contains("relay=127.0.0.1:47800")));
+            check($"{who}: alleen de meespeler is gast", File.ReadAllLines(config).Count(x => x == "role=guest") == (host ? 0 : 1));
+            s.PartnerIcon = false;
+            File.WriteAllLines(config, Setup.PlayerLines(File.ReadAllLines(config), s));
+            check($"{who}: je vriend niet op de kaart, een regel", File.ReadAllLines(config).Where(x => x.StartsWith("partner_icon=")).SequenceEqual(new[] { "partner_icon=0" }));
+            s.PartnerIcon = true;
+            File.WriteAllLines(config, Setup.PlayerLines(File.ReadAllLines(config), s));
+            check($"{who}: en weer wel op de kaart", File.ReadAllLines(config).Where(x => x.StartsWith("partner_icon=")).SequenceEqual(new[] { "partner_icon=1" }));
+            check($"{who}: adres en wachtwoord blijven staan", File.ReadAllLines(config).Contains("password=test") && (host || File.ReadAllLines(config).Contains("relay=127.0.0.1:47800")));
         }
     }
 
@@ -76,11 +83,12 @@ static class TogetherTest
             // Speler 2 op deze pc: diens bestand gaat niet door een installatie, alleen door de start.
             File.WriteAllLines(config, old);
             var started = Setup.PlayerLines(File.ReadAllLines(config), s);
-            var expected = old[..10].Where(x => x != "pvp=1" && !Together.IsLine(x)).Select(x => x == "starter_kit=1" ? "starter_kit=0" : x).Concat(s_defaults).ToArray();
+            var expected = old[..10].Where(x => x != "pvp=1" && !Together.IsLine(x)).Select(x => x == "starter_kit=1" ? "starter_kit=0" : x).Append("partner_icon=1").Concat(s_defaults).ToArray();
             check($"{version}: elkaar raken en startpakket uit, ook als ze aan stonden", !s.FriendlyFire && !s.StarterKit);
             check($"{version}: oud bestand bij het starten aangevuld", started.SequenceEqual(expected));
 
             new Setup(_ => { }, _ => { }).ApplyPartySettings(s, data);
+            expected = expected.Append("role=guest").ToArray();   // nieuw in V1.1
             check($"{version}: na bijwerken en starten hetzelfde", Setup.PlayerLines(File.ReadAllLines(config), s).ToHashSet().SetEquals(expected)
                 && Setup.PlayerLines(File.ReadAllLines(config), s).Count == expected.Length);
         }

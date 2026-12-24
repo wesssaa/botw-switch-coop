@@ -147,10 +147,10 @@ static class RyujinxSetupTest
         foreach (var (players, none) in new[] { ("", true), ("Player2", true), ("Player2,Player3", true), ("Player1", false), ("Handheld,Player2", false) })
         {
             Write(global, players);
-            check($"\"{players}\": Player 1 {(none ? "ontbreekt" : "staat aan")}", RyujinxControllers.NoPlayerOne(data, exe) == none);
+            check($"\"{players}\": Player 1 {(none ? "ontbreekt" : "staat aan")}", RyujinxInput.Read(data, exe) is { Entry: null } == none);
         }
         File.WriteAllText(global, "{ kapot");
-        check("kapotte Config.json: geen waarschuwing over Player 1", !RyujinxControllers.NoPlayerOne(data, exe));
+        check("kapotte Config.json: geen waarschuwing over Player 1", RyujinxInput.Read(data, exe) == null);
 
         Write(global, "Player1,Player2");
         Write(game, "Player1");

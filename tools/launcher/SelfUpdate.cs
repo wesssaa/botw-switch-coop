@@ -55,16 +55,31 @@ static class SelfUpdate
         return http;
     }
 
-    /// <summary>"v1.0.0-rc.5-nl.7.6" geeft 7.6 (het deel na "-nl."), anders null.</summary>
-    public static Version NlVersion(string tag)
+    /// <summary>
+    /// Nummer om mee te vergelijken. "v1.1" en "v1.1.2" geven 1.1.0 en 1.1.2; een staart als "-nl.10.1" telt daar niet mee (die
+    /// is er alleen voor launchers tot en met 0.99.4, zie make-release-nl.ps1). De oude namen "v1.0.0-rc.5-nl.7.14" geven
+    /// 0.7.14, dus altijd ouder dan 1.1. Iets anders: null.
+    /// </summary>
+    public static Version Number(string name)
     {
-        var m = Regex.Match(tag ?? "", @"-nl\.(\d+(?:\.\d+){0,3})");
-        if (!m.Success)
-            return null;
-        var t = m.Groups[1].Value;
-        if (!t.Contains('.'))
-            t += ".0";
-        return Version.TryParse(t, out var v) ? v : null;
+        name = name?.Trim() ?? "";
+        static int N(Group g) => g.Success ? int.Parse(g.Value) : 0;
+        var m = Regex.Match(name, @"\Av?([1-9]\d{0,3})\.(\d{1,4})(?:\.(\d{1,4}))?(?:-nl\.[\d.]+)?\z", RegexOptions.IgnoreCase);
+        if (m.Success)
+            return new Version(N(m.Groups[1]), N(m.Groups[2]), N(m.Groups[3]), 0);
+        m = Regex.Match(name, @"-nl\.(\d{1,4})(?:\.(\d{1,4}))?(?:\.(\d{1,4}))?");
+        return m.Success ? new Version(0, N(m.Groups[1]), N(m.Groups[2]), N(m.Groups[3])) : null;
+    }
+
+    /// <summary>Naam voor de speler: "V1.1" (of "V0.7.14" voor een oude). Zonder nummer blijft de tekst zoals hij is.</summary>
+    public static string Show(string name) => Number(name) is { } v ? Show(v) : name;
+
+    public static string Show(Version v)
+    {
+        var text = $"V{v.Major}.{v.Minor}";
+        if (v.Build > 0 || v.Revision > 0)
+            text += $".{v.Build}";
+        return v.Revision > 0 ? text + $".{v.Revision}" : text;
     }
 
     /// <summary>Is <paramref name="online"/> nieuwer dan <paramref name="local"/>? Onbekende vorm: alleen bij verschil.</summary>
@@ -74,8 +89,8 @@ static class SelfUpdate
             return false;
         if (string.IsNullOrEmpty(local) || local == "local")
             return true;
-        var a = NlVersion(online);
-        var b = NlVersion(local);
+        var a = Number(online);
+        var b = Number(local);
         if (a != null && b != null)
             return a > b;
         return !string.Equals(online, local, StringComparison.OrdinalIgnoreCase);
@@ -157,6 +172,21 @@ static class SelfUpdate
         }
     }
 
+    /// <summary>
+    /// Bij « Spelen »: kijken zonder de speler op te houden. Null als het niet binnen <paramref name="limit"/> lukt (geen
+    /// internet, GitHub traag of een fout): dan begint het spel gewoon.
+    /// </summary>
+    public static async Task<Info> QuickLatestAsync(string localModVersion, TimeSpan limit)
+    {
+        var check = Task.Run(() => LatestAsync(localModVersion));
+        _ = check.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);   // te laat en mislukt: niemand kijkt nog
+        try { return await check.WaitAsync(limit).ConfigureAwait(false); }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>Bij « Spelen » alleen opnieuw kijken als de vorige keer langer dan een paar minuten geleden is.</summary>
+    public static bool CheckDue(DateTime last, DateTime now) => now - last > TimeSpan.FromMinutes(5) || now < last;
+
     static async Task<Info> FromApiAsync(HttpClient http, string localModVersion)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, ApiUrl);
@@ -204,7 +234,7 @@ static class SelfUpdate
     {
         var info = new Info { ZipUrl = LatestFiles + ZipAsset, ExeUrl = LatestFiles + ExeAsset };
         ReadInfo(info, await http.GetByteArrayAsync(LatestFiles + InfoAsset).ConfigureAwait(false));
-        info.Tag = info.ModVersion;   // zo heet elke release (make-release-nl.ps1)
+        info.Tag = info.ModVersion;
         return Compare(info, localModVersion);
     }
 
@@ -276,12 +306,12 @@ static class SelfUpdate
     }
 
     public static string RefusedText(Info info) =>
-        L.T($"Versie {info.Tag} is niet gedownload: de controlegetallen (SHA-256) kloppen niet met elkaar. Zeg dit tegen de host.",
-            $"Version {info.Tag} was not downloaded: its checksums (SHA-256) do not match each other. Tell the host about this.");
+        L.T($"Versie {Show(info.Tag)} is niet gedownload: de controlegetallen (SHA-256) kloppen niet met elkaar. Zeg dit tegen de host.",
+            $"Version {Show(info.Tag)} was not downloaded: its checksums (SHA-256) do not match each other. Tell the host about this.");
 
     public static string TooOldText(Info info, string needed) =>
-        L.T($"De nieuwste mod op GitHub ({info.ModVersion}) is ouder dan deze launcher nodig heeft ({needed}). Vraag de host om het bestand {ZipAsset} en zet het naast de launcher.",
-            $"The newest mod on GitHub ({info.ModVersion}) is older than this launcher needs ({needed}). Ask the host for the file {ZipAsset} and put it next to the launcher.");
+        L.T($"De nieuwste mod op GitHub ({Show(info.ModVersion)}) is ouder dan deze launcher nodig heeft ({Show(needed)}). Vraag de host om het bestand {ZipAsset} en zet het naast de launcher.",
+            $"The newest mod on GitHub ({Show(info.ModVersion)}) is older than this launcher needs ({Show(needed)}). Ask the host for the file {ZipAsset} and put it next to the launcher.");
 
     public static string FileSha256(string path)
     {
@@ -376,7 +406,32 @@ static class SelfUpdate
             throw;
         }
         s_old = old;
+        WarmUp(exe);
         return exe;
+    }
+
+    /// <summary>Optie: starten en meteen weer stoppen, zonder venster.</summary>
+    public const string WarmArg = "--warm";
+
+    /// <summary>
+    /// Windows houdt een nieuwe exe de eerste keer dat hij start ongeveer 5 seconden op, soms de tweede keer ook (gemeten 24-12-2026),
+    /// en de speler ziet dan niets. Nu gebeurt dat terwijl het oude venster er nog staat. Lukt het niet, dan maakt dat niets uit.
+    /// </summary>
+    static void WarmUp(string exe)
+    {
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var clock = Stopwatch.StartNew();
+                using var p = Process.Start(new ProcessStartInfo(exe, WarmArg) { UseShellExecute = false, CreateNoWindow = true });
+                if (!p.WaitForExit(15000))
+                    p.Kill();
+                if (clock.ElapsedMilliseconds < 2000)
+                    break;
+            }
+        }
+        catch (Exception) { }   // de echte start meldt het als er iets mis is
     }
 
     static string s_old;   // de launcher van voor de update
@@ -422,12 +477,18 @@ static class SelfUpdate
         catch (Exception) { /* draait nog: volgende keer */ }
     }
 
+    /// <summary>Opties waarmee de bijgewerkte launcher na het openen doorgaat met « Spelen » of « Ryujinx openen ».</summary>
+    public const string PlayArg = "--play", PlayGuiArg = "--play-gui";
+
     /// <summary>Start de nieuwe launcher met dezelfde opties (--work-dir en zo), zodat hij dezelfde instellingen gebruikt.</summary>
-    public static void Restart(string exe)
+    /// <param name="then">Extra optie voor de nieuwe launcher (doorgaan met spelen), of null.</param>
+    public static void Restart(string exe, string then = null)
     {
         var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) };
-        foreach (var arg in Environment.GetCommandLineArgs().Skip(1))
+        foreach (var arg in Environment.GetCommandLineArgs().Skip(1).Where(a => a is not (PlayArg or PlayGuiArg)))
             start.ArgumentList.Add(arg);
+        if (then != null)
+            start.ArgumentList.Add(then);
         Process.Start(start);
     }
 }

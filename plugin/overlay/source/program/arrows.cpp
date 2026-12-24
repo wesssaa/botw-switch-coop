@@ -272,14 +272,22 @@ namespace coop::arrows {
         constexpr const char* Actors[KindCount] = { "CoopShot_NormalArrow", "CoopShot_FireArrow", "CoopShot_IceArrow",
                                                     "CoopShot_ElectricArrow", "CoopShot_BombArrow_A", "CoopShot_AncientArrow" };
         constexpr int SpareCopies = 2, MaxReady = 6; /* boven een schot, voor snel achter elkaar schieten */
-        /* Hoe lang de pijl na de inslag te zien blijft. Zijn effecten nemen zijn schaal over : verkleinen maakt ze onzichtbaar. */
-        constexpr std::uint64_t ShowMs[KindCount] = { 8000, 3000, 2500, 2500, 1500, 2500 };
+        /* Hoe lang de pijl na de inslag te zien blijft ; een bompijl is meteen weg. Het licht aan zijn punt neemt zijn schaal over,
+           het effect van de inslag niet (champion_fx.hpp, Place). */
+        constexpr std::uint64_t ShowMs[KindCount] = { 8000, 3000, 2500, 2500, 0, 2500 };
         constexpr std::uint64_t LoopMs = 1500;      /* vanaf dan mag een nieuwe pijl de kopie hebben */
         constexpr std::uint64_t EffectMs = 4000;    /* zo lang blijft de kopie staan voor zijn effect en geluid */
         constexpr std::uint64_t SilentMs = 1500, LateMs = 2500, KeepMs = 20000, CreateMs = 40000;
-        constexpr std::uint64_t BlastShowMs = 400;  /* tot de bom afgaat (bombs.cpp, StartBlast) */
+        constexpr std::uint64_t RetryMs = 10000;    /* na een mislukte aanvraag, en elke keer langer */
+        constexpr float TipReach = 0.7f;            /* van de plek van de pijl tot waar hij in de grond verdwijnt */
+#ifdef COOP_TEST_KIT
         constexpr std::uint32_t MaxBlasts = 3;
         constexpr float ParkDepth = 40.0f, FollowDepth = 10.0f; /* zo diep onder ons, en onder een bompijl in de vlucht, wacht een bom */
+        std::uint64_t s_BlastMs = 0;                /* laatste bompijl van manier 2 */
+        /* Manier 2 voor de bompijl : een onzichtbare echte bom met het beeld van de pijl (bombs.cpp). testmaat "pijl variant 2"
+           kiest hem met het nummer van de pijl. */
+        bool ByBomb(std::uint32_t kind, std::uint32_t number) { return kind == Bomb && number / 10000 == 2; }
+#endif
         constexpr float ShowRadius = 200.0f;
         constexpr int Refused = 100;                /* s_Failures : het spel kent de acteur niet, nooit meer vragen */
 
@@ -296,7 +304,7 @@ namespace coop::arrows {
             { { "ArrowHit", fx::Both }, { "Chemical_BurnStart", fx::Sound }, {} },
             { { "ArrowHit", fx::Both }, { "Chemical_IceMagic", fx::Sound }, {} },
             { { "ArrowHit", fx::Both }, { "Chemical_Electricity", fx::Sound }, { "HitAdditional_ChemicalToGround", fx::Sound } },
-            { { "Chemical_Explosion", fx::Both }, {}, {} },         /* alleen geluid en noodgreep : zijn beeld blijft op een kopie onzichtbaar, zie bombs::StartBlast */
+            { { "Chemical_Explosion", fx::Both }, {}, {} },         /* de oranje bomexplosie (Explosion_Depth_1), zonder schade */
             { { "ArrowHit", fx::Both }, { "HitAdditional_ChemicalToGround", fx::Sound }, {} },
         };
         constexpr Effect Heads[KindCount] = { {}, { "ArrowHead", fx::Both }, { "ArrowHead", fx::Both }, { "ArrowHead", fx::Both },
@@ -331,8 +339,13 @@ namespace coop::arrows {
         std::uint64_t s_WantMs[KindCount] = {};
         std::uint32_t s_WantCount[KindCount] = {};
         int s_Failures[KindCount] = {};
+        std::uint64_t s_RetryAt[KindCount] = {};
 
         void StopEffects(Copy& c) {
+#ifdef COOP_TEST_KIT
+            if (c.m_Kind == Bomb)
+                fx::RedirectExplosion(0, 0);
+#endif
             fx::Stop(c.m_Head);
             fx::Stop(c.m_Tail);
             fx::Stop(c.m_Shoot);
@@ -381,6 +394,7 @@ namespace coop::arrows {
                 f = Flight {};
             for (std::uint32_t k = 0; k < KindCount; k++) {
                 s_WantMs[k] = 0;
+                s_RetryAt[k] = 0;
                 if (s_Failures[k] < Refused)
                     s_Failures[k] = 0;
             }
@@ -462,7 +476,7 @@ namespace coop::arrows {
         /* Genoeg kopieen klaarzetten : een aanvraag per beeld. */
         void FillPool(const float (&player)[3], std::uint64_t now) {
             for (std::uint32_t k = 0; k < KindCount; k++) {
-                if (s_Failures[k] >= 3)
+                if (s_Failures[k] >= Refused || now < s_RetryAt[k])
                     continue;
                 int need = Wanted(k, now) ? static_cast<int>(s_WantCount[k]) + SpareCopies : 0;
                 need = need < MaxReady ? need : MaxReady;
@@ -522,10 +536,15 @@ namespace coop::arrows {
                     if (Log())
                         Logging.Log("[botw-coop] pijl van de partner : %s GEMAAKT na %lu ms", Actors[c.m_Kind], now - c.m_SinceMs);
                     c.m_SinceMs = now;
-                } else if (s_Handles[i].m_Failed || status == 3 || status == 5 || now - c.m_SinceMs > CreateMs) {
-                    s_Failures[c.m_Kind]++;
+                } else if (const bool failed = s_Handles[i].m_Failed || status == 3 || status == 5; failed || now - c.m_SinceMs > CreateMs) {
+                    /* Status 1 is alleen traag (druk met laden) : dat telt niet mee, meteen opnieuw vragen. */
+                    if (failed) {
+                        s_Failures[c.m_Kind] += s_Failures[c.m_Kind] < 6;
+                        s_RetryAt[c.m_Kind] = now + RetryMs * static_cast<std::uint64_t>(s_Failures[c.m_Kind]);
+                    }
                     if (Log())
-                        Logging.Log("[botw-coop] pijl van de partner : aanmaken van %s mislukt (status %d, %d/3)", Actors[c.m_Kind], status, s_Failures[c.m_Kind]);
+                        Logging.Log("[botw-coop] pijl van de partner : aanmaken van %s %s (status %d), nog een keer over %lu s", Actors[c.m_Kind],
+                            failed ? "mislukt" : "duurt te lang", status, failed ? s_RetryAt[c.m_Kind] / 1000 - now / 1000 : 0ul);
                     RemoveCopy(i);
                 }
                 return;
@@ -588,7 +607,7 @@ namespace coop::arrows {
                 return;     /* even niet in de lijst van het spel : niets op het acteur schrijven */
             float m[12];
             f.m_Path.Matrix(now, m);
-            const bool visible = !f.m_Hit || now - f.m_HitMs < (f.m_Blast ? BlastShowMs : ShowMs[f.m_Kind]);
+            const bool visible = !f.m_Hit || now - f.m_HitMs < ShowMs[f.m_Kind];
             if (visible)
                 coop::game::SetActorMtx(c.m_Actor, m);
             else
@@ -612,8 +631,10 @@ namespace coop::arrows {
             if (!f.m_Hit) {
                 /* Een kopie die net gemaakt is, heeft zijn effecten soms nog niet klaar : even opnieuw proberen. */
                 const bool late = now - f.m_HeardMs >= LateMs;
-                if (f.m_Kind == Bomb && !(f.m_Blast = coop::bombs::StartBlast({ m[3], m[7], m[11] })) && !late)
+#ifdef COOP_TEST_KIT
+                if (ByBomb(f.m_Kind, f.m_Number) && !(f.m_Blast = coop::bombs::StartBlast({ m[3], m[7], m[11] }, c.m_Actor)) && !late)
                     return;
+#endif
                 /* Zoals de gloed van de pijl op de boog (weapons.cpp) : op de effectgebruiker van een zichtbare acteur. */
                 if (const auto user = f.m_Blast ? 0 : fx::EffectUser(c.m_Actor); user != 0) {
                     fx::Create(user, Hits[f.m_Kind][0].m_Name, c.m_Hit[0].m_Visual);
@@ -625,9 +646,11 @@ namespace coop::arrows {
                 fx::Stop(c.m_Tail);
                 fx::Stop(c.m_Shoot);
                 int visual = 0, sound = 0;
+                const float at[12] = { 1, 0, 0, m[3] + m[2] * TipReach, 0, 1, 0, m[7] + m[6] * TipReach, 0, 0, 1, m[11] + m[10] * TipReach };
                 for (int i = 0; i < HitEffects; i++)
                     if (const Effect& e = Hits[f.m_Kind][i]; e.m_Name != nullptr && !f.m_Blast) {
                         fx::Emit(c.m_Actor, e.m_Name, i == 0 ? fx::Sound : e.m_Part, c.m_Hit[i]);
+                        fx::Place(c.m_Hit[i], at);
                         visual += c.m_Hit[i].m_Visual.m_Effect != 0;
                         sound += c.m_Hit[i].m_Sound.m_Effect != 0;
                     }
@@ -640,12 +663,14 @@ namespace coop::arrows {
             f.m_HitFrames++;
 #ifdef COOP_TEST_KIT
             if (!f.m_Blast && (f.m_HitFrames == 5 || f.m_HitFrames == 15)) {
-                float at[12];
-                coop::game::GetActorMtx(c.m_Actor, at);
-                Logging.Log("[botw-coop] test pijl : nr.%u %s beeld %d na de inslag : effect leeft %d (delen %d+%d), licht leeft %d (delen %d+%d), plek (%.1f, %.1f, %.1f), schaal %.3f",
-                    f.m_Number, Names[f.m_Kind], f.m_HitFrames, fx::Alive(c.m_Hit[0].m_Visual), Parts(c.m_Hit[0].m_Visual, 0x70), Parts(c.m_Hit[0].m_Visual, 0x88),
-                    fx::Alive(c.m_Head.m_Visual), Parts(c.m_Head.m_Visual, 0x70), Parts(c.m_Head.m_Visual, 0x88), static_cast<double>(at[3]),
-                    static_cast<double>(at[7]), static_cast<double>(at[11]), static_cast<double>(Length({ at[0], at[4], at[8] })));
+                const fx::Handle& hit = c.m_Hit[0].m_Visual;
+                const bool alive = fx::Alive(hit) && coop::game::CanReadMemory(hit.m_Effect + 192, 196);
+                const float* const at = alive ? reinterpret_cast<const float*>(hit.m_Effect + 192) : nullptr; /* eigen matrix van het effect */
+                Logging.Log("[botw-coop] test pijl : nr.%u %s beeld %d na de inslag : effect leeft %d (delen %d+%d), vast %d op (%.1f, %.1f, %.1f), licht leeft %d (delen %d+%d)",
+                    f.m_Number, Names[f.m_Kind], f.m_HitFrames, alive, Parts(hit, 0x70), Parts(hit, 0x88),
+                    alive ? (*reinterpret_cast<const std::uint32_t*>(hit.m_Effect + 384) & 8) != 0 : 0, alive ? static_cast<double>(at[3]) : 0.0,
+                    alive ? static_cast<double>(at[7]) : 0.0, alive ? static_cast<double>(at[11]) : 0.0, fx::Alive(c.m_Head.m_Visual),
+                    Parts(c.m_Head.m_Visual, 0x70), Parts(c.m_Head.m_Visual, 0x88));
             }
 #endif
             /* Het licht aan de punt blijft branden zolang de pijl er staat : dat volgt de acteur en is altijd te zien. */
@@ -659,11 +684,13 @@ namespace coop::arrows {
                 EndFlight(f, now);
         }
 
-        /* Bommen voor de inslag van zijn bompijlen klaarzetten ; vliegt er een, dan wachten ze daar vlak onder. */
+#ifdef COOP_TEST_KIT
+        /* Manier 2 : bommen klaarzetten vanaf de eerste bompijl die erom vraagt ; vliegt er een, dan wachten ze daar vlak onder. */
         void PrepareBlasts(const float (&player)[3], std::uint64_t now) {
             float at[3] = { player[0], player[1] - ParkDepth, player[2] };
             for (const Flight& f : s_Flights)
-                if (f.m_Used && f.m_Kind == Bomb && !f.m_Hit) {
+                if (f.m_Used && !f.m_Hit && ByBomb(f.m_Kind, f.m_Number)) {
+                    s_BlastMs = now;
                     float m[12];
                     f.m_Path.Matrix(now, m);
                     at[0] = m[3];
@@ -671,16 +698,18 @@ namespace coop::arrows {
                     at[2] = m[11];
                     break;
                 }
-            const std::uint32_t need = Wanted(Bomb, now) ? s_WantCount[Bomb] + 1 : 0;
-            coop::bombs::PrepareBlasts(static_cast<int>(need < MaxBlasts ? need : MaxBlasts), at);
+            coop::bombs::PrepareBlasts(s_BlastMs != 0 && now - s_BlastMs < KeepMs ? static_cast<int>(MaxBlasts) : 0, at);
         }
+#endif
 
         void ShowPartner(const float (&player)[3], const coop::session::SpatialScope& peerStage, std::uint64_t now) {
             Msg m;
             if (peerStage.m_PeerTrack == 0) {
                 while (g_Incoming.Pop(m)) { }
                 Clear(false);
+#ifdef COOP_TEST_KIT
                 coop::bombs::PrepareBlasts(0, player);
+#endif
                 return;
             }
             while (g_Incoming.Pop(m))
@@ -691,7 +720,9 @@ namespace coop::arrows {
             for (int i = 0; i < MaxFlights; i++)
                 ShowFlight(i, now);
             FillPool(player, now);
+#ifdef COOP_TEST_KIT
             PrepareBlasts(player, now);
+#endif
         }
     }
 

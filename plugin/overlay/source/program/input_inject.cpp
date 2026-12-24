@@ -8,9 +8,11 @@
 #include "gear.hpp"
 #include "vehicle.hpp"
 #include "horse.hpp"
+#include "warmth.hpp"
 #include "weapons.hpp"
 #include "transfers.hpp"
 #include "bombs.hpp"
+#include "burning.hpp"
 #include "campfire.hpp"
 #include "fire.hpp"
 #include "ice.hpp"
@@ -23,6 +25,8 @@
 #include "torches.hpp"
 #include "give_count.hpp"
 #include "gyro.hpp"
+#include "gesture.hpp"
+#include "host_wait.hpp"
 #include "switch_ai.hpp"
 #include "champion_fx.hpp"
 
@@ -49,6 +53,8 @@
 #include "remote_actor.hpp"
 #include "session.hpp"
 #include "world_sync.hpp"
+#include "moon_sync.hpp"
+#include "sky_sync.hpp"
 #include "ruta_telemetry.hpp"
 #ifdef COOP_REMOTE_PAD
 #include "remote_pad_aim.hpp"
@@ -312,8 +318,10 @@ namespace coop::input_inject {
 #endif
                 COOP_PART(Start);
                 coop::anim_state::OnFrame();
+                coop::gesture::OnFrame();
                 COOP_PART(Anim);
                 coop::notify::OnFrame();
+                coop::host_wait::OnFrame();
                 COOP_PART(Notify);
                 coop::warp::OnFrame();
                 COOP_PART(Warp);
@@ -333,6 +341,8 @@ namespace coop::input_inject {
                 coop::fire::OnFrame();
                 coop::arrows::OnFrame();
                 coop::campfire::OnFrame();
+                coop::burning::OnFrame();
+                coop::warmth::OnFrame();
                 COOP_PART(Fire);
                 coop::ice::OnFrame();
                 COOP_PART(Ice);
@@ -359,6 +369,8 @@ namespace coop::input_inject {
                 coop::partner_ui::OnFrame();
                 COOP_PART(Remote);
                 coop::world_sync::OnFrame();
+                coop::moon_sync::OnFrame();
+                coop::sky_sync::OnFrame();
                 COOP_PART(World);
                 coop::flags::OnFrame();
                 COOP_PART(Flags);
@@ -457,9 +469,24 @@ namespace coop::input_inject {
             if (states != nullptr && count > 0) {
                 static coop::session::RemotePadCommand s_LastPad;
                 coop::session::g_RemotePad.Read(s_LastPad);
-                const auto command = s_LastPad;
+                auto command = s_LastPad;
                 static RemotePadAim s_Aim;
                 const auto nowMs = coop::clock::NowMs();
+                /* Bij 5 tot 10 beelden per seconde kan een korte druk voorbij zijn voor het spel de controller leest (23-12-2026) :
+                   vanaf de eerste lezing telt hij nog minstens 50 ms, dus altijd een beeld. */
+                if ((states[0].m_Attributes & 1) != 0) {
+                    static std::uint64_t s_ReadSequence = 0, s_ReadUntil = 0;
+                    static int s_ReadLogs = 0;
+                    if (s_ReadSequence != command.sequence) {
+                        s_ReadSequence = command.sequence;
+                        s_ReadUntil = nowMs + 50;
+                        if (command.buttons != 0 && s_ReadLogs++ < 200)
+                            Logging.Log("[botw-coop] pad : knoppen %lx, stick %d %d gelezen (stijl %s, %s)", static_cast<unsigned long>(command.buttons),
+                                command.x, command.y, style, nowMs < command.until ? "op tijd" : "te laat, toch een beeld ingedrukt");
+                    }
+                    if (command.until < s_ReadUntil)
+                        command.until = s_ReadUntil;
+                }
                 const auto input = (states[0].m_Attributes & 1) != 0
                     ? s_Aim.Apply(nowMs, command.buttons, command.until)
                     : RemotePadAim::Input{0, false};
@@ -796,6 +823,12 @@ namespace coop::input_inject {
 #endif
             }
 #endif
+            /* De host is weg (host_wait.hpp) : geen knoppen, of alleen het open menu sluiten (B, + en -). */
+            if (const auto pads = coop::host_wait::g_Pads.load(std::memory_order_relaxed); pads != coop::host_wait::Pads::Free)
+                for (int i = 0; states != nullptr && i < count; i++) {
+                    states[i].m_Buttons &= pads == coop::host_wait::Pads::MenuOnly ? 0xC02u : 0u;
+                    states[i].m_StickLX = states[i].m_StickLY = states[i].m_StickRX = states[i].m_StickRY = 0;
+                }
             /* Teleportation : maintien du clic du stick gauche, retenu du jeu pendant le maintien. */
             /* Decision prise une fois, sur l'etat le plus recent (indice 0 de GetNpadStates),
                puis appliquee au bit du stick gauche de tous les etats rendus. */

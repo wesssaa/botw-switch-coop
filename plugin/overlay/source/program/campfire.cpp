@@ -1,8 +1,10 @@
 #include "campfire.hpp"
 
+#include "clock.hpp"
 #include "config.hpp"
 #include "game.hpp"
 #include "log_budget.hpp"
+#include "weapons.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -20,11 +22,18 @@ namespace coop::campfire {
         constexpr std::uint64_t SettleFrames = 30;  /* hout moet eerst liggen ; ook : kopie pas daarna aansteken */
         constexpr std::uint64_t GoneFrames = 30;    /* zo lang uit de lijst = echt weg (een meting kan een beeld missen) */
         constexpr std::uint64_t ForeignFrames = 1800;
-        constexpr float         SameSpot = 1.0f;    /* m : losgelaten kopie van hetzelfde vuur */
+        constexpr float         SameSpot = 1.0f;    /* m : hetzelfde vuur */
+        constexpr std::uint64_t AdoptFrames = 150;  /* ~5 s van niemand : dan is het van ons */
+        constexpr int           AskScans = 3;       /* zo lang anders dan bij de maker voor wij het vragen */
+        constexpr std::uint64_t AskEvery = 150;
+        constexpr int           MaxAsks = 4;
         constexpr std::uint64_t StaleFrames = 150;  /* ~5 s niets gehoord */
         constexpr std::uint64_t RequestTimeout = 600;
         constexpr std::uint64_t RetryEvery = 45;
         constexpr int           MaxTries = 3;
+        constexpr float         FlameReach = 1.0f;  /* m : hart van het hout tot het hart van de vlam */
+        constexpr int           WarmScans = 4;      /* ~0,8 s (ScanEvery) */
+        constexpr int           WarmPause = 50;     /* ~10 s : dooft het meteen weer door regen, dan niet blijven aansteken */
 
         struct Own {
             std::uintptr_t m_Actor = 0;
@@ -34,6 +43,8 @@ namespace coop::campfire {
             float          m_Pos[3] = {};
             std::uint64_t  m_Since = 0;
             std::uint64_t  m_SeenAt = 0;
+            std::uint64_t  m_AskMs = 0;   /* laatst uitgevoerde vraag van de ander */
+            int            m_Warm = 0;    /* metingen achter elkaar in een vlam van de partner ; onder 0 : even wachten */
         };
         Own s_Own[Slots];
         std::uint32_t s_NextSerial = 1;
@@ -50,6 +61,9 @@ namespace coop::campfire {
             std::uint64_t  m_LastTry = 0;
             int            m_Tries = 0;
             bool           m_Lit = false; /* bij de maker brandend overgenomen */
+            bool           m_Agreed = false; /* was hier al eens gelijk aan de maker : een verschil komt dan van deze kant */
+            int            m_Differs = 0, m_Asks = 0;
+            std::uint64_t  m_AskedAt = 0;
         };
         Copy s_Copies[Slots];
         coop::game::ActorHandle s_Handles[Slots]; /* het spel schrijft hierin tot de acteur klaar is */
@@ -63,9 +77,19 @@ namespace coop::campfire {
             std::uintptr_t m_Actor = 0;
             std::uint32_t  m_Id = 0;
             std::uint64_t  m_SeenAt = 0;
+            std::uint64_t  m_FreeAt = 0; /* sinds wanneer geen maker meer */
             float          m_Pos[3] = {};
         };
         Foreign s_Foreign[32];
+
+        /* Hout dat hier ligt en geen kopie is, ook te ver om te melden. */
+        struct Wood {
+            std::uintptr_t m_Actor = 0;
+            std::uint64_t  m_SeenAt = 0;
+            float          m_Pos[3] = {};
+        };
+        Wood s_Wood[16];
+        int  s_WoodCount = 0;
 
         std::uint64_t s_Frames = 0, s_Revision = 0;
         float s_PlayerPos[3] = {};
@@ -118,11 +142,29 @@ namespace coop::campfire {
                         f.m_Id = id; /* vlak na het maken is er soms nog geen volgnummer (leftovers.hpp) */
                     f.m_SeenAt = s_Frames;
                     std::memcpy(f.m_Pos, info.m_Pos, sizeof(f.m_Pos));
-                    return false;
+                    if (InUse(info.m_Actor)) {
+                        f.m_FreeAt = 0;
+                        return false;
+                    }
+                    if (f.m_FreeAt == 0)
+                        f.m_FreeAt = s_Frames;
+                    if (s_Frames - f.m_FreeAt <= AdoptFrames || AnyRequested()
+                        || Dist2(info.m_Pos, s_PlayerPos) > OwnRadius * OwnRadius)
+                        return false;
+                    f = Foreign {};
+                    if (Log())
+                        Logging.Log("[botw-coop] kampvuur : de maker meldt zijn hout niet meer, wij nemen het over");
+                    break;
                 }
             if (info.m_Name == nullptr || info.m_HashId != 0 || std::strcmp(info.m_Name, WoodActor) != 0
                 || coop::game::GetActorState(info.m_Actor) != 1)
                 return false;
+            if (s_WoodCount < static_cast<int>(sizeof(s_Wood) / sizeof(s_Wood[0]))) {
+                Wood& w = s_Wood[s_WoodCount++];
+                w.m_Actor = info.m_Actor;
+                w.m_SeenAt = s_Frames;
+                std::memcpy(w.m_Pos, info.m_Pos, sizeof(w.m_Pos));
+            }
             Own* own = nullptr;
             for (Own& o : s_Own)
                 if (o.m_Actor == info.m_Actor && (o.m_Id == id || id == 0))
@@ -151,11 +193,42 @@ namespace coop::campfire {
             const int burning = coop::game::GetActorBurning(info.m_Actor);
             if (burning >= 0)
                 own->m_State = burning == 1 ? State_Burning : State_Placed;
+            /* De fakkel van de partner steekt in zijn wereld alleen zijn kopie van ons hout aan : hier dus ook. */
+            if (own->m_Warm < 0)
+                own->m_Warm++;
+            else if (burning != 0 || coop::weapons::RemoteFlameNear(info.m_Pos, FlameReach) == 0)
+                own->m_Warm = 0;
+            else if (++own->m_Warm >= WarmScans) {
+                own->m_Warm = -WarmPause;
+                const bool ok = coop::game::SetSwitchTorchFire(info.m_Actor, true);
+                if (Log())
+                    Logging.Log("[botw-coop] kampvuur : ons hout nr.%u aan de vlam van de partner %s", own->m_Serial, ok ? "aangestoken" : "NIET GELUKT");
+            }
             return false;
         }
 
+        /* De ander stak zijn kopie van ons hout aan, of ze doofde bij hem. Alleen vlak na een meting : de acteur is er dan. */
+        void ServeAsk(int s) {
+            Own& o = s_Own[s];
+            Ask ask;
+            if (!g_AskIncoming[s].TryLoad(ask) || ask.m_Serial != o.m_Serial || ask.m_TimeMs == o.m_AskMs
+                || ask.m_Scope.m_StageRevision != s_Revision || coop::clock::NowMs() - ask.m_TimeMs > AskLifetimeMs)
+                return;
+            o.m_AskMs = ask.m_TimeMs;
+            if (ask.m_Lit == (o.m_State == State_Burning))
+                return;
+            const bool ok = coop::game::SetSwitchTorchFire(o.m_Actor, ask.m_Lit);
+            if (Log())
+                Logging.Log("[botw-coop] kampvuur : de partner %s ons hout nr.%u%s", ask.m_Lit ? "stak zijn kopie aan, hier ook" : "zag zijn kopie doven, hier ook",
+                    o.m_Serial, ok ? "" : " NIET GELUKT");
+        }
+
         void ScanLocal() {
+            s_WoodCount = 0;
             coop::game::ForEachListedActor(OnScan, nullptr);
+            for (int s = 0; s < Slots; s++)
+                if (s_Own[s].m_Actor != 0 && s_Own[s].m_SeenAt == s_Frames)
+                    ServeAsk(s);
             for (Foreign& f : s_Foreign)
                 if (f.m_Actor != 0 && s_Frames - f.m_SeenAt > ForeignFrames)
                     f = Foreign {};
@@ -196,15 +269,30 @@ namespace coop::campfire {
             s_Copies[s] = Copy {};
         }
 
-        void UpdateFlame(Copy& c, const Fire& want) {
+        void UpdateFlame(int s, Copy& c, const Fire& want) {
             if (s_Frames - c.m_Since < SettleFrames || coop::game::GetActorState(c.m_Actor) != 1)
                 return;
             const int burning = coop::game::GetActorBurning(c.m_Actor);
             if (burning < 0)
                 return;
             const bool lit = want.m_State == State_Burning;
-            if (lit == c.m_Lit)
-                return; /* al overgenomen ; dooft ze hier door regen, dan blijft ze uit */
+            if (lit == c.m_Lit) { /* al overgenomen ; daarna hier veranderd : de maker vragen */
+                if ((burning == 1) == lit) {
+                    c.m_Agreed = true;
+                    c.m_Differs = c.m_Asks = 0;
+                } else if (c.m_Agreed && ++c.m_Differs >= AskScans && c.m_Asks < MaxAsks
+                    && (c.m_AskedAt == 0 || s_Frames - c.m_AskedAt >= AskEvery)) {
+                    c.m_Asks++;
+                    c.m_AskedAt = s_Frames;
+                    g_AskOutgoing[s].Store({ c.m_Scope, coop::clock::NowMs(), c.m_Serial, coop::session::g_Remote.Id(), burning == 1 });
+                    if (Log())
+                        Logging.Log("[botw-coop] kampvuur : hout nr.%u van de partner %s hier, aan hem gevraagd", c.m_Serial,
+                            burning == 1 ? "vat vlam" : "dooft");
+                }
+                return;
+            }
+            c.m_Agreed = false;
+            c.m_Differs = c.m_Asks = 0;
             if ((burning == 1) == lit || c.m_Tries >= MaxTries) {
                 if (Log())
                     Logging.Log("[botw-coop] kampvuur : hout nr.%u van de partner %s%s", c.m_Serial, lit ? "brandt" : "is uit",
@@ -221,6 +309,39 @@ namespace coop::campfire {
             coop::game::SetSwitchTorchFire(c.m_Actor, lit);
         }
 
+        /* Dit hout, dat hier al ligt, is voortaan de kopie van want. */
+        void Take(Copy& c, std::uintptr_t actor, std::uint64_t seenAt, const Fire& want, const coop::session::SpatialScope& peerStage) {
+            c.m_Scope = peerStage;
+            c.m_State = CopyState::Alive;
+            c.m_Serial = want.m_Serial;
+            c.m_Actor = actor;
+            c.m_Since = s_Frames;
+            c.m_SeenAt = seenAt;
+            c.m_Lit = want.m_State != State_Burning; /* eerst gelijk maken aan de maker */
+        }
+
+        /* Ligt er hier al hout van onszelf op die plek ? true : klaar, geen nieuwe kopie maken. */
+        bool TakeOwnWood(Copy& c, const Fire& want, const coop::session::SpatialScope& peerStage) {
+            for (int i = 0; i < s_WoodCount; i++) {
+                const Wood& w = s_Wood[i];
+                if (s_Frames - w.m_SeenAt > ScanEvery || Dist2(w.m_Pos, want.m_Pos) >= SameSpot * SameSpot || InUse(w.m_Actor))
+                    continue;
+                for (int k = 0; k < Slots; k++)
+                    if (s_Own[k].m_Actor == w.m_Actor) {
+                        if (coop::session::g_LocalId < coop::session::g_Remote.Id())
+                            return true; /* wij houden het, hij laat het zijne los */
+                        s_Own[k] = Own {};
+                        g_Local[k].Store({});
+                    }
+                Remember(w.m_Actor);
+                Take(c, w.m_Actor, w.m_SeenAt, want, peerStage);
+                if (Log())
+                    Logging.Log("[botw-coop] kampvuur : hout nr.%u van de partner lag hier al", want.m_Serial);
+                return true;
+            }
+            return false;
+        }
+
         void ApplyRemote(int s, const coop::session::SpatialScope& peerStage) {
             Copy& c = s_Copies[s];
             if (Fire fresh; g_Remote[s].TryLoad(fresh))
@@ -234,7 +355,7 @@ namespace coop::campfire {
             const bool known = want.m_Serial != 0 && want.m_Scope.Matches(peerStage) && s_RemoteAt[s] != 0
                 && s_Frames - s_RemoteAt[s] <= StaleFrames;
             if (c.m_State != CopyState::None && (!c.m_Scope.Matches(peerStage) || (known && c.m_Serial != want.m_Serial)
-                    || (!known && c.m_State == CopyState::Requested)))
+                    || (!known && c.m_State != CopyState::Dead)))
                 Release(s);
             if (!known)
                 return;
@@ -257,14 +378,11 @@ namespace coop::campfire {
                     for (const Foreign& f : s_Foreign)
                         if (f.m_Actor != 0 && s_Frames - f.m_SeenAt <= ScanEvery && Dist2(f.m_Pos, want.m_Pos) < SameSpot * SameSpot
                             && !InUse(f.m_Actor)) {
-                            c.m_Scope = peerStage;
-                            c.m_State = CopyState::Alive;
-                            c.m_Serial = want.m_Serial;
-                            c.m_Actor = f.m_Actor;
-                            c.m_Since = s_Frames;
-                            c.m_SeenAt = f.m_SeenAt;
+                            Take(c, f.m_Actor, f.m_SeenAt, want, peerStage);
                             return;
                         }
+                    if (TakeOwnWood(c, want, peerStage))
+                        return;
                     s_Handles[s] = coop::game::ActorHandle {};
                     if (!coop::game::RequestCreateActor(WoodActor, want.m_Pos, s_Handles[s]))
                         return;
@@ -297,7 +415,7 @@ namespace coop::campfire {
                 }
                 case CopyState::Alive:
                     if (s_Frames == c.m_SeenAt)
-                        UpdateFlame(c, want);
+                        UpdateFlame(s, c, want);
                     else if (s_Frames - c.m_SeenAt > GoneFrames)
                         c.m_State = CopyState::Dead; /* hier opgebrand of ontladen : niet opnieuw maken */
                     return;
@@ -322,6 +440,7 @@ namespace coop::campfire {
             }
             for (Foreign& f : s_Foreign)
                 f = Foreign {};
+            s_WoodCount = 0;
             return;
         }
         coop::game::PlayerState st;

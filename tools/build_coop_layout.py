@@ -488,6 +488,9 @@ MINIMAP_TEXT = dict(
     font=(24.0, 30.0), chars=24, text_id="@T_CDst_00", left=False,
     mat=("blyt/PaMapLocationName_00.bflyt", "T_Name_00", (0, 0, 0, 255), (255, 255, 255, 255)))
 
+# Kleur per speler, zoals in plugin/overlay/source/program/players.hpp (Colors) ; tools/test_player_colors.py vergelijkt ze.
+PLAYER_COLORS = {1: (0x4a, 0x9e, 0xff, 255), 2: (0xff, 0x4a, 0x42, 255), 3: (0x4a, 0xd7, 0x60, 255), 4: (0xff, 0xd9, 0x2e, 255)}
+
 TEXTS = [
     # Pauzemenu : onderaan links, naast de knoppen van het spel (Pa_Guide_* staan rechts, x > -110).
     dict(file="blyt/PauseMenuInfo_00.bflyt", src="T_Rupee_00", new="T_CoopPartner_00", parent="N_TitleBarDown_00",
@@ -504,6 +507,15 @@ TEXTS = [
     # balk, dus zelfde plek, grootte en in- en uitvliegen. Bij vijanden blijft het vak leeg (partner_ui.cpp, UpdateNames).
     dict(MINIMAP_TEXT, file="blyt/PaEnemyGauge_00.bflyt", new="T_CoopName_00", parent="N_Gauge_00", pos=(0.0, 28.0),
          text_id="@T_CNam_00"),
+    # Nummer van die speler in zijn kleur, links van de balk. Een vak per nummer, elk met zijn eigen kleur : de mod vult er een.
+    *(dict(MINIMAP_TEXT, file="blyt/PaEnemyGauge_00.bflyt", new=f"T_CoopNr{n}_00", parent="N_Gauge_00", pos=(-58.0, 5.0), left=True,
+           size=(48.0, 36.0), chars=4, text_id=f"@T_CNr{n}_00", mat=(*MINIMAP_TEXT["mat"][:3], color))
+      for n, color in PLAYER_COLORS.items()),
+    # Wie er meespelen, helemaal onderaan links : "P1: naam" in zijn kleur. Onder de plaatsnaam (y -276), de knoppenhulp en het
+    # teken van de meesterstand (y -318) ; hetzelfde scherm als de levensbalken en de uithoudingsmeter.
+    *(dict(MINIMAP_TEXT, file="blyt/MainScreen3D_00.bflyt", new=f"T_CoopPl{n}_00", parent="RootPane", pos=(-608.0 + 112.0 * (n - 1), -345.0),
+           left=True, size=(200.0, 36.0), scale=(0.55, 0.55), text_id=f"@T_CPl{n}_00", mat=(*MINIMAP_TEXT["mat"][:3], color))
+      for n, color in PLAYER_COLORS.items()),
 ]
 
 

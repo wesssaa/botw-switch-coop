@@ -22,8 +22,11 @@ static class Theme
     public static readonly Color Warn = Color.FromArgb(0xF2, 0xC2, 0x5A);
     public static readonly Color Danger = Color.FromArgb(0xE0, 0x70, 0x5F);
 
+    /// <summary>Test (--render-test --scale): tekenen alsof Windows op een andere schaal staat. In normaal gebruik 1.</summary>
+    public static float TestZoom = 1;
+
     public static Font Font(float size, FontStyle style = FontStyle.Regular, bool semibold = false) =>
-        new(semibold ? "Segoe UI Semibold" : "Segoe UI", size, style, GraphicsUnit.Point);
+        new(semibold ? "Segoe UI Semibold" : "Segoe UI", size * TestZoom, style, GraphicsUnit.Point);
 
     // Per lettertype één keer nagaan of het bestaat (vroeger: de lijst van alle geïnstalleerde lettertypen bij het
     // opstarten, dat kostte tientallen ms op een pc met veel lettertypen).
@@ -57,7 +60,7 @@ static class Theme
     {
         var name = "Bahnschrift" + (bold ? " SemiBold" : "") + (condensed ? " Condensed" : "");
         if (IsInstalled(name))
-            return new Font(name, size, FontStyle.Regular, GraphicsUnit.Point);
+            return new Font(name, size * TestZoom, FontStyle.Regular, GraphicsUnit.Point);
         return Font(size, bold ? FontStyle.Bold : FontStyle.Regular);
     }
 
@@ -99,6 +102,56 @@ static class Theme
         }
     }
 
+    /// <summary>
+    /// Venster onzichtbaar maken terwijl Windows het wel gewoon tekent (DWMWA_CLOAK), of weer zichtbaar. Onwaar = kan hier niet.
+    /// </summary>
+    public static bool Cloak(IntPtr hwnd, bool on)
+    {
+        try
+        {
+            int value = on ? 1 : 0;
+            return DwmSetWindowAttribute(hwnd, 13, ref value, sizeof(int)) >= 0;
+        }
+        catch (Exception)
+        {
+            return false;   // geen DWM
+        }
+    }
+
+    /// <summary>Ronde hoeken zoals gewone vensters (Windows 11; ignore ailleurs).</summary>
+    public static void RoundCorners(IntPtr hwnd)
+    {
+        try
+        {
+            int round = 2;
+            DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
+        }
+        catch (Exception)
+        {
+            // geen DWM
+        }
+    }
+
+    /// <summary>Wachten tot wat er getekend is ook echt bij Windows is aangekomen.</summary>
+    public static void Flush()
+    {
+        try
+        {
+            GdiFlush();
+            DwmFlush();
+        }
+        catch (Exception)
+        {
+            // geen DWM
+        }
+    }
+
+    [DllImport("gdi32.dll")]
+    static extern bool GdiFlush();
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmFlush();
+
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 }
@@ -123,6 +176,8 @@ sealed class FlatButton : Painted
     public Joins Join = Joins.None;
     public bool Selected;
     public float Radius = 8;
+    /// <summary>Knop van een uitklapdeel (FoldOut): pijltje omlaag (dicht) of omhoog (open). Null = gewone knop.</summary>
+    public bool? Unfolded;
     bool _hover, _down;
 
     public FlatButton()
@@ -214,7 +269,17 @@ sealed class FlatButton : Painted
             using var mark = new SolidBrush(Enabled ? Theme.Sheikah : Color.FromArgb(90, Theme.Sheikah));
             g.FillRectangle(mark, Width * 0.5f - Width * 0.18f, Height - 4f, Width * 0.36f, 3f);
         }
-        TextRenderer.DrawText(g, Text, Font, ClientRectangle, text,
+        var label = ClientRectangle;
+        if (Unfolded is { } open)
+        {
+            // Tekst en pijltje samen in het midden.
+            float k = Height / 34f, a = 4.5f * k, b = (open ? -2.3f : 2.3f) * k, mid = Height / 2f + 0.5f * k;
+            label.Width -= (int)(20 * k);
+            var x = (label.Width + TextRenderer.MeasureText(g, Text, Font).Width) / 2f + 7 * k;
+            using var chevron = new Pen(text, 1.7f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLines(chevron, new[] { new PointF(x - a, mid - b), new PointF(x, mid + b), new PointF(x + a, mid - b) });
+        }
+        TextRenderer.DrawText(g, Text, Font, label, text,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues)
         {
@@ -522,6 +587,9 @@ sealed class Hero : Painted
 
     float K => DeviceDpi / 96f;
 
+    /// <summary>Het icoon komt zo: de titel staat dan al op zijn plek.</summary>
+    public bool KeepIconPlace;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -549,6 +617,8 @@ sealed class Hero : Painted
         float k = K;
         float pad = 28 * k;
         float textX = pad;
+        if (_icon == null && KeepIconPlace)
+            textX += (84 + 20) * k;
         if (_icon != null)
         {
             var size = 84 * k;
@@ -1242,7 +1312,7 @@ sealed class BigCheck : CheckBox
         CheckedChanged += (_, _) => Invalidate();
     }
 
-    float Scale => DeviceDpi / 96f;
+    float Scale => DeviceDpi / 96f * Theme.TestZoom;
     static string On => L.T("AAN", "ON");
     static string Off => L.T("UIT", "OFF");
     string Full => $"{Label}:  {(Checked ? On : Off)}";

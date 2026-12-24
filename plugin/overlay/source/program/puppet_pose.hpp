@@ -23,19 +23,47 @@ namespace coop::puppet_pose {
         std::uint8_t m_State = Ground;
         std::uint8_t m_Hold = HoldNone;
         std::uint8_t m_Melee = HoldNone;  /* laatste wapen in de hand (HoldSword..HoldSpear) */
+        bool m_Burning = false;           /* het wapen in zijn hand brandt (fakkel, houten knuppel) */
         bool m_Shot = false;              /* net geschoten */
         bool m_Drawing = false;           /* boog net gespannen, ook als de stand dat nog niet zegt */
+        bool m_Loading = false;           /* pakt een nieuwe pijl */
         float m_Flat = 0.0f, m_Vy = 0.0f;
         float m_Forward = 0.0f, m_Left = 0.0f; /* beweging t.o.v. zijn kijkrichting (alleen de verhouding telt) */
+        int m_Lean = 0;                   /* draait : 1 naar links, -1 naar rechts (Lean) */
+        int m_Curve = 0;                  /* idem voor wie rent (Curve) : pas bij een echte bocht */
+        int m_Slope = 0;                  /* loopt een helling op (1) of af (-1) (Slope) */
+        int m_Rise = 0;                   /* Magnesis : het voorwerp hangt hoog (1) of laag (-1) (Rise) */
     };
+
+    constexpr bool Same(const char* a, const char* b) {
+        while (*a != '\0' && *a == *b)
+            a++, b++;
+        return *a == *b;
+    }
+
+    constexpr float Abs(float v) { return v < 0.0f ? -v : v; }
+
+    /*
+     * Bocht en helling hebben een ruimere grens om eruit te gaan dan om erin te komen : anders wisselt de pop bij elke kleine
+     * stuurbeweging of hobbel van reeks. turn in rad/s, links positief. Grenzen zijn een keuze.
+     */
+    constexpr int Hysteresis(int before, float v, float in, float out) {
+        return v > (before > 0 ? out : in) ? 1 : v < -(before < 0 ? out : in) ? -1 : 0;
+    }
+    constexpr int Lean(int before, float turn) { return Hysteresis(before, turn, 0.45f, 0.2f); }
+    constexpr int Curve(int before, float turn) { return Hysteresis(before, turn, 1.2f, 0.6f); }
+    constexpr int Slope(int before, float flat, float vy) {
+        return flat < 0.8f || Abs(vy) > 1.6f * flat ? 0 : Hysteresis(before, vy / flat, 0.45f, 0.3f); /* steiler : hij springt of valt */
+    }
+
+    /* Hoe steil hij naar zijn Magnesis-voorwerp wijst (sinus van de hoek). */
+    constexpr int Rise(int before, float up) { return Hysteresis(before, up, 0.4f, 0.25f); }
 
     struct Pose {
         const char* m_Base = nullptr;
         const char* m_Mid = "";
         const char* m_Tail = "";
     };
-
-    constexpr float Abs(float v) { return v < 0.0f ? -v : v; }
 
     constexpr const char* HoldTail(std::uint8_t hold) {
         switch (hold) {
@@ -45,6 +73,14 @@ namespace coop::puppet_pose {
             case HoldBow: return "_B";
             default: return "";
         }
+    }
+    /* Gewoon staan, lopen en sluipen : een brandende fakkel gaat omhoog. Een brandend tweehandig wapen of speer ook, maar daar zijn
+       geen bochten, hellingen en opzij van. */
+    constexpr bool BigTorch(const Input& in) { return in.m_Burning && (in.m_Hold == HoldLsword || in.m_Hold == HoldSpear); }
+    constexpr const char* HeldTail(const Input& in, bool ahead = true) {
+        if (ahead && BigTorch(in))
+            return in.m_Hold == HoldLsword ? "_FL" : "_FP";
+        return in.m_Burning && in.m_Hold == HoldSword ? "_F" : HoldTail(in.m_Hold);
     }
     /* Zonder bekend wapen : zwaard. */
     constexpr const char* MeleeTail(std::uint8_t melee) { return melee == HoldLsword ? "_L" : melee == HoldSpear ? "_P" : "_S"; }
@@ -58,6 +94,10 @@ namespace coop::puppet_pose {
             return in.m_Left > 0.0f ? (fast ? "RL" : "WL") : (fast ? "RR" : "WR");
         return in.m_Forward < 0.0f ? (fast ? "RB" : "WB") : (fast ? "RF" : "WF");
     }
+    /* Idem, en op de plek draaien : anders gleden zijn voeten rond. */
+    constexpr const char* TurningLegs(const Input& in) {
+        return in.m_Flat >= Still ? AimedLegs(in) : in.m_Lean > 0 ? "TL" : in.m_Lean < 0 ? "TR" : "";
+    }
     /* Benen die gewoon vooruit lopen (dragen, fluiten, verrekijker, eenmalige bewegingen). */
     constexpr const char* PlainLegs(float flat) { return flat < Still ? "" : flat < WalkMax ? "Walk" : "Run"; }
 
@@ -70,22 +110,18 @@ namespace coop::puppet_pose {
     constexpr bool Riding(std::uint8_t state) { return state == Horse || state == Bike || state == Wheelie; }
     /* Hangt, zwemt, zweeft, valt of surft : een wankel van een staande Link past daar niet. */
     constexpr bool OffFeet(std::uint8_t state) {
-        return (state >= Climb && state <= Surf) || (state >= SurfAir && state <= LadderWait) || state == Waterfall || state == SandSeal;
+        return (state >= Climb && state <= Surf) || (state >= SurfAir && state <= LadderWait) || state == Waterfall || state == SandSeal || state == TreeTop
+            || state == ZoraRide;
     }
 
     /* Houding zonder keuze op de snelheid : dezelfde naam als de stand. */
     constexpr const char* FixedSequence(std::uint8_t state) {
-        switch (state) {
+        switch (state) { /* zweven, zwemmen, surfen, de zandrob en de wheelie : eerst Choose */
             case ClimbWait: return "ClimbWait";
-            case Swim: return "Swim";
             case SwimWait: return "SwimWait";
             case SwimDash: return "SwimDash";
-            case Glide: return "Glide";
             case Fall: return "Fall";
-            case Surf: return "Surf";
-            case Wheelie: return "BikeWheelie";
             case Slide: return "Slide";
-            case SurfAir: return "SurfAir";
             case LadderDown: return "LadderDown";
             case LadderWait: return "LadderWait";
             case Push: return "Push";
@@ -102,39 +138,125 @@ namespace coop::puppet_pose {
             case PadPicture: return "PadPicture";
             case PadSet: return "PadSet";
             case Waterfall: return "Waterfall";
-            case SandSeal: return "Seal";
+            case TreeTop: return "TreeTop";
+            case ZoraRide: return "ZoraRide";
+            case SitFire: return "Sit";
             default: return nullptr;
         }
     }
+
+    constexpr const char* Side(int lean) { return lean > 0 ? "L" : lean < 0 ? "R" : ""; }
+
+    /* Motor zonder iets in het bovenlijf : bochten, omdraaien op de plek, slip, schuin glijden, gas geven. */
+    constexpr Pose BikePose(const Input& in) {
+        if (in.m_Hold == HoldRideDrift)
+            return { "BikeDrift", in.m_Lean < 0 ? "R" : "L" };
+        if (in.m_Hold == HoldRideSlide)
+            return { "BikeSlide", Side(in.m_Lean) };
+        if (in.m_Hold == HoldRideBoost && in.m_Flat < 2.0f)
+            return { "BikeBoost" };
+        if (in.m_Lean != 0 && in.m_Flat < 2.0f)
+            return { "BikeTurn", Side(in.m_Lean) };
+        return { BikeGait(in.m_Flat), in.m_Flat < 2.0f ? "" : Side(in.m_Lean) };
+    }
+
+    /* Paraglider : de clip volgt waar hij heen gaat t.o.v. zijn lijf (Player_ParashawlGlide.bas). */
+    constexpr Pose GlidePose(const Input& in) {
+        if (in.m_Lean != 0)
+            return { in.m_Lean > 0 ? "GlideL" : "GlideR" };
+        if (in.m_Flat < 1.5f)
+            return { "GlideN" };
+        if (Abs(in.m_Left) > 0.8f)
+            return { in.m_Left > 0.0f ? "GlideL" : "GlideR" };
+        return { in.m_Forward < -0.5f ? "GlideB" : "Glide" };
+    }
+
+    /* Zwemmen : langzaam of snel, met bochten ; met een doel ook achteruit en opzij (Player_SwimMove.bas en SwimAtnMove.bas). */
+    constexpr float SwimFastMin = 1.4f; /* m/s, schatting : het spel kiest op de stick */
+    constexpr Pose SwimPose(const Input& in) {
+        if (in.m_Lean == 0 && in.m_Flat > 0.4f) {
+            if (Abs(in.m_Left) > 0.8f)
+                return { in.m_Left > 0.0f ? "SwimSideL" : "SwimSideR" };
+            if (in.m_Forward < -0.5f)
+                return { "SwimBack" };
+        }
+        return { in.m_Flat < SwimFastMin ? "Swim" : "SwimFast", Side(in.m_Lean) };
+    }
+
+    constexpr float SealFastMin = 13.0f; /* zandrob op topsnelheid ; schatting */
+
+    /* Wand : recht, opzij of schuin. side en vy in m/s. */
+    constexpr const char* ClimbWay(float side, float vy) {
+        if (Abs(side) < 0.15f || Abs(side) < 0.5f * Abs(vy))
+            return vy < -0.1f ? "D" : "";
+        if (Abs(side) > 2.0f * Abs(vy))
+            return side > 0.0f ? "L" : "R";
+        return vy > 0.0f ? (side > 0.0f ? "UL" : "UR") : (side > 0.0f ? "DL" : "DR");
+    }
+
+    /* Rechtop lopen : op een helling eigen clips. */
+    constexpr const char* Uphill(int slope) { return slope > 0 ? "U" : slope < 0 ? "D" : ""; }
 
     constexpr Pose Choose(const Input& in) {
         const std::uint8_t s = in.m_State;
         if (s == Horse || s == Bike) {
             const char* act = in.m_Shot ? "_Shot" : in.m_Hold == HoldRideAim || in.m_Drawing ? "_Aim"
-                : in.m_Hold == HoldRideWhistle ? "_Whistle" : "";
+                : in.m_Hold == HoldRideWhistle ? "_Whistle" : in.m_Hold == HoldRideCharge ? "_Charge" : "";
+            if (in.m_Hold == HoldRideCharge && !in.m_Shot && !in.m_Drawing)
+                return { s == Horse ? HorseGait(in.m_Flat) : BikeGait(in.m_Flat), act, MeleeTail(in.m_Melee) + 1 };
+            if (s == Bike && *act == '\0')
+                return BikePose(in);
             if (s == Horse && *act == '\0' && in.m_Flat >= Still && in.m_Forward < -0.5f)
                 return { "HorseBack" };
+            if (s == Horse && *act == '\0' && in.m_Flat >= Still)
+                return { HorseGait(in.m_Flat), Side(in.m_Lean) };
             return { s == Horse ? HorseGait(in.m_Flat) : BikeGait(in.m_Flat), act };
+        }
+        if (s == Wheelie)
+            return { "BikeWheelie", Side(in.m_Lean) };
+        if (s == Glide)
+            return GlidePose(in);
+        if (s == Swim)
+            return SwimPose(in);
+        if (s == SandSeal)
+            return { in.m_Flat >= SealFastMin ? "SealFast" : "Seal", Side(in.m_Lean) };
+        if (s == Surf || s == SurfAir) {
+            const bool air = s == SurfAir || in.m_Hold == HoldAirAim, aim = in.m_Hold == HoldSurfAim || in.m_Hold == HoldAirAim || in.m_Drawing;
+            if (in.m_Shot || aim)
+                return { air ? "SurfAir" : "Surf", in.m_Shot ? "_Shot" : "_Aim" };
+            return { air ? "SurfAir" : in.m_Lean > 0 ? "SurfL" : in.m_Lean < 0 ? "SurfR" : in.m_Flat < 1.5f ? "SurfN" : "Surf" };
         }
         /* Boog : ook als hij tussen twee berichten al gespannen en geschoten heeft. */
         if (s == SneakAim || (s == Sneak && (in.m_Shot || in.m_Drawing)))
-            return { in.m_Shot ? "SneakShot" : in.m_Flat < 0.3f ? "SneakAim" : "SneakAimWalk" };
+            return { in.m_Shot ? "SneakShot" : in.m_Flat >= 0.3f ? "SneakAimWalk" : in.m_Lean > 0 ? "SneakTurnL" : in.m_Lean < 0 ? "SneakTurnR" : "SneakAim" };
         if (s == Aim || ((in.m_Shot || in.m_Drawing) && (s == Ground || s == Guard || s == Lock || s == Fall))) {
             if (in.m_Hold == HoldAirAim || s == Fall || in.m_Vy < -2.0f)
                 return { in.m_Shot ? "ShotAir" : "AimAir" };
-            return { in.m_Shot ? "Shot" : "Aim", AimedLegs(in) };
+            if (!in.m_Shot && !in.m_Loading)
+                return { "Aim", TurningLegs(in) };
+            return { in.m_Shot ? "Shot" : "Load", AimedLegs(in) };
         }
+        if (s == Slide && in.m_Flat >= Still && in.m_Forward < -0.5f)
+            return { "SlideB" };
+        if (s == Fall && in.m_Hold == HoldRoll)
+            return { "Rolling" };
         if (const char* fixed = FixedSequence(s))
             return { fixed };
         switch (s) {
             case Climb:
-                if (Abs(in.m_Left) * in.m_Flat > Abs(in.m_Vy) && in.m_Flat > 0.15f && Abs(in.m_Left) > 0.5f)
-                    return { in.m_Left > 0.0f ? "ClimbL" : "ClimbR" };
-                return { in.m_Vy < -0.1f ? "ClimbD" : "Climb" };
-            case Guard: return { "Guard", AimedLegs(in) };
-            case RuneReady: return { "Rune", AimedLegs(in) };
-            case RuneMagnesis: return { "Magnesis", AimedLegs(in) };
-            case Lock: return { "Lock", HoldTail(in.m_Hold), AimedLegs(in) };
+                return { "Climb", ClimbWay(in.m_Left * in.m_Flat, in.m_Vy) };
+            case MoveUnsteady: return { "Unsteady", PlainLegs(in.m_Flat) };
+            case Guard: return { "Guard", TurningLegs(in) };
+            case RuneReady: return { "Rune", TurningLegs(in) };
+            case RuneMagnesis:
+                if (in.m_Rise != 0)
+                    return { "Magnesis", in.m_Rise > 0 ? "U" : "D", AimedLegs(in, false) };
+                return { "Magnesis", AimedLegs(in) };
+            case Lock: return { "Lock", HoldTail(in.m_Hold), TurningLegs(in) };
+            case Cooking:
+                if (in.m_Flat < Still)
+                    return { "Cook" };
+                break; /* loopt nog naar de pan */
             case Charging: return { "Charge", MeleeTail(in.m_Melee), AimedLegs(in, false) };
             case ThrowAim: return { "Throw", MeleeTail(in.m_Melee), PlainLegs(in.m_Flat) };
             case Carry: return { "Carry", PlainLegs(in.m_Flat) };
@@ -145,21 +267,67 @@ namespace coop::puppet_pose {
             case Scope: return { "Scope", PlainLegs(in.m_Flat) };
             case Whistle: return { "Whistle", in.m_Flat >= RunMax ? "Dash" : PlainLegs(in.m_Flat) };
             case SneakWhistle: return { "SneakWhistle", in.m_Flat < 0.3f ? "" : "Walk" };
-            case Sneak: return { in.m_Flat < 0.3f ? "SneakWait" : in.m_Flat < SneakWalkMax ? "Sneak" : "SneakRun", HoldTail(in.m_Hold) };
+            case Sneak:
+                if (in.m_Lean == 0 && in.m_Flat >= 0.3f && (in.m_Forward < -0.5f || Abs(in.m_Left) > 0.8f)) /* kijkt naar zijn doel */
+                    return { in.m_Forward < -0.5f ? "SneakBack" : in.m_Left > 0.0f ? "SneakSideL" : "SneakSideR", HeldTail(in, false) };
+                return { in.m_Flat < 0.3f ? "SneakWait" : in.m_Flat < SneakWalkMax ? "Sneak" : "SneakRun", HeldTail(in) };
             default: break;
         }
         if (in.m_Vy < -6.0f)
             return { "Fall" };
-        return { in.m_Flat < Still ? "Wait" : in.m_Flat < WalkMax ? "Walk" : in.m_Flat < RunMax ? "Run" : "Dash", HoldTail(in.m_Hold) };
+        if (in.m_Flat < Still)
+            return { "Wait", HeldTail(in) };
+        if (in.m_Slope == 0 && in.m_Curve != 0 && in.m_Flat >= WalkMax && !BigTorch(in))
+            return { in.m_Flat < RunMax ? "Run" : "Dash", Side(in.m_Curve), HeldTail(in) };
+        return { in.m_Flat < WalkMax ? "Walk" : in.m_Flat < RunMax ? "Run" : "Dash", BigTorch(in) ? "" : Uphill(in.m_Slope), HeldTail(in) };
+    }
+
+    /* Houding met een begin (gaan zitten) die op zijn laatste beeld blijft staan : niet opnieuw starten. */
+    constexpr bool OneWay(const char* s) { return Same(s, "Sit") || Same(s, "Cook"); }
+
+    /* Rent hij in deze reeks (Run, RunL_S, DashU...) ? Niet Rune of RunEnd. */
+    constexpr bool Runs(const char* s) {
+        const char* const rest = s[0] == 'R' && s[1] == 'u' && s[2] == 'n' ? s + 3 : s[0] == 'D' && s[1] == 'a' && s[2] == 's' && s[3] == 'h' ? s + 4 : nullptr;
+        if (rest == nullptr)
+            return false;
+        const char* const tail = *rest == 'L' || *rest == 'R' || *rest == 'U' || *rest == 'D' ? rest + 1 : rest;
+        return *tail == '\0' || *tail == '_';
+    }
+    /* "" of "_S" achter base ; nullptr : een andere reeks. */
+    constexpr const char* TailAfter(const char* s, const char* base) {
+        while (*base != '\0' && *s == *base)
+            s++, base++;
+        return *base == '\0' && (*s == '\0' || *s == '_') ? s : nullptr;
+    }
+    /*
+     * Korte clip tussen twee houdingen (Player_Wait.bas en Player_SquatWait.bas) : uitlopen, rechtop komen, hurken. ran : hij rende net
+     * nog (tussendoor een beeld "Walk" telt niet). left : zijn linkervoet staat voor. Leeg : geen, de houding zelf begint meteen.
+     */
+    constexpr std::uint64_t BetweenMs = 400;
+    constexpr Pose Between(const char* from, const char* to, bool ran, bool left) {
+        const bool up = TailAfter(to, "Wait") != nullptr;
+        const char* tail = up ? TailAfter(to, "Wait") : TailAfter(to, "SneakWait");
+        if (tail == nullptr)
+            return {};
+        if (tail[0] != '\0' && tail[1] == 'F' && tail[2] != '\0')
+            tail = tail[2] == 'L' ? "_L" : "_P"; /* brandend tweehandig wapen of speer */
+        if (up && ran && (Runs(from) || TailAfter(from, "Walk") != nullptr))
+            return { "RunEnd", left ? "L" : "R", tail };
+        if (up && TailAfter(from, "SneakWait") != nullptr)
+            return { "SneakUp", tail };
+        if (!up && TailAfter(from, "Wait") != nullptr)
+            return { "SneakDown", tail };
+        return {};
     }
 
     /* Rijden met een slag : naam bij de gang van het paard of de motor. */
     constexpr const char* RideCut(std::uint8_t melee) { return melee == HoldLsword ? "_CutL" : melee == HoldSpear ? "_CutP" : "_CutS"; }
 
-    constexpr bool Same(const char* a, const char* b) {
-        while (*a != '\0' && *a == *b)
-            a++, b++;
-        return *a == *b;
+    /* Flurry rush : elke volgende slag heeft een eigen clip (Player_CutJustRush.bas) : zwaard 5, speer 7, tweehandig 2. nr vanaf 1. */
+    constexpr Pose RushPose(int nr, std::uint8_t melee) {
+        constexpr const char* Numbers[] = { "", "2", "3", "4", "5", "6", "7" };
+        const int cuts = melee == HoldLsword ? 2 : melee == HoldSpear ? 7 : 5;
+        return { "CutRush", Numbers[(nr < 1 ? 0 : nr - 1) % cuts], melee == HoldLsword ? "_L" : melee == HoldSpear ? "_P" : "" };
     }
 
     /* Slagen met een eigen vorm per wapen ; de rest heeft alleen die van het zwaard. */

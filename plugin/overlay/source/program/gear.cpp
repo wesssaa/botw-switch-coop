@@ -1,10 +1,12 @@
 #include "gear.hpp"
+#include "anim_state.hpp"
 #include "cutscene.hpp"
 #include "flags.hpp"
 #include "notify.hpp"
 
 #include "config.hpp"
 #include "game.hpp"
+#include "leftovers.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -13,6 +15,11 @@
 
 #include <cstdio>
 #include <cstring>
+
+/* Alleen voor testbouwen met COOP_TEST_GEAR. */
+#ifndef COOP_TEST_GEAR_SET
+#define COOP_TEST_GEAR_SET "Armor_001_Head", "Armor_001_Upper", "Armor_001_Lower"
+#endif
 
 namespace coop::gear {
 
@@ -79,32 +86,112 @@ namespace coop::gear {
 
         /* ---- Partenaire ---- */
 
-        enum class PieceState { None, Idle, Requested, Alive, Failed, GaveUp };
+        /*
+         * Per plek : m_Shown is het stuk dat de pop draagt, m_Next het stuk dat eraan komt. Het oude blijft staan tot het
+         * nieuwe geladen is, loopt en zijn houding heeft ; dan ruilen ze in hetzelfde beeld. De aanvraag heeft een
+         * poignee : wisselt de partner tijdens het laden, dan wordt hij ingetrokken en blijft er niets zweven.
+         */
+        enum class PieceState { None, Idle, Requested, Waking, Settling, Alive, Failed, GaveUp };
 
-        struct Piece {
+        struct Worn {
             std::uint32_t  m_Crc = 0;
             const char*    m_Name = nullptr;
-            PieceState     m_State = PieceState::None;
             std::uintptr_t m_Actor = 0;
-            std::uint64_t  m_Since = 0;
-            float          m_RequestPos[3] = {};
-            int            m_Failures = 0;
+            std::uint32_t  m_Id = 0;
+            int            m_Missing = 0;       /* beelden achter elkaar niet te vinden (leftovers.hpp) */
         };
 
+        struct Piece {
+            std::uint32_t  m_Crc = 0;           /* wat de partner aan heeft */
+            const char*    m_Name = nullptr;
+            PieceState     m_State = PieceState::None;
+            std::uint64_t  m_Since = 0;
+            int            m_Failures = 0;
+            coop::game::ActorHandle m_Handle {};
+            bool           m_MayPause = false;  /* LOD-stand van m_Next voor het klaarzetten */
+            Worn           m_Next {}, m_Shown {};
+        };
+
+        /* Statisch : het spel schrijft in de poignees tot de acteurs klaar zijn (game.hpp). */
         Piece s_Pieces[Slots];
         std::uint64_t s_Frames = 0;
         int s_UnknownLogs = 0;
 
-        constexpr std::uint64_t FindTimeout = 600; /* images sans trouver l'acteur demande */
+        constexpr std::uint64_t LoadTimeout = 600;
         constexpr std::uint64_t RetryAfter = 300;
         constexpr int MaxFailures = 3;
+        constexpr std::uint64_t GiveUpRetry = 1800;  /* daarna nog een poging per minuut */
+        constexpr std::uint64_t TogetherFrames = 90; /* zo lang wacht een geladen stuk op de andere twee */
+        constexpr std::uint64_t WakeFrames = 30;     /* een net gewekt acteur negeert soms de eerste reeks */
+        constexpr std::uint64_t SettleFrames = 10;   /* langer dan het overvloeien (Morph 6-8) uit de gestrekte armen */
+        constexpr float SettleDepth = 30.0f;         /* zo diep onder de pop, zoals DressHideDepth */
 
-        /* Alleen adressen vergelijken : de acteurs zelf niet lezen, dit loopt elk beeld (drukke dorpen). */
-        void RefreshListed(bool listed[Slots]) {
-            for (int s = 0; s < Slots; s++) {
-                const auto actor = s_Pieces[s].m_Actor;
-                listed[s] = actor != 0 && coop::game::IsActorListed(actor) && coop::game::GetActorState(actor) != 3;
+        /* Weg ermee ; staat hij even niet in de lijst, dan ruimt leftovers hem alsnog op. */
+        void Remove(int slot, Worn& w, bool deleteActor, const char* why) {
+            if (w.m_Actor != 0) {
+                if (deleteActor) {
+                    if (!coop::leftovers::Is(w.m_Actor, w.m_Id, w.m_Name))
+                        coop::leftovers::Add(w.m_Actor, w.m_Id, w.m_Name);
+                    else if (coop::game::GetActorState(w.m_Actor) != 3)
+                        coop::game::DeleteActor(w.m_Actor);
+                }
+                Logging.Log("[botw-coop] harnas van de partner : stuk %d (%s) %s", slot, w.m_Name, why);
             }
+            w = Worn {};
+        }
+
+        /* Wat eraan komt afbreken, in welke stap ook. */
+        void CancelNext(int slot, Piece& p, bool deleteActor, const char* why) {
+            if (p.m_State == PieceState::Requested) {
+                coop::game::CancelActorRequest(p.m_Handle);
+                Logging.Log("[botw-coop] harnas van de partner : aanvraag van \"%s\" ingetrokken (stuk %d)", p.m_Name, slot);
+            }
+            Remove(slot, p.m_Next, deleteActor, why);
+        }
+
+        void Fail(int slot, Piece& p, const char* why) {
+            p.m_Failures++;
+            p.m_State = p.m_Failures >= MaxFailures ? PieceState::GaveUp : PieceState::Failed;
+            p.m_Since = s_Frames;
+            Logging.Log("[botw-coop] harnas van de partner : \"%s\" %s (mislukking %d/%d)", p.m_Name, why, p.m_Failures, MaxFailures);
+            if (p.m_State == PieceState::GaveUp)
+                Remove(slot, p.m_Shown, true, "verwijderd, het nieuwe komt niet");
+        }
+
+        /* Here : er mag op geschreven worden. Een acteur dat het spel zelf aan het wissen is, telt als weg. */
+        coop::leftovers::Seen Look(Worn& w) {
+            const auto seen = coop::leftovers::Check(w.m_Actor, w.m_Id, w.m_Missing, w.m_Name);
+            return seen == coop::leftovers::Seen::Here && coop::game::GetActorState(w.m_Actor) == 3 ? coop::leftovers::Seen::Gone : seen;
+        }
+
+        /* Kaal hoofd : het spel zet dan het haar (Armor_Default_Head) op Link, dat SlotOf niet meldt ; zonder was de partner kaal
+           (proef mk1). constexpr moet : een static die pas bij de eerste aanroep berekend wordt, liet het spel vastlopen (NOTES 5.50). */
+        std::uint32_t Wanted(int slot) {
+            constexpr std::uint32_t DefaultHead = Crc32("Armor_Default_Head");
+            const std::uint32_t want = g_Remote[slot].load();
+            return slot == 0 && want == 0 ? DefaultHead : want;
+        }
+
+        void SetWanted(int s, Piece& p, std::uint32_t want) {
+            CancelNext(s, p, true, "toch niet meer nodig");
+            p.m_Crc = want;
+            p.m_Name = want != 0 ? coop::config::GearActorFor(want) : nullptr;
+            p.m_Failures = 0;
+#if defined(COOP_TEST_REALARMOR) && defined(COOP_TEST_GEAR)
+            /* Essai couleurs (NOTES 5.36) : la vraie piece du jeu au lieu de CoopGear_*. */
+            {
+                static const char* const real[Slots] = { COOP_TEST_GEAR_SET };
+                if (want != 0)
+                    p.m_Name = real[s];
+            }
+#endif
+            if (want != 0 && p.m_Name == nullptr && s_UnknownLogs++ < 10)
+                Logging.Log("[botw-coop] harnas van de partner : stuk %d onbekend (%08x), niet getoond", s, want);
+            if (p.m_Name == nullptr) {
+                Remove(s, p.m_Shown, true, "verwijderd");
+                p.m_State = PieceState::None;
+            } else /* het oude weer aangetrokken : dat staat er nog */
+                p.m_State = p.m_Shown.m_Actor != 0 && p.m_Shown.m_Crc == want ? PieceState::Alive : PieceState::Idle;
         }
 
     }
@@ -393,7 +480,8 @@ namespace coop::gear {
 #endif
             if (!Enabled || s_KitDone)
                 return;
-            if (!coop::game::IsSupported() || !coop::game::IsWorldReady()) {
+            /* Tijdelijke tas (Eventide, Proef van het Zwaard) : wat er dan in komt is na afloop weg, en het pakket komt maar een keer. */
+            if (!coop::game::IsSupported() || !coop::game::IsWorldReady() || coop::game::IsPouchTemporary()) {
                 s_KitFrames = 0;
                 return;
             }
@@ -465,9 +553,6 @@ namespace coop::gear {
 #ifdef COOP_TEST_GEAR
         /* Essai d'affichage (avec COOP_TEST_SPAWN) : le pantin de test porte une tenue choisie a la
            compilation, quelle que soit celle du joueur local. Defaut : tenue hylienne. */
-#ifndef COOP_TEST_GEAR_SET
-#define COOP_TEST_GEAR_SET "Armor_001_Head", "Armor_001_Upper", "Armor_001_Lower"
-#endif
         {
             static const char* const set[Slots] = { COOP_TEST_GEAR_SET };
             for (int s = 0; s < Slots; s++)
@@ -496,8 +581,8 @@ namespace coop::gear {
            NOTES 5.53). Une piece teinte est annoncee sous le CRC32 de "<piece>.<kk>", le nom de ses icones,
            si notre table la connait (tools/build_puppet.py) ; sinon sous celui de la piece. */
         if (ctx.m_Found[0] != 0 || ctx.m_Found[1] != 0 || ctx.m_Found[2] != 0) {
-            static coop::game::PouchEntry armor[64];
-            const int n = coop::game::ReadPouch(armor, 64, (1u << 4) | (1u << 5) | (1u << 6));
+            static coop::game::PouchEntry armor[128];   /* het spel bewaart er hoogstens 100 */
+            const int n = coop::game::ReadPouch(armor, 128, (1u << 4) | (1u << 5) | (1u << 6));
             for (int s = 0; s < Slots; s++) {
                 if (ctx.m_Found[s] == 0)
                     continue;
@@ -551,91 +636,113 @@ namespace coop::gear {
                 s_Worn[2] ? ctx.m_Names[2] : "-", s_Worn[2]);
     }
 
-    bool OnFramePuppet(std::uintptr_t puppet, const float mtx[12], const char* sequence, bool restart) {
+    bool OnFramePuppet(std::uintptr_t puppet, const float mtx[12], const char* sequence, bool restart, const char* joinWith) {
         (void)puppet;
+        using coop::leftovers::Seen;
         s_Frames++;
-        bool listed[Slots];
-        RefreshListed(listed);
         const float pos[3] = { mtx[3], mtx[7], mtx[11] };
-        bool appeared = false;
-        bool requestedThisFrame = false;
+        float below[12];
+        std::memcpy(below, mtx, sizeof(below));
+        below[7] -= SettleDepth;
+        bool requestedThisFrame = false, waking = false, join = false;
 
         for (int s = 0; s < Slots; s++) {
             Piece& p = s_Pieces[s];
-            if (p.m_Actor != 0 && !listed[s]) {
-                Logging.Log("[botw-coop] harnas van de partner : stuk %d (%s) vernietigd door het spel, wordt opnieuw gemaakt", s, p.m_Name);
-                p.m_Actor = 0;
-                p.m_State = PieceState::Idle;
-            }
+            if (const std::uint32_t want = Wanted(s); want != p.m_Crc)
+                SetWanted(s, p, want);
 
-            /* Tete nue : le jeu pose alors sur Link la piece Armor_Default_Head (les cheveux), que SlotOf ecarte
-               du releve local ; sans elle, le partenaire etait chauve (essai mk1). constexpr obligatoire : une
-               variable static calculee au premier appel figeait le jeu (essais go2, ch1, ch2, ch4, NOTES 5.50). */
-            static constexpr std::uint32_t DefaultHead = Crc32("Armor_Default_Head");
-            std::uint32_t want = g_Remote[s].load();
-            if (s == 0 && want == 0)
-                want = DefaultHead;
-            if (want != p.m_Crc) {
-                if (p.m_Actor != 0) {
-                    coop::game::DeleteActor(p.m_Actor);
-                    Logging.Log("[botw-coop] harnas van de partner : stuk %d (%s) verwijderd", s, p.m_Name);
+            if (p.m_Shown.m_Actor != 0) {
+                const Seen seen = Look(p.m_Shown);
+                if (seen == Seen::Here)
+                    coop::game::SetActorMtx(p.m_Shown.m_Actor, mtx);
+                else if (seen == Seen::Gone) {
+                    Remove(s, p.m_Shown, true, "vernietigd door het spel, wordt opnieuw gemaakt");
+                    if (p.m_State == PieceState::Alive)
+                        p.m_State = PieceState::Idle;
                 }
-                p = Piece {};
-                p.m_Crc = want;
-                p.m_Name = want != 0 ? coop::config::GearActorFor(want) : nullptr;
-#if defined(COOP_TEST_REALARMOR) && defined(COOP_TEST_GEAR)
-                /* Essai couleurs (NOTES 5.36) : la vraie piece du jeu au lieu de CoopGear_*. */
-                {
-                    static const char* const real[Slots] = { COOP_TEST_GEAR_SET };
-                    if (want != 0)
-                        p.m_Name = real[s];
-                }
-#endif
-                p.m_State = p.m_Name != nullptr ? PieceState::Idle : PieceState::None;
-                if (want != 0 && p.m_Name == nullptr && s_UnknownLogs++ < 10)
-                    Logging.Log("[botw-coop] harnas van de partner : stuk %d onbekend (%08x), niet getoond", s, want);
             }
+        }
 
+        for (int s = 0; s < Slots; s++) {
+            Piece& p = s_Pieces[s];
             switch (p.m_State) {
                 case PieceState::None:
-                case PieceState::GaveUp:
+                case PieceState::Alive:
+                    break;
+
+                case PieceState::GaveUp: /* anders bleef hij bloot tot hij iets anders aantrok */
+                    if (s_Frames - p.m_Since > GiveUpRetry)
+                        p.m_State = PieceState::Idle;
                     break;
 
                 case PieceState::Idle:
                     /* Une creation par image au plus. */
                     if (requestedThisFrame)
                         break;
-                    if (coop::game::RequestCreateActorAwake(p.m_Name, pos)) {
-                        requestedThisFrame = true;
+                    requestedThisFrame = true;
+                    p.m_Handle = coop::game::ActorHandle {};
+                    if (coop::game::RequestCreateActor(p.m_Name, pos, p.m_Handle)) {
                         p.m_State = PieceState::Requested;
                         p.m_Since = s_Frames;
-                        std::memcpy(p.m_RequestPos, pos, sizeof(pos));
                         Logging.Log("[botw-coop] harnas van de partner : aanmaken van \"%s\" gevraagd (stuk %d)", p.m_Name, s);
-                    } else {
-                        p.m_State = PieceState::GaveUp;
-                        Logging.Log("[botw-coop] harnas van de partner : het spel weigert \"%s\" aan te maken", p.m_Name);
-                    }
+                    } else
+                        Fail(s, p, "geweigerd door het spel");
                     break;
 
                 case PieceState::Requested: {
-                    if ((s_Frames - p.m_Since) % 5 != 0)
+                    const int status = coop::game::GetHandleStatus(p.m_Handle);
+                    if (p.m_Handle.m_Failed || status == 3 || status == 5 || (status != 2 && s_Frames - p.m_Since > LoadTimeout)) {
+                        coop::game::CancelActorRequest(p.m_Handle);
+                        Fail(s, p, "niet gemaakt");
                         break;
-                    std::uintptr_t actor = coop::game::FindActor(p.m_Name, p.m_RequestPos, 8.0f);
-                    for (int o = 0; o < Slots; o++)
-                        if (o != s && actor != 0 && s_Pieces[o].m_Actor == actor)
-                            actor = 0;
-                    if (actor != 0) {
-                        p.m_Actor = actor;
-                        p.m_State = PieceState::Alive;
-                        appeared = true;
-                        Logging.Log("[botw-coop] harnas van de partner : \"%s\" GEMAAKT na %lu frames (stuk %d)",
-                            p.m_Name, s_Frames - p.m_Since, s);
-                    } else if (s_Frames - p.m_Since > FindTimeout) {
-                        p.m_Failures++;
-                        p.m_State = p.m_Failures >= MaxFailures ? PieceState::GaveUp : PieceState::Failed;
-                        p.m_Since = s_Frames;
-                        Logging.Log("[botw-coop] harnas van de partner : \"%s\" niet gevonden na %lu frames (mislukking %d/%d)",
-                            p.m_Name, FindTimeout, p.m_Failures, MaxFailures);
+                    }
+                    if (status != 2)
+                        break;
+                    /* Klaar, maar slaapt nog : een heel pak tegelijk wekken, dan is er een ruil en een herstart in plaats van drie. */
+                    bool others = false;
+                    for (const Piece& o : s_Pieces)
+                        others |= o.m_State == PieceState::Idle
+                            || (o.m_State == PieceState::Requested && coop::game::GetHandleStatus(o.m_Handle) != 2);
+                    if (others && s_Frames - p.m_Since < TogetherFrames)
+                        break;
+                    const std::uintptr_t actor = coop::game::ReleaseAndWakeActor(p.m_Handle);
+                    if (actor == 0) {
+                        coop::game::CancelActorRequest(p.m_Handle);
+                        Fail(s, p, "niet wakker te krijgen");
+                        break;
+                    }
+                    coop::leftovers::Forget(actor);
+                    p.m_Next = Worn { p.m_Crc, p.m_Name, actor, coop::game::GetActorId(actor), 0 };
+                    p.m_MayPause = false;
+                    p.m_State = PieceState::Waking;
+                    coop::game::SetActorMtx(actor, below);
+                    Logging.Log("[botw-coop] harnas van de partner : \"%s\" GEMAAKT na %lu frames (stuk %d)", p.m_Name, s_Frames - p.m_Since, s);
+                    p.m_Since = s_Frames;
+                    waking = true;
+                    break;
+                }
+
+                /* Onder de grond, buiten beeld : daar zou het spel de animatie stilzetten, vandaar KeepCalculating. */
+                case PieceState::Waking:
+                case PieceState::Settling: {
+                    const Seen seen = Look(p.m_Next);
+                    if (seen == Seen::Gone) {
+                        Remove(s, p.m_Next, true, "vernietigd door het spel voor hij te zien was");
+                        Fail(s, p, "weg voor hij te zien was");
+                        break;
+                    }
+                    if (seen == Seen::Wait) {
+                        waking = true;
+                        break;
+                    }
+                    const std::uintptr_t actor = p.m_Next.m_Actor;
+                    coop::game::KeepCalculating(actor, &p.m_MayPause);
+                    coop::game::SetActorMtx(actor, below);
+                    if (p.m_State == PieceState::Waking && sequence != nullptr && s_Frames - p.m_Since < WakeFrames
+                        && std::strcmp(coop::anim_state::RunningOn(actor), sequence) != 0) {
+                        if ((s_Frames - p.m_Since) % 5 == 1)
+                            coop::game::PlayActorSequence(actor, sequence);
+                        waking = true;
                     }
                     break;
                 }
@@ -644,47 +751,62 @@ namespace coop::gear {
                     if (s_Frames - p.m_Since > RetryAfter)
                         p.m_State = PieceState::Idle;
                     break;
-
-                case PieceState::Alive:
-                    coop::game::SetActorMtx(p.m_Actor, mtx);
-                    break;
             }
         }
 
+        /* Alles wat gewekt is luistert : lijf, oude en nieuwe stukken beginnen samen opnieuw, de nieuwe nog onder de grond. */
+        if (!waking)
+            for (Piece& p : s_Pieces)
+                if (p.m_State == PieceState::Waking) {
+                    p.m_State = PieceState::Settling;
+                    p.m_Since = s_Frames;
+                    join = true;
+                }
+
+        /* De ruil. DeleteActor na het neerzetten : liever een beeld dubbel dan een beeld bloot. */
+        for (int s = 0; s < Slots; s++) {
+            Piece& p = s_Pieces[s];
+            if (p.m_State != PieceState::Settling || p.m_Next.m_Missing != 0 || s_Frames - p.m_Since < SettleFrames)
+                continue;
+            coop::game::SetActorMtx(p.m_Next.m_Actor, mtx);
+            if (p.m_MayPause)
+                coop::game::AllowPause(p.m_Next.m_Actor);
+            Remove(s, p.m_Shown, true, "verwijderd, het nieuwe staat er");
+            p.m_Shown = p.m_Next;
+            p.m_Next = Worn {};
+            p.m_State = PieceState::Alive;
+            p.m_Failures = 0;
+            Logging.Log("[botw-coop] harnas van de partner : \"%s\" zichtbaar (stuk %d)", p.m_Name, s);
+        }
+
         /* Corps et pieces repartent ensemble : meme sequence lancee a la meme image. */
-        if ((restart || appeared) && sequence != nullptr)
-            for (int s = 0; s < Slots; s++)
-                if (s_Pieces[s].m_State == PieceState::Alive)
-                    coop::game::PlayActorSequence(s_Pieces[s].m_Actor, sequence);
-        return appeared;
+        if (join)
+            sequence = joinWith;
+        if ((restart || join) && sequence != nullptr)
+            for (const Piece& p : s_Pieces)
+                for (const Worn* w : { &p.m_Shown, &p.m_Next })
+                    if (w->m_Actor != 0 && w->m_Missing == 0)
+                        coop::game::PlayActorSequence(w->m_Actor, sequence);
+        return join;
     }
 
     bool Dressed() {
-        static constexpr std::uint32_t DefaultHead = Crc32("Armor_Default_Head");
         for (int s = 0; s < Slots; s++) {
-            std::uint32_t want = g_Remote[s].load();
-            if (s == 0 && want == 0)
-                want = DefaultHead;
             const Piece& p = s_Pieces[s];
-            if (want != p.m_Crc)
-                return false;
-            if (p.m_State != PieceState::None && p.m_State != PieceState::Alive && p.m_State != PieceState::GaveUp)
+            if (p.m_Shown.m_Actor != 0)
+                continue;       /* bij het wisselen houdt hij het oude aan */
+            if (Wanted(s) != p.m_Crc || (p.m_State != PieceState::None && p.m_State != PieceState::GaveUp))
                 return false;
         }
         return true;
     }
 
     void RemoveAll(bool deleteActors) {
-        bool listed[Slots] = {};
-        if (deleteActors)
-            RefreshListed(listed);
         for (int s = 0; s < Slots; s++) {
             Piece& p = s_Pieces[s];
-            if (p.m_Actor != 0 && deleteActors && listed[s])
-                coop::game::DeleteActor(p.m_Actor);
-            if (p.m_Actor != 0)
-                Logging.Log("[botw-coop] harnas van de partner : stuk %d (%s) %s", s, p.m_Name,
-                    deleteActors && listed[s] ? "weggehaald" : "vergeten");
+            const char* const why = deleteActors ? "weggehaald" : "vergeten";
+            CancelNext(s, p, deleteActors, why);
+            Remove(s, p.m_Shown, deleteActors, why);
             p = Piece {};
         }
     }

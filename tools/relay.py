@@ -8,6 +8,8 @@ Protocole (lignes ASCII terminees par \\n) :
                                            defi de 16 caracteres hexadecimaux tire au hasard)
                      WELCOME               reponse au defi acceptee : le jeu entre dans la session
                      RULE FF <0|1>         meteen na WELCOME : elkaar raken uit of aan (--friendly-fire, keuze van de host)
+                     HOST <0|1|2>          na CAP HOST 1, en bij elke verandering : 0 = dit is de host (of er is geen hostregel),
+                                           1 = de host is er, 2 = de host is er niet (dan speelt een gast niet verder)
                      DENY                  mauvais mot de passe : le relais ferme la liaison
                      REFUSE <version>      jeu d'une autre version : le relais ferme la liaison
                      MTX <id> <12 floats> <etat> <scene>  matrice 3x4 de l'acteur, animation et scene
@@ -195,8 +197,28 @@ MOON_FRESH = 360.0
 MOON_FULL = 2000.0    # het spel geeft een bloedmaan na zeven dagen (7 x 360) ; lager : een oudere save geladen
 MAX_MOON_TIMER = 100000.0  # zelfde grens als de plugin (SetBloodMoonTimerField)
 MAX_WEATHER = 1000  # weer en klimaat : kleine nummers
+# Weer van de sessie (CAP SKY 1). Het spel dobbelt per klimaat drie dagen vooruit, zes weersoorten per dag ; de relay houdt een
+# tabel voor iedereen bij. SKY <dag> <360 cijfers> : van een speler zijn eigen tabel (na zijn TIME), van de relay die van de sessie.
+# SKYN <weer> : volg dit weer, van de speler dichtbij met het laagste nummer (onder het jouwe) ; -1 : niemand.
+SKY_CLIMATES, SKY_SLOTS = 20, 18   # drie dagen van zes blokken
+SKY_TABLE = re.compile(r"[0-8]{360}")
+SKY_NEAR, SKY_FAR = 300.0, 400.0   # m : vanaf hier volgen, en pas hier weer los (geen heen en weer op de rand)
 # FLAGR 0 en de gedaalde timer van dezelfde bloedmaan liggen hooguit zo ver uit elkaar (seconden).
 MOON_WINDOW_S = 60.0
+# Bloedmaan van de sessie (CAP MOON 1, plugin moon_sync.hpp). Het spel doet er twee middernachten over : bij de eerste wordt de
+# timer 0 en de dag "rood", bij de tweede komt het filmpje en wist het de vlaggen. De relay bewaart wanneer dat laatste was. Een
+# wereld die dat miste (later binnengekomen, menu, schrijn, oudere save) krijgt geen eigen bloedmaan maar wordt stil bijgewerkt.
+#   MOON 0|1 : voor elke TIME, is het daar een rode dag ; MOON 2 : daar was net de echte bloedmaan ; MOON 3 : stil bijgewerkt.
+#   Van de relay : MOON 1 <timer> <dag> : ook hier een rode dag ; MOON 2 <timer> : je mist een bloedmaan, werk je bij.
+# Van een wereld die achterloopt tellen de timer en de vlaggen (FLAGR) niet mee : die zijn van voor de bloedmaan.
+MOON_APART = 2400.0   # speltijd : twee echte bloedmanen liggen verder uit elkaar (het spel telt eerst zeven dagen, 2520)
+MOON_LAG = 15.0       # speltijd : zoveel mag een klok achterlopen zonder dat het een save van voor de bloedmaan is
+MOON_SLACK = 20.0     # speltijd : een timer kan niet verder zijn dan de tijd sinds de bloedmaan, op dit na
+MOON_AFTERGLOW = 180.0  # speltijd : zo kort na de bloedmaan telt een rode dag nog als die van daarnet
+MOON_GRACE_S = 20.0   # s : zo lang krijgt een speler de kans op zijn eigen filmpje van dezelfde middernacht
+MOON_RED_WAIT_S = 5.0  # s : zelfde, voor de rode dag
+MOON_REPEAT_S = 3.0   # s : opdracht herhalen tot de speler antwoordt
+MAX_MOON_LATE = 32    # saves die nog een bloedmaan moeten inhalen
 MAX_ABSENT_WORLDS = 32
 # Morts des Fleaux du chateau (IsHyruleCastlePGanon{Wind,Water,Fire,Electric}Dead). Le flux HyruleCastle du jeu
 # recree au chargement le Fleau dont ce drapeau etait a 0 dans la sauvegarde ; rejoue par l'etat complet apres
@@ -206,6 +228,10 @@ SESSION_FLAGS = frozenset((0x9f4122f3, 0x2b707a3c, 0x6624f816, 0x1feddb13))
 # Les Fleaux du chateau et la Bete utilisent encore LIFE, dont la valeur 0 declenche
 # leur mort dans le jeu receveur. Garder leurs PV au relais rejouerait cette mort au chargement.
 LIVE_BOSS_LIFE = frozenset((0xd6e23967, 0x3c8a1e17, 0x1a4839f9, 0xf0201e89, 0x9b3e2eff))
+# Bazen in de vier Goddelijke Beesten : HashId -> kaart. Wie er een verslaat meldt KILL (CAP KILL 1, plugin encounters.cpp).
+# De laatste klap telt voor allebei : staat die baas bij de ander nog levend, dan krijgt hij KILL, ook als hij er pas later is.
+BEAST_BOSSES = {0xa005bd2a: "MainFieldDungeon/RemainsWind", 0x2e950876: "MainFieldDungeon/RemainsWater",
+                0x2835855b: "MainFieldDungeon/RemainsFire", 0xdc8aa82c: "MainFieldDungeon/RemainsElectric"}
 MAX_LIVES = 20000
 WPN_SLOTS = 8  # zes wapens, de Sheikah Slate en de pijl op de boog (plugin weapons.hpp)
 BOMB_SLOTS = 2  # bombe ronde, bombe cube (plugin, bombs.hpp)
@@ -251,6 +277,7 @@ LEASE_WARP_HOLD = 20.0  # s : main gardee apres « Warp_Disappear » du propriet
 # beiden hem, dan vecht hij met beiden en verdeelt hij zijn aanvallen (aggro_choice).
 #   EWNT <hash> <reeks> <slot> <zware baas 0/1> : wat de eigen AI van de volgende speler nu wilde doen ; niet doorgegeven.
 #   Van de leider zeggen zijn EAS-berichten hetzelfde. Zonder EWNT (oudere plugin) geldt vooral de afstand, zoals vroeger.
+#   CAP FIRE 1 : deze plugin wil vuur in WPN sturen ; zelfde antwoord. Een oudere relay zwijgt, dan stuurt hij het niet.
 #   CAP WANT 1 : deze plugin stuurt EWNT, dus zwijgen betekent "niets gezien" en niet "weet het niet".
 AGGRO_HIT = 20.0      # s : zo lang telt een klap als "kort geleden"
 AGGRO_KNOWN = 20.0    # s : zo lang geldt "gezien" of "in gevecht" zonder nieuw teken ; daarna onbekend
@@ -276,6 +303,9 @@ CALM, SEEN, FIGHT = 0, 1, 2
 STATE_INTERVAL = 0.25
 STATE_BATCH = 100
 STATE_SAVE_TICKS = 20
+STATE_COPY_EVERY = 300.0     # s, zo oud mag de tweede kopie van het geheugenbestand worden
+MAX_PENDING = 20000          # wachtende regels per speler waarboven er niets meer bij komt
+MAX_LOG_BYTES = 100000000
 SAVE_RETRY = 0.5             # s, na een bezet geheugenbestand
 SAVE_FAILURES_LOGGED = 6
 
@@ -327,13 +357,15 @@ def auth_digest(challenge, password):
 #          l'autre et les deux pouvaient se suivre l'un l'autre (NOTES 5.91). Ignoree par un plugin plus ancien.
 #   GDRP : objet lache au sol (numero hexadecimal donne par l'emetteur, nom d'acteur, position, durabilite),
 #          retransmis tel quel ; l'autre cree le meme objet au meme endroit (NOTES 5.95).
+#   GDRX : zelfde als GDRP, voor buit van een vijand en voor wat er nog ligt als de ander binnenkomt of geladen heeft (geen
+#          melding op het scherm ; de ontvanger maakt nooit een tweede van hetzelfde nummer). Een oudere plugin negeert het.
 #   GPCK : objet partage ramasse (numero, joueur qui l'avait lache), retransmis tel quel ; l'autre retire
 #          sa copie. Les deux sont ignores par un plugin plus ancien.
 #   BOMB : bombe de la tablette (emplacement 0 ronde / 1 cube, type 0 aucune .. 4, numero de la bombe chez
 #          l'emetteur, matrice 3x4 monde, 1 si la bombe explose, cle de la scene), retransmise dans la meme scene.
 STATE_FIELDS = {"MTX": 14, "POS": 3, "TIME": 3, "FLAG": 2, "FLAGR": 2, "FLAGL": 2, "LIFE": 2, "EMTX": 14, "HP": 2, "GEAR": 3,
                 "WPN": 14, "SAVED": 1, "GIFT": 2, "MEAL": 1, "EAS": 2, "DEMO": 2, "TALK": 2, "ACT": 1, "DROT": 2,
-                "EDST": 2, "GDRP": 6, "GPCK": 2, "BOMB": 17, "FIRE": 5, "GRAS": 8, "BRND": 5, "CAMP": 7, "ICE": 16, "ICEX": 4, "SWST": 2, "ODEL": 1, "TREE": 4, "TRNK": 1, "TRCH": 1, "TROF": 1, "GYRO": 10, "SWAI": 3, "KAGO": 1, "HROT": 4,
+                "EDST": 2, "GDRP": 6, "GDRX": 6, "GPCK": 2, "BOMB": 17, "FIRE": 5, "GRAS": 8, "BRND": 5, "CAMP": 7, "CAMX": 5, "OFIR": 3, "ICE": 16, "ICEX": 4, "SWST": 2, "ODEL": 1, "TREE": 4, "TRNK": 1, "TRCH": 1, "TROF": 1, "GYRO": 10, "SWAI": 3, "PULSE": 2, "KAGO": 1, "HROT": 4,
                 "MPIN": 6, "MSTP": 5, "PVP": 2, "ARMR": 1, "KITM": 1, "QRWD": 5, "TPQ": 1, "TPR": 1, "TPH": 3,
                 "GIVE": 7, "GIVK": 6, "GIVR": 3, "GIVD": 3, "VEH": 13, "HORS": 17, "VPRK": 14, "HPRK": 18}
 #   EHLT : 1 = de wereld van deze speler staat stil (menu, tussenfilm, game over), 0 = loopt weer. Alleen voor de
@@ -379,6 +411,7 @@ RESCUE_DELAY = 120.0   # na een redding kan de redder zo lang niemand redden (se
 #          de la carte (0 pose / 1 retire, icone 27..36, position). Retransmis tels quels a l'autre (plugin
 #          map_share.hpp) ; ignores par un plugin plus ancien.
 #   KAGO : Revali (1), Urbosa (2), bouclier de Daruk (3 = éteint, 4..6 = 1..3 charges).
+#   PULSE : tijdschakelaar waar de speler nu op staat (HashId, 1 erop / 0 eraf, elke 0,25 s ; CAP PULSE 1, plugin switch_ai.hpp).
 #   SWAI : interrupteur a IA On/Off (cristal, cible, minuterie ; HashId hexadecimal, 1 actif / 0 inactif, version
 #          entiere > 0 = numero de changement x 256 + joueur auteur ; plugin switch_ai.hpp, NOTES 6.35), retransmis tel
 #          quel ; l'autre met le meme interrupteur dans le meme etat si la version est plus recente que la sienne.
@@ -412,21 +445,27 @@ GRASS_KINDS = {1, 2, 8}
 MAX_GRASS_LINES = 100  # per soort, per speler per seconde ; de plugin stuurt er hoogstens 40
 #   CAMP : zelfgelegd kampvuur (plek 0..7, nummer, 0 weg / 1 ligt er / 2 brandt, wereldplek, scene ; plugin campfire.hpp),
 #          alleen in dezelfde scene doorgegeven. Een oudere plugin negeert het.
+#   CAMX : de kopie van dat vuur ging bij de afzender aan of uit (maker, plek, nummer, 1 aan / 0 uit, scene) ; alleen naar de maker.
+#   OFIR : iets van de kaart brandt bij de afzender (HashId, 0 uit / 1 brandt / 2 blauw vuur, scene ; plugin burning.hpp).
+#          Allebei niet onthouden, en genegeerd door een oudere plugin.
 CAMP_SLOTS = 8
 # HROT : phase de roue hydraulique (HashId, angle, vitesse angulaire, scene).
-SCENE_EFFECTS = {"BOMB", "ICE", "ICEX", "FIRE", "GRAS", "BRND", "CAMP", "HROT", "VPRK", "HPRK"}
-POSE_SCOPED = {"LIFE", "EMTX", "EDST", "EAS", "GDRP", "KAGO", "SWAI"}
+SCENE_EFFECTS = {"BOMB", "ICE", "ICEX", "FIRE", "GRAS", "BRND", "CAMP", "CAMX", "OFIR", "HROT", "VPRK", "HPRK"}
+POSE_SCOPED = {"LIFE", "EMTX", "EDST", "EAS", "GDRP", "GDRX", "KAGO", "SWAI", "PULSE"}
 SCENE_POSE_LIFETIME = 3.0
 # TIME peut porter une 4e valeur : le minuteur de lune de sang du joueur, et une 5e : son climat
 #   (le relais rend aux autres le climat du joueur de reference de la meteo, avec sa meteo).
 # GIFT peut porter 2 valeurs de plus : le bonus de l'arme (bits WeaponModifier en hexadecimal, valeur).
 # EAS peut porter une 3e valeur : le creneau de la sequence (protocole 5 ; absent = creneau 0).
+# LIFE kan een derde getal hebben : het leven voor een klap van de speler zelf (CAP LIFE 1, plugin life_rules.hpp). Raken twee
+#   spelers een vijand binnen LIFE_TOGETHER, dan telt life_stored beide klappen. Een oudere plugin krijgt het getal niet.
+LIFE_TOGETHER = 2.0
 # DROT peut porter une 3e valeur : les drapeaux d'etat de la Creature chez l'emetteur (bits, hexadecimal).
 # GDRP peut porter 2 valeurs de plus : le bonus de l'arme (bits hexadecimaux, valeur) ; GPCK une 3e : 0 ramasse,
 #   1 detruit (NOTES 5.96).
-OPTIONAL_EXTRA = {"TIME": 2, "GIFT": 2, "EAS": 1, "DROT": 1, "GDRP": 2, "GPCK": 1, "TRCH": 1, "ODEL": 1, "GIVK": 5,
-                  "TPQ": 1, "TPR": 1, "GIVE": 1, "GIVR": 1, "GIVD": 1, "PVP": 1, "SAVED": 1,
-                  "WPN": 1}  # WPN : in welke hand (0 geen, 1 links, 2 rechts, 3 aan de riem)
+OPTIONAL_EXTRA = {"TIME": 2, "GIFT": 2, "EAS": 1, "DROT": 1, "GDRP": 2, "GDRX": 2, "GPCK": 1, "TRCH": 1, "ODEL": 1, "GIVK": 5,
+                  "TPQ": 1, "TPR": 1, "GIVE": 1, "GIVR": 1, "GIVD": 1, "PVP": 1, "SAVED": 1, "LIFE": 1,
+                  "WPN": 2}  # WPN : in welke hand (0 geen, 1 links, 2 rechts, 3 aan de riem), en vuur (1 brandt, 2 blauw ; weg = uit)
 # Bevestigde bezorging (plugin mail.hpp) : een gift, kledingstuk of sleutelvoorwerp raakt niet kwijt als er iemand wegvalt.
 #   PROF <32 hex>        : nummer van de save (ook voor het logboek van coop_ledger.py) ; daaronder wordt de post bewaard.
 #   CAP MAIL 1           : deze plugin kent het ; antwoord CAP MAIL 1, of 2 als er nog een speler bekend is, 0 = uit
@@ -451,7 +490,52 @@ MAX_MAIL_TEXT = 300   # past met de kop erbij in een regel van de plugin (mail_t
 #   CAP KRST 1                    : deze plugin kent het
 #   KRST <kenmerk> <0|1> <hashes> : de lijst ; 1 = bij deze speler staan ze al op nul, dus alleen het kenmerk overnemen
 #   KRSD <kenmerk>                : de spelstand van deze speler heeft het kenmerk ; pas nu gaan deze vlaggen van en naar hem
-MAX_RESET_FLAGS = 32  # past in een regel van de plugin (korok_rules.hpp)
+MAX_RESET_FLAGS = 32  # past in een regel van de plugin (korok_reset.hpp)
+# Kaartvoorwerpen uit een oude wereld (<partij>.oude-resten.txt) : hetzelfde, met een eigen lijst en een eigen kenmerk, zodat
+# het kenmerk van de Koroks gelijk blijft. CAP OLDF 1, OLDF en OLFD. Hier is geen "klaar" nodig : elke save begint opnieuw.
+MAX_OLD_FLAGS = 64
+
+
+
+class ResetList:
+    """Vlaggen die elke save een keer op nul zet voordat ze (weer) gedeeld worden."""
+
+    def __init__(self, order, answer, limit, what):
+        self.order, self.answer, self.limit, self.what = order, answer, limit, what
+        self.flags = set()
+        self.done = set()     # begin van de profielen waar ze al op nul staan
+        self.tag = None       # kenmerk ; None : alleen tegenhouden
+
+    def read(self, path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    word = line.split("#", 1)[0].strip()
+                    ready = re.fullmatch(r"klaar\s+([0-9a-f]{8,32})", word.lower())
+                    if ready:
+                        self.done.add(ready[1])
+                    elif len(word) == 8:
+                        try:
+                            self.flags.add(int(word, 16))
+                        except ValueError:
+                            pass
+        except (OSError, UnicodeDecodeError):
+            pass
+        self.flags.discard(0)   # geen vlag, en de plugin weigert dan de hele lijst
+
+    def hashes(self):
+        return " ".join(f"{h:08x}" for h in sorted(self.flags))
+
+    def start(self, log):
+        if len(self.flags) > self.limit:
+            log(f"te veel vlaggen om opnieuw te beginnen (hooguit {self.limit}) : ze blijven tegengehouden")
+        elif self.flags:
+            self.tag = f"{zlib.crc32(self.hashes().encode()) or 1:08x}"
+            log(f"opnieuw beginnen met {len(self.flags)} {self.what} (kenmerk {self.tag}), al klaar : {len(self.done)} spelers")
+
+    def line(self, save):
+        return f"{self.order} {self.tag} {int(any(save.startswith(name) for name in self.done))} {self.hashes()}\n"
+
 
 # Berichten voor een speler. Vanaf drie spelers (CAP TO 1) zet de plugin er het nummer van de ontvanger achter ; de relay
 # geeft de regel dan alleen aan hem, zonder dat nummer. Zonder nummer (twee spelers, oudere plugin) : aan iedereen.
@@ -461,16 +545,39 @@ PERSONAL = ("TPQ", "TPR", "GIVE", "GIVR", "GIVD", "PVP", "SAVED")
 # verbinding nog half openstaat ; na het wegvallen blijft die plek SEAT_KEEP seconden vrij voor die bijnaam of dat adres.
 MAX_PLAYERS = 2
 SEAT_KEEP = 30.0
+# Meer dan twee spelers (--mates 1, staat standaard uit). De mod kent maar een partner : poses, uitrusting en naam van twee
+# anderen tegelijk liepen door elkaar. Daarom kiest de relay per speler een maat, de dichtstbijzijnde, en stuurt alleen van hem
+# wat over de partner zelf gaat (MATE_ONLY). De wereld (vlaggen, vijanden, tijd, rupees) blijft van iedereen. Zo werkt het ook
+# met een oudere mod. Een vraag of gift aan iemand maakt de twee een tijdje elkaars maat, anders weigert de mod het antwoord.
+MATE_ONLY = {"MTX", "POS", "HP", "GEAR", "WPN", "ACT", "KAGO", "VEH", "HORS", "VPRK", "HPRK", "BOMB", "ICE", "CAMP"}
+MATE_STATE = ("HP", "GEAR", "WPN", "VEH", "HORS")  # laatste stand, na een wissel meteen opnieuw
+# Dit neemt de mod alleen van zijn partner aan, maar hoort bij de wereld : van een ander gaat het op naam van de maat.
+MATE_WORLD = {"FIRE", "GRAS", "BRND", "OFIR", "SWAI"}
+MATE_HOLD = 8.0       # s : zo lang blijft een maat minstens
+MATE_STALE = 20.0     # s zonder pose (langer dan een gewoon laadscherm) : een ander gaat voor
+MATE_CLOSER = 0.6     # een ander moet zoveel dichterbij zijn
+MATE_CLOSER_M = 10.0  # en dan nog zoveel meter
+MATE_PIN = 60.0       # s na een vraag of gift
+MATE_TICK = 0.5
+NO_MOVE = " 1 0 0 0 0 1 0 0 0 0 1 0"
 SEAT_SILENT = 3.0     # s : zo lang stil, dan is de oude verbinding van iemand die terugkomt dood
 SEAT_WAIT = 6.0       # s : zo lang wacht een nieuwe verbinding daar op
 
+# Vaste spelernummers (CAP ROST 1) : de host is altijd P1, de anderen krijgen P2, P3 en P4 op volgorde van binnenkomen. Het
+# verbindingsnummer (HELLO) kan na opnieuw verbinden van een ander zijn ; dit nummer blijft in deze partij van dezelfde speler.
+#   SEAT <verbinding> <nummer> <bijnaam in hex, - zonder> : iedereen in de sessie, ook jijzelf ; nummer 0 : hij is weg.
+#   SPOT <verbinding> <x y z> <kijkrichting x z> <leven> <meeste leven> <scene> : hoe het gaat met een speler die niet jouw maat is.
+SPOT_EVERY = 0.2      # s
+NUMBER_WAIT = 2.0     # s : zo lang wacht het nummer van een gast op zijn bijnaam
+MAX_NUMBER_KEYS = 64
+
 # Nature de chaque valeur, valeurs facultatives comprises : f nombre fini, i entier, x hexadecimal,
 # n nom d'acteur, d entier decimal, s scene. Une ligne dont une valeur ne correspond pas est ignoree.
-FIELD_KINDS = {"MTX": "f" * 12 + "ds", "POS": "fff", "TIME": "fiifi", "FLAG": "xi", "FLAGR": "xi", "FLAGL": "xi", "LIFE": "xi",
-               "EMTX": "x" + "f" * 13, "HP": "ii", "GEAR": "xxx", "WPN": "ix" + "f" * 12 + "i", "SAVED": "i",
+FIELD_KINDS = {"MTX": "f" * 12 + "ds", "POS": "fff", "TIME": "fiifi", "FLAG": "xi", "FLAGR": "xi", "FLAGL": "xi", "LIFE": "xii",
+               "EMTX": "x" + "f" * 13, "HP": "ii", "GEAR": "xxx", "WPN": "ix" + "f" * 12 + "ii", "SAVED": "i",
                "GIFT": "nixi", "MEAL": "i", "EAS": "xni", "DEMO": "nn", "TALK": "nn", "ACT": "i", "DROT": "xfx", "EDST": "xf",
-               "GDRP": "xnfffixi", "GPCK": "xii", "BOMB": "iii" + "f" * 12 + "is", "FIRE": "ifffs", "GRAS": "iifffffs", "BRND": "iixxs", "CAMP": "iiifffs",
-               "ICE": "iii" + "f" * 12 + "s", "ICEX": "iiis", "SWST": "xi", "ODEL": "xi", "TREE": "xfff", "TRNK": "x", "TRCH": "xi", "TROF": "x", "GYRO": "x" + "f" * 9, "SWAI": "xii", "KAGO": "i", "HROT": "xffs",
+               "GDRP": "xnfffixi", "GDRX": "xnfffixi", "GPCK": "xii", "BOMB": "iii" + "f" * 12 + "is", "FIRE": "ifffs", "GRAS": "iifffffs", "BRND": "iixxs", "CAMP": "iiifffs", "CAMX": "iiiis", "OFIR": "xis",
+               "ICE": "iii" + "f" * 12 + "s", "ICEX": "iiis", "SWST": "xi", "ODEL": "xi", "TREE": "xfff", "TRNK": "x", "TRCH": "xi", "TROF": "x", "GYRO": "x" + "f" * 9, "SWAI": "xii", "PULSE": "xi", "KAGO": "i", "HROT": "xffs",
                "MPIN": "iifffi", "MSTP": "iifff", "PVP": "ii", "ARMR": "n", "KITM": "n", "QRWD": "xnddd", "TPQ": "i", "TPR": "i", "TPH": "iii",
                "GIVE": "iiniixi", "GIVK": "dddddd" + "n" * 5, "GIVR": "iii", "GIVD": "iii", "VEH": "x" + "f" * 12,
                "HORS": "xxxxx" + "f" * 12, "VPRK": "x" + "f" * 12 + "s", "EWNT": "xnii",
@@ -497,7 +604,11 @@ STATE_FIELDS["RUNE"] = 16
 FIELD_KINDS["RUNE"] = "ixi" + "f" * 12 + "s"
 STATE_FIELDS["RIMP"] = 12
 FIELD_KINDS["RIMP"] = "x" + "f" * 6 + "iiii" + "s"
-SCENE_EFFECTS |= {"RUNE", "RIMP"}
+#   RSUM : alle klappen op zo'n voorwerp bij elkaar, de richtingspijl (HashId, stoot, raakpunt, aantal klappen, scene). Alleen van
+#          wie het stilzette, en alleen naar een plugin die CAP RSUM 1 stuurde.
+STATE_FIELDS["RSUM"] = 9
+FIELD_KINDS["RSUM"] = "x" + "f" * 6 + "is"
+SCENE_EFFECTS |= {"RUNE", "RIMP", "RSUM"}
 #   ARRW : pijl van een speler in de vlucht (plugin arrows.hpp) : fase (0 uitgerust of op de boog, 1 vliegt, 2 ingeslagen, 3 weg), soort
 #          (gewoon, vuur, ijs, stroom, bom, antiek), nummer (fase 0 : aantal per schot, 1..5), plek, snelheid in m/s, scene.
 #          Grenzen in arrow_allowed. Een oudere plugin negeert het.
@@ -525,6 +636,44 @@ SPAWN_NUMBER = re.compile(r"[0-9a-f]{8}")
 DECIMAL_INTEGER = re.compile(r"[+-]?[0-9]+")
 SCENE_KEY = re.compile(r"MainField|[A-Za-z0-9_-]+/[A-Za-z0-9_-]+")
 DIALOGUE_TOKEN = re.compile(r"[A-Za-z0-9_]{1,47}")
+MAX_ANIMS = 400  # ANIM-namen per speler ; Link heeft er 399
+
+
+def keep_state_copy(path):
+    """Voor het opslaan : de vorige versie af en toe bewaren als .bak (alleen een goede komt hier, zie read_state)."""
+    copy = path + ".bak"
+    if not os.path.exists(path) or os.path.exists(copy) and 0 <= time.time() - os.path.getmtime(copy) < STATE_COPY_EVERY:
+        return
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        with open(copy + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(copy + ".tmp", copy)
+    except OSError:
+        pass   # even bezet : de volgende keer
+
+
+def read_state(path, log):
+    """Het geheugenbestand lezen. Kapot (stroomuitval) : opzij als .kapot en de kopie nemen, anders start de server nooit meer."""
+    def load(name):
+        with open(name, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("geen object")
+        return data
+    try:
+        return load(path)
+    except ValueError as exc:
+        log(f"geheugenbestand is kapot ({exc}), opzij gezet als .kapot")
+        os.replace(path, path + ".kapot")
+    try:
+        data = load(path + ".bak")
+        log("de reservekopie van het geheugenbestand is gebruikt")
+        return data
+    except (OSError, ValueError):
+        log("geen bruikbare reservekopie : de spelers melden hun eigen voortgang opnieuw")
+        return {}
 
 
 def valid_fields(kind, values):
@@ -548,6 +697,15 @@ def valid_fields(kind, values):
         except ValueError:
             return False
     return True
+
+
+def life_stored(stored, life, before, together):
+    """Leven dat de server onthoudt na LIFE. together : de ander sloeg deze vijand net ook."""
+    if together and stored == 0:
+        return 0  # net verslagen : een klap die onderweg was laat hem niet weer leven
+    if together and before > life > 0:
+        return max(1, min(life, stored - (before - life)))
+    return life
 
 
 def aggro_kind(sequence):
@@ -718,12 +876,59 @@ class MoonWorld:
         self.moon = None       # laatst gemelde timer
         self.moon_at = float("-inf")  # tijdstip van de laatste bloedmaan hier
         self.moon_old = False  # een ander had al bloedmaan, deze wereld nog niet : timer telt niet mee
+        self.before_moon = set()  # vlaggen op 1 toen de timer terugviel
+        self.to_wipe = None    # daarvan nog niet door het spel gewist ; None : niets te verwachten
+        self.wiped_at = None   # tijdstip waarop het spel ze wiste, None : sinds de laatste bloedmaan nog niet
+        self.absolute = None   # laatst gemelde speltijd
+        self.cap = False       # CAP MOON 1 : moon_old betekent dan "loopt achter", tot MOON 2 of 3
+        self.red = False       # rode dag (MOON 1)
+        self.save_id = None
+        self.behind_at = 0.0   # sinds wanneer hij achterloopt
+        self.old_flags = 0     # genegeerde FLAGR, alleen voor het logboek
+
+
+class Numbers:
+    """Wie welk spelernummer heeft (1 : de host). keys : afdruk van bijnaam of save -> nummer, laatst gebruikte achteraan."""
+
+    def __init__(self):
+        self.keys = {}
+
+    def read(self, data):
+        for key, n in data.items() if isinstance(data, dict) else ():
+            if re.fullmatch(r"[ns][0-9a-f]{16}", key) and type(n) is int and 2 <= n <= 99 and len(self.keys) < MAX_NUMBER_KEYS:
+                self.keys[key] = n
+
+    def learn(self, keys, n):
+        """Deze speler heeft nummer n. Waar : er is iets om te bewaren."""
+        before = dict(self.keys)
+        for key in keys:
+            self.keys.pop(key, None)
+            if n > 1:   # de host is P1 om zijn plek, niet om zijn naam
+                self.keys[key] = n
+        while len(self.keys) > MAX_NUMBER_KEYS:
+            del self.keys[next(iter(self.keys))]
+        return before != self.keys
+
+    def pick(self, keys, host, used, limit):
+        """Nummer voor wie binnenkomt ; used : van wie er nu zijn, limit : zoveel spelers kunnen er mee."""
+        if host and 1 not in used:
+            return 1
+        for key in keys:
+            if key in self.keys and self.keys[key] not in used and self.keys[key] <= max(limit, 2):
+                return self.keys[key]
+        free = [n for n in range(2, max(limit, 2) + 1) if n not in used]
+        if not free:
+            return next(n for n in range(1, 100) if n not in used)
+        # Eerst een nummer dat van niemand is, anders dat van wie het langst weg is.
+        kept = {n: at for at, n in enumerate(self.keys.values())}
+        return min(free, key=lambda n: (kept.get(n, -1), n))
 
 
 class Client:
     def __init__(self, sock, peer, pid):
         self.world = None   # MoonWorld, zie world_of
         self.sock, self.peer, self.pid = sock, peer, pid
+        self.address = sock.getsockname()[0]   # adres van de server zelf waarop hij binnenkwam
         self.buf = b""
         self.count = 0
         self.times = 0
@@ -760,15 +965,36 @@ class Client:
         self.gone = set()      # HashId's die in zijn geladen open wereld weg zijn
         self.fresh = False     # FRSH : zijn spel heeft de wereld net geladen, alles staat er weer
         self.seated = False    # heeft een plek (MAX_PLAYERS)
+        self.seated_at = 0.0
+        self.number = 0        # vast spelernummer (Numbers), 0 : nog niet gegeven
+        self.roster_cap = False  # CAP ROST 1
+        self.life = "0 0"      # laatste HP
+        self.spot_at = 0.0     # laatste SPOT over hem
+        self.mate = None       # --mates : de speler die hij als partner ziet
+        self.mate_since = self.mate_until = 0.0
+        self.shown = {}        # --mates : laatste regel per soort (MTX, MATE_STATE ; WPN per plek)
         self.held = []         # regels die tijdens het wachten binnenkwamen
         self.heard_at = self.connected_at
         self.beast_cap = False
         self.beast_mixed = False
         self.save_id = None    # PROF
-        self.reset_cap = False # CAP KRST 1
-        self.reset_told = None # save waarvoor KRST al verstuurd is
-        self.reset_ok = False  # KRSD : de tegengehouden Koroks staan bij hem op nul en tellen nu gewoon mee
+        self.host_cap = False  # CAP HOST 1
+        self.host_told = None  # laatst gestuurde HOST
+        self.reset_caps = set() # CAP KRST 1, CAP OLDF 1
+        self.reset_told = {}    # KRST of OLDF -> save waarvoor die al verstuurd is
+        self.reset_ok = set()   # KRSD, OLFD : de tegengehouden vlaggen staan bij hem op nul en tellen nu gewoon mee
+        self.life_cap = False  # CAP LIFE 1
+        self.kill_cap = False  # CAP KILL 1
+        self.pulse_cap = False # CAP PULSE 1
+        self.sum_cap = False   # CAP RSUM 1
+        self.moon_cap = False  # CAP MOON 1
+        self.moon_told = float("-inf")  # laatste MOON naar deze speler
+        self.sky_cap = False   # CAP SKY 1
+        self.sky_like = None   # speler dichtbij wiens weer hij volgt
+        self.sky_told = -1     # laatste SKYN
         self.mail_cap = False  # CAP MAIL 1
+        self.anim_cap = False  # CAP ANIM 1
+        self.anims = set()     # al doorgegeven ANIM-namen van deze speler
         self.mail_key = None   # save_id zolang deze verbinding de post krijgt
         self.mail_level = 0    # laatst gemelde CAP MAIL
         self.mailed = set()    # al verstuurd over deze verbinding, nog niet bevestigd
@@ -792,8 +1018,13 @@ def main():
                         help="essai : se presenter avec une autre version du protocole (refus du jeu)")
     parser.add_argument("--password", default=None,
                         help="mot de passe de la session (sinon variable d'environnement COOP_PASSWORD ; vide = aucun)")
+    parser.add_argument("--mates", type=int, choices=(0, 1), default=0,
+                        help="1 : drie of meer spelers, ieder ziet de dichtstbijzijnde als partner (proef, standaard uit)")
     parser.add_argument("--friendly-fire", type=int, choices=(0, 1), default=0,
                         help="elkaar raken : 0 uit (standaard), 1 aan ; geldt voor alle spelers")
+    parser.add_argument("--host-rule", type=int, choices=(0, 1), default=None,
+                        help="1 : zonder host mag een gast niet spelen (standaard als de launcher de server start)")
+    parser.add_argument("--host-address", default=None, help="proef : dit adres is de host in plaats van de pc van de server")
     parser.add_argument("--max-players", type=int, default=MAX_PLAYERS, help="spelers tegelijk (tools/pilot.py telt niet mee)")
     parser.add_argument("--handshake-timeout", type=float, default=HANDSHAKE_TIMEOUT,
                         help="delai maximal d'entree dans la session (secondes)")
@@ -803,6 +1034,8 @@ def main():
         parser.error("--ruta-telemetry requiert l'ecoute sur 127.0.0.1")
     if not 0 < args.handshake_timeout < float("inf"):
         parser.error("--handshake-timeout doit etre positif et fini")
+    from_launcher = args.shutdown_stdin or os.environ.get("BOTW_COOP_SHUTDOWN_STDIN") == "1"
+    host_rule = from_launcher if args.host_rule is None else args.host_rule == 1
     mod_version = read_mod_version()
     proto = args.pretend_version if args.pretend_version is not None else PROTOCOL_VERSION
     password = args.password if args.password is not None else os.environ.get("COOP_PASSWORD")
@@ -822,21 +1055,30 @@ def main():
         request_shutdown()  # launcher weg (buis dicht) : anders blijft deze server de poort bezet houden
 
     signal.signal(signal.SIGINT, request_shutdown)
-    if args.shutdown_stdin or os.environ.get("BOTW_COOP_SHUTDOWN_STDIN") == "1":
+    if from_launcher:
         # Le tube du lanceur n'est pas une socket selectionnable sous Windows.
         threading.Thread(target=read_shutdown, daemon=True).start()
 
-    fh = open(args.log, "a", encoding="utf-8") if args.log else None
+    log_room = MAX_LOG_BYTES
+    if args.log:
+        # Een te vol log begint opnieuw ; en ook binnen een sessie kan geen speler de schijf van de host volschrijven.
+        used = os.path.getsize(args.log) if os.path.exists(args.log) else 0
+        fh = open(args.log, "a" if used < MAX_LOG_BYTES // 2 else "w", encoding="utf-8")
+        log_room -= used if used < MAX_LOG_BYTES // 2 else 0
+    else:
+        fh = None
 
     def log(text):
+        nonlocal log_room
         line = f"{datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]} {text}"
         try:
             print(line, flush=True)
         except (OSError, ValueError):
             pass   # launcher weg (buis dicht) : het spel van de ander loopt door
         try:
-            if fh:
-                fh.write(line + "\n")
+            if fh and log_room > 0:
+                log_room -= len(line) + 1
+                fh.write(line + "\n" if log_room > 0 else "log vol, de rest staat er niet in\n")
                 fh.flush()
         except (OSError, ValueError):
             pass   # schijf vol
@@ -890,21 +1132,29 @@ def main():
     # Drapeaux « lune de sang » actuellement a 1 : contrairement aux autres, ils
     # sortent de la memoire quand un joueur signale leur remise a zero.
     moon_flags = set()
+    moon_new = set()     # daarvan : gemeld nadat de eerste speler zijn wisbeurt van de laatste bloedmaan had
     lives = {}           # (carte, identifiant d'ennemi) -> derniere vie annoncee
+    life_hits = {}       # zelfde sleutel -> {speler: tijd van zijn laatste eigen klap} (life_stored)
     felled = {}          # HashId van een boom -> bericht, oudste eerst
     no_trunk = set()     # HashId's uit felled waarvan ook de stam kapot is
     regrown_at = None    # speltijd van de laatste bloedmaan die de lijsten wiste
+    moon_at = None       # speltijd van de laatste bloedmaan van de sessie ; None : nog geen, of een ouder geheugenbestand
+    moon_last = 0.0      # laatste timer van de sessie, voor als niemand meer meetelt
+    moon_late = set()    # saves die die bloedmaan nog moeten inhalen
+    red_since = None     # tijdstip waarop de rode dag van de sessie begon
     broken = {}          # HashId van een kapot voorwerp -> scene, oudste eerst
     picked = {}          # vlag van een voorwerp dat vanzelf terugkomt -> (vervaltijd, bericht), oudste eerst
     gone_at = {}         # HashId uit felled of broken -> plek (x, z) van wie het meldde ; na een herstart onbekend
     gone_left = []       # (tot wanneer, gone, laatste plek, bijnaam) van wie net wegviel : zijn spel loopt misschien door
     fires = {}           # HashId van een vuur -> (vervaltijd, bericht), oudste eerst
     last_time = None
+    sky = None           # (dag, tabel) : weer van de sessie, zie SKY_TABLE
     session_abs = None   # heure de la session en unites absolues (jours * 360 + heure)
     clock_owner = None
     owner_changes = 0
     rupees = None        # gedeelde portemonnee (None : nog niemand binnen)
     rupee_totals = collections.OrderedDict()  # eerdere totalen, nieuwste achteraan
+    numbers = Numbers()
     rescues = {}         # redder (rescue_key) -> time.time() waarop die weer kan redden
     dirty = False
     limits_logged = set()
@@ -987,7 +1237,7 @@ def main():
         nonlocal dirty
         parts = payload.split()
         h = int(parts[0], 16)
-        if h == 0 or h in blocked_flags or parts[2] not in QUEST_REWARD_KINDS or not 1 <= int(parts[4]) <= 999 or int(parts[3]) < 0 \
+        if h == 0 or h in koroks.flags or parts[2] not in QUEST_REWARD_KINDS or not 1 <= int(parts[4]) <= 999 or int(parts[3]) < 0 \
                 or parts[1].startswith("Armor_"):
             return False
         if h not in quest_rewards and len(quest_rewards) >= MAX_QUEST_REWARDS:
@@ -1076,21 +1326,22 @@ def main():
         if len(parts) != 2 or parts[0] != "PROF" or client.pilot or not SAVE_ID.fullmatch(parts[1]):
             return False
         if client.save_id != parts[1]:
-            client.reset_ok = False
+            client.reset_ok.clear()
         client.save_id = parts[1]
+        if client.number:
+            number_check(client)
         mail_open(client)
         reset_tell(client)
         return ledger is None
 
     def reset_tell(client):
-        if not reset_tag or client.pilot or not client.reset_cap or client.save_id in (None, client.reset_told):
-            return
-        client.reset_told = client.save_id
-        ready = any(client.save_id.startswith(name) for name in reset_done)
-        send(client, f"KRST {reset_tag} {int(ready)} {' '.join(f'{h:08x}' for h in sorted(blocked_flags))}\n")
+        for r in (koroks, leftovers):
+            if r.tag and not client.pilot and r.order in client.reset_caps and client.save_id not in (None, client.reset_told.get(r.order)):
+                client.reset_told[r.order] = client.save_id
+                send(client, r.line(client.save_id))
 
     def withheld(client, h):
-        return h in blocked_flags and not client.reset_ok
+        return any(h in r.flags and r.order not in client.reset_ok for r in (koroks, leftovers))
 
     def mail_ack(client, mail_id):
         nonlocal dirty, gifts_unsaved
@@ -1199,43 +1450,33 @@ def main():
     # Vlaggen die in deze partij nooit worden doorgegeven of bewaard : een speler begint daarmee opnieuw,
     # terwijl de ander ze al heeft (<partij>.niet-delen.txt, een hash van 8 tekens per regel). Met een regel "klaar <profiel>"
     # (het hele nummer of minstens de eerste 8 tekens) erbij zet elke andere save ze een keer op nul en gelden ze daarna weer.
-    blocked_flags = set()
-    reset_done = set()
-    reset_tag = None
+    koroks = ResetList("KRST", "KRSD", MAX_RESET_FLAGS, "Koroks")
+    leftovers = ResetList("OLDF", "OLFD", MAX_OLD_FLAGS, "oude resten")
     if args.state:
-        try:
-            with open(os.path.splitext(args.state)[0] + ".niet-delen.txt", encoding="utf-8") as f:
-                for line in f:
-                    word = line.split("#", 1)[0].strip()
-                    ready = re.fullmatch(r"klaar\s+([0-9a-f]{8,32})", word.lower())
-                    if ready:
-                        reset_done.add(ready[1])
-                    elif len(word) == 8:
-                        try:
-                            blocked_flags.add(int(word, 16))
-                        except ValueError:
-                            pass
-        except (OSError, UnicodeDecodeError):
-            pass
-        if blocked_flags:
-            log(f"{len(blocked_flags)} vlaggen worden in deze partij niet gedeeld")
-        if reset_done and len(blocked_flags) > MAX_RESET_FLAGS:
-            log(f"te veel vlaggen om opnieuw te beginnen (hooguit {MAX_RESET_FLAGS}) : ze blijven tegengehouden")
-        elif reset_done and blocked_flags:
-            reset_tag = f"{zlib.crc32(' '.join(f'{h:08x}' for h in sorted(blocked_flags)).encode()) or 1:08x}"
-            log(f"opnieuw beginnen met {len(blocked_flags)} Koroks (kenmerk {reset_tag}), al klaar : {len(reset_done)} spelers")
+        party = os.path.splitext(args.state)[0]
+        koroks.read(party + ".niet-delen.txt")
+        if koroks.flags:
+            log(f"{len(koroks.flags)} vlaggen worden in deze partij niet gedeeld")
+        if koroks.done:
+            koroks.start(log)
+        leftovers.read(party + ".oude-resten.txt")
+        leftovers.flags -= koroks.flags
+        leftovers.start(log)
 
     if args.state and os.path.exists(args.state):
-        with open(args.state, encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_state(args.state, log)
         # Alleen wat na het opnieuw beginnen gevonden is telt ; een oudere lijst uit dit bestand niet.
-        saved_reset = data.get("reset_flags")
-        found_again = {str(h) for h in saved_reset} if reset_tag and isinstance(saved_reset, list) else set()
+        found_again = set()
+        for r, name in ((koroks, "reset_flags"), (leftovers, "old_flags")):
+            if r.tag and isinstance(data.get(name), list):
+                found_again.update(str(h) for h in data[name])
         for name, memory, limit in (("flags", flags, MAX_FLAGS), ("moon_flags", moon_flags, MAX_MOON_FLAGS)):
-            for h in data.get(name, []):
+            for h in data[name] if isinstance(data.get(name), list) else []:
                 if full(memory, limit, name):
                     break
-                if int(h, 16) in blocked_flags and h not in found_again:
+                if not isinstance(h, str) or not SPAWN_NUMBER.fullmatch(h):
+                    continue
+                if int(h, 16) in koroks.flags | leftovers.flags and h not in found_again:
                     continue
                 if int(h, 16) in SESSION_FLAGS:
                     continue   # garde par un relais plus ancien : ne plus le rejouer (NOTES 6.90)
@@ -1277,8 +1518,18 @@ def main():
             try:
                 h, d = last_time.split()[:2]
                 session_abs = float(d) * 360.0 + float(h)
-            except ValueError:
+            except (ValueError, AttributeError):
                 last_time = None
+        saved_moon = data.get("moon")
+        if isinstance(saved_moon, dict) and session_abs is not None:
+            at, timer, late = saved_moon.get("at"), saved_moon.get("timer"), saved_moon.get("late")
+            # Later dan de klok van de sessie kan niet : dan zou elke wereld altijd achterlopen.
+            if isinstance(at, (int, float)) and not isinstance(at, bool) and 0.0 <= at <= session_abs + MOON_LAG:
+                moon_at = float(at)
+                if isinstance(timer, (int, float)) and 0.0 <= timer < MAX_MOON_TIMER:
+                    moon_last = float(timer)
+                if isinstance(late, list):
+                    moon_late.update([x for x in late if isinstance(x, str) and SAVE_ID.fullmatch(x)][:MAX_MOON_LATE])
         saved_rupees = data.get("rupees")
         if isinstance(saved_rupees, int) and not isinstance(saved_rupees, bool) and 0 <= saved_rupees <= MAX_RUPEES:
             rupees = saved_rupees
@@ -1286,6 +1537,7 @@ def main():
             for total in [*(old_totals if isinstance(old_totals, list) else ())][-MAX_RUPEE_TOTALS:] + [rupees]:
                 if isinstance(total, int) and not isinstance(total, bool) and 0 <= total <= MAX_RUPEES:
                     rupee_totals[total] = None
+        numbers.read(data.get("numbers"))
         saved_rescues = data.get("rescues")
         for key, until in (saved_rescues.items() if isinstance(saved_rescues, dict) else ()):
             if isinstance(until, (int, float)) and 0 < until - time.time() <= RESCUE_DELAY:
@@ -1304,16 +1556,19 @@ def main():
             return
         tmp = args.state + ".tmp"
         try:
+            keep_state_copy(args.state)
             with open(tmp, "w", encoding="utf-8") as f:
                 # dumps en niet dump : dat laatste schrijft stukje voor stukje, zes keer zo traag, en zolang wacht iedereen.
                 f.write(json.dumps({"flags": sorted(f"{h:08x}" for h in flags),
-                           "reset_flags": sorted(f"{h:08x}" for h in flags & blocked_flags),
+                           "reset_flags": sorted(f"{h:08x}" for h in flags & koroks.flags),
+                           "old_flags": sorted(f"{h:08x}" for h in (flags | moon_flags) & leftovers.flags),
                            "moon_flags": sorted(f"{h:08x}" for h in moon_flags), "time": last_time,
                            "rupees": rupees, "rupee_totals": list(rupee_totals), "felled": list(felled.values()),
                            "no_trunk": [f"{h:08x}" for h in felled if h in no_trunk],
                            "broken": [f"{h:08x}" for h, scene in broken.items() if scene == OPEN_WORLD],
                            "quest_rewards": [[giver, line] for giver, items in quest_rewards.values() for line in items.values()],
-                           "mail": mailbox, "gifts_done": list(gifts_done),
+                           "mail": mailbox, "gifts_done": list(gifts_done), "numbers": numbers.keys,
+                           "moon": None if moon_at is None else {"at": moon_at, "timer": moon_last, "late": sorted(moon_late)},
                            "rescues": {k: v for k, v in rescues.items() if v > time.time()}}))
             os.replace(tmp, args.state)
         except OSError as exc:
@@ -1344,8 +1599,145 @@ def main():
         # Een verzette pc-klok maakt de wachttijd nooit langer dan RESCUE_DELAY.
         return min(RESCUE_DELAY, max(0.0, rescues.get(rescue_key(client), 0.0) - time.time()))
 
+    def is_mate(target, source):
+        return not args.mates or target.pilot or target.mate is source
+
+    def mate_set(client, mate, now, why):
+        old, client.mate, client.mate_since, client.mate_until = client.mate, mate, now, 0.0
+        log(f"joueur {client.pid} : maat is nu speler {mate.pid} ({why})")
+        if mate.nickname:
+            send(client, f"NICK {mate.pid} {mate.nickname}\n")
+        tell_rescue(client, mate)
+        # Eerst zijn plek : daarna hoort de rest bij hem. Wat de vorige wel had en hij niet, gaat uit.
+        lines = {}
+        if old is not None:
+            lines = {key: f"WPN {key[1]} 00000000{NO_MOVE} 0" for key in old.shown if key[0] == "WPN"}
+            lines |= {("GEAR",): "GEAR 0 0 0", ("VEH",): f"VEH 0{NO_MOVE}", ("HORS",): f"HORS 0 0 0 0 0{NO_MOVE}"}
+        lines |= {key: line for key, line in mate.shown.items() if key[0] != "MTX"}
+        if ("MTX",) in mate.shown and now - mate.scene_at < SCENE_POSE_LIFETIME:
+            lines = {("MTX",): mate.shown["MTX",]} | lines
+        for line in lines.values():
+            verb, _, rest = line.partition(" ")
+            send(client, f"{verb} {mate.pid} {rest}\n")
+
+    def mate_pick(client, now):
+        """Kies of houd de maat : zelfde scene eerst, dan de dichtstbijzijnde, en niet steeds heen en weer."""
+        if client.pilot or not client.seated or not entered(client):
+            return
+        others = [c for c in clients.values() if c is not client and c.seated and entered(c)]
+        if client.mate not in others:
+            client.mate = None
+        if not others:
+            return
+
+        def rank(c):
+            fresh = c.pos is not None and now - c.scene_at < MATE_STALE
+            same = fresh and client.pos is not None and c.scene == client.scene
+            return (not same, not fresh), math.dist(c.pos, client.pos) if same else 0.0
+
+        best = min(others, key=lambda c: (rank(c), c is not client.mate, c.pid))
+        if best is client.mate:
+            return
+        if client.mate is not None:
+            if now < client.mate_until or now - client.mate_since < MATE_HOLD:
+                return
+            (place, far), (mine, near) = rank(best), rank(client.mate)
+            if place == mine and far > near * MATE_CLOSER - MATE_CLOSER_M:
+                return
+        mate_set(client, best, now, "eerste" if client.mate is None else "dichterbij")
+
+    def mate_ask(client, target, parts, now):
+        """Vraag, gift of antwoord voor target : die twee worden elkaars maat. Onwaar : hij is al met een ander bezig."""
+        if client.pilot or target.pilot:
+            return True
+        if target.mate is not client:
+            if now < target.mate_until:
+                if parts[0] == "TPQ":
+                    send(client, f"TPR {target.pid} 0\n")
+                elif parts[0] == "GIVE":
+                    send(client, f"GIVR {target.pid} {client.pid} {parts[1]} 0\n")
+                return False
+            mate_set(target, client, now, "vraag of gift")
+        if client.mate is not target:
+            mate_set(client, target, now, "vraag of gift")
+        client.mate_until = target.mate_until = now + MATE_PIN
+        return True
+
     def tell_rescue(target, about):
+        if target is not about and not is_mate(target, about):
+            return
         send(target, f"RCLK {about.pid} {math.ceil(rescue_left(about))}\n")
+
+    guests = 0           # laatst gemelde aantal gasten
+
+    def is_host(client):
+        # De host speelt op de pc waar de server draait : dan is zijn adres dat van de server zelf.
+        if args.host_address is not None:
+            return client.peer[0] == args.host_address
+        return client.peer[0] == client.address
+
+    def host_tell():
+        """Elke gast weet of de host meedoet. Een spel dat laadt of op het titelscherm staat is gewoon verbonden."""
+        nonlocal guests
+        n = sum(not is_host(c) and not c.pilot and c.seated and entered(c) for c in clients.values())
+        if n != guests:
+            guests = n
+            log(f"GUESTS {n}")   # de launcher van de host leest deze regel : tekst niet wijzigen
+        here = any(is_host(c) and c.seated and entered(c) for c in clients.values())
+        for c in list(clients.values()):
+            state = 0 if not host_rule or is_host(c) else 1 if here else 2
+            if c.host_cap and c.seated and entered(c) and c.host_told != state:
+                c.host_told = state
+                send(c, f"HOST {state}\n")
+                if state:
+                    log(f"joueur {c.pid} is gast : {'de host is er' if state == 1 else 'de host is er niet, hij wacht'}")
+
+    def number_keys(client):
+        # Alleen afdrukken : de bijnaam zelf hoort niet in het geheugenbestand. Dubbele bijnaam : dan telt hij niet mee.
+        twin = any(c is not client and c.nickname == client.nickname for c in clients.values())
+        return [kind + hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
+                for kind, text in (("n", None if twin else client.nickname), ("s", client.save_id)) if text]
+
+    def seat_line(client):
+        return f"SEAT {client.pid} {client.number} {client.nickname or '-'}\n"
+
+    def number_check(client):
+        """Geef een speler zijn nummer, en onthoud het bij zijn bijnaam en save."""
+        nonlocal dirty
+        if client.pilot or not client.seated or not entered(client):
+            return
+        keys, host = number_keys(client), is_host(client)
+        if not client.number:
+            now = time.monotonic()
+            if not client.nickname and now - client.seated_at < NUMBER_WAIT:
+                return
+            old = next((c for c in clients.values() if c is not client and c.seated and c.nickname and c.nickname == client.nickname), None)
+            if old is not None and args.max_players > 2:
+                # Zelfde bijnaam : meestal hijzelf, met een oude verbinding die nog half openstaat (seat_check, volle server).
+                if now - old.heard_at >= SEAT_SILENT:
+                    log(f"joueur {client.pid} is speler {old.pid} van net (oude verbinding {now - old.heard_at:.0f} s stil)")
+                    drop(old, "vervangen door zijn nieuwe verbinding")
+                elif now - client.seated_at < SEAT_WAIT:
+                    return
+                keys = number_keys(client)
+            client.number = numbers.pick(keys, host, {c.number for c in clients.values()}, args.max_players)
+            log(f"joueur {client.pid} is P{client.number}{' (host)' if host else ''}")
+            seat_tell(client)
+        dirty |= numbers.learn(keys, client.number)
+
+    def seat_tell(client):
+        for c in list(clients.values()):
+            if c.roster_cap and client.number:
+                send(c, seat_line(client))
+
+    def spot_tell(client, parts, now):
+        """Plek en leven van een speler, voor wie hem niet als maat heeft."""
+        if not client.number or now - client.spot_at < SPOT_EVERY:
+            return
+        client.spot_at = now
+        for c in list(clients.values()):
+            if c.roster_cap and c is not client and not is_mate(c, client):
+                send(c, f"SPOT {client.pid} {parts[4]} {parts[8]} {parts[12]} {parts[3]} {parts[11]} {client.life} {parts[-1]}\n")
 
     left = []            # (bijnaam, adres, tot wanneer) van wie net wegviel : zijn plek blijft even vrij
     fulls = {}           # adres -> aantal weigeringen omdat de server vol is (logboek begrensd)
@@ -1381,13 +1773,15 @@ def main():
             drop(old, "vervangen door zijn nieuwe verbinding")
         left[:] = kept
         client.seated = True
+        client.seated_at = now
         if client.waiting:
             client.waiting = False
             # Wat hij intussen stuurde, alsnog gewoon behandelen.
             client.buf = b"".join(raw + b"\n" for raw in client.held) + client.buf
             client.held = []
+        host_tell()
         if len(others) >= 2:
-            for c in clients.values():
+            for c in list(clients.values()):   # send kan iemand verbreken
                 send(c, "CAP TO 1\n")
         if client.authed:
             greet(client)
@@ -1395,7 +1789,7 @@ def main():
     def greet(client):
         send(client, f"RULE FF {args.friendly_fire}\n")
         for other in list(clients.values()):
-            if other is not client and other.nickname and entered(other):
+            if other is not client and other.nickname and entered(other) and is_mate(client, other):
                 send(client, f"NICK {other.pid} {other.nickname}\n")
         for other in list(clients.values()):
             if not other.pilot and entered(other):
@@ -1566,13 +1960,38 @@ def main():
         found = [c.world for c in clients.values() if c.world is not None and not c.pilot]
         return [w for w in found + list(absent_worlds.values()) if w is not world]
 
+    def moon_wipe_step(world, h, now):
+        """Het spel wist de vlaggen niet als de timer terugvalt, maar pas bij het volgende laden of rusten (sessie 23-12-2026 :
+        4 en 42 minuten later). Bijna alles van voor de bloedmaan op 0 : dit is die wisbeurt, geen geladen save."""
+        if world.to_wipe is None:
+            return
+        world.to_wipe.discard(h)
+        if len(world.to_wipe) * 10 > len(world.before_moon):
+            return
+        world.to_wipe, world.wiped_at = None, now
+        if all(other.wiped_at is None for other in other_worlds(world)):
+            moon_new.clear()
+        for other in other_worlds(world):
+            for mark in other.stale.values():
+                if mark[0] is world and now - mark[1] < MOON_WINDOW_S:
+                    mark[2] = True
+
+    def killed_since_moon(client, h, now):
+        """Late wisbeurt van de tweede speler : wat na die van de eerste nog in de lijst staat, is een nieuwe kill en blijft."""
+        world = world_of(client)
+        wiping = world.to_wipe is not None or (world.wiped_at is not None and now - world.wiped_at < MOON_WINDOW_S)
+        return wiping and h in moon_flags and h in moon_new and any(
+            w.wiped_at is not None and (world.wiped_at is None or w.wiped_at < world.wiped_at) for w in other_worlds(world))
+
     def moon_flag_reset(client, h, now):
         # Wie deze vlag nog op 1 heeft, stuurt hem bij de volgende hersynchronisatie opnieuw : die 1 is oud,
         # tot hij daar zelf op 0 is geweest. Een nieuwe kill geeft daar altijd eerst een FLAGR 0.
         world = world_of(client)
         world.known.discard(h)
         world.stale.pop(h, None)
-        sure = world.moon is None or now - world.moon_at < MOON_WINDOW_S
+        moon_wipe_step(world, h, now)
+        sure = (world.moon is None or now - world.moon_at < MOON_WINDOW_S
+                or (world.wiped_at is not None and now - world.wiped_at < MOON_WINDOW_S))
         for other in other_worlds(world):
             if h in other.known:
                 other.stale[h] = [world, now, sure]
@@ -1609,6 +2028,14 @@ def main():
         world = world_of(client)
         before, first = world.moon, client.moon is None
         client.moon = world.moon = value
+        if before is not None and value > before + MOON_DROP:
+            # Een save van voor de bloedmaan geladen : zijn oude timer en vlaggen tellen weer niet mee.
+            world.to_wipe = None
+            fresh = [c.moon for c in clients.values() if c is not client and c.moon is not None and not world_of(c).moon_old]
+            if world.moon_at > float("-inf") and fresh and value > max(fresh) + MOON_DROP:
+                world.moon_old = True
+                for h in (world.known | world.before_moon) - moon_flags:
+                    world.stale[h] = [None, now, True]
         if before is None or value >= before - MOON_DROP or value >= MOON_FRESH:
             if world.moon_old and any(c.moon is not None and not world_of(c).moon_old and value <= c.moon
                                       for c in clients.values() if c is not client):
@@ -1618,6 +2045,10 @@ def main():
         world.moon_old = False
         world.moon_at = now
         world.stale.clear()
+        world.before_moon, world.to_wipe, world.wiped_at = set(world.known), set(world.known) or None, None
+        if not caught_up:
+            for other in other_worlds(world):
+                other.wiped_at = None   # van de vorige bloedmaan
         if first:
             return True   # daling tijdens de afwezigheid : zegt niets over de anderen
         for other in other_worlds(world):
@@ -1629,6 +2060,164 @@ def main():
         log(f"joueur {client.pid} : bloedmaan, timer {before:.1f} -> {value:.1f}")
         return True
 
+    def moon_red():
+        """Een speler die meetelt heeft een rode dag. Vlak na een bloedmaan staat die van daarnet soms nog even aan."""
+        return [c for c in clients.values() if c.moon_cap and world_of(c).red and not world_of(c).moon_old and c.world.absolute is not None
+                and (moon_at is None or c.world.absolute - moon_at >= MOON_AFTERGLOW)]
+
+    def moon_session():
+        """Timer van de sessie : de hoogste van wie meetelt, -1 : niemand. Wie nog geen bloedmaan had na die van een ander telt
+        niet mee : zijn hoge timer zou daar meteen een tweede geven. Op een rode dag ook niet wie die nog moet krijgen."""
+        red = moon_red()
+        return max((c.moon for c in clients.values() if c.moon is not None and not world_of(c).moon_old
+                    and (not red or not c.moon_cap or c in red)), default=-1.0)
+
+    def moon_is_late(client, why, now):
+        nonlocal dirty
+        world = world_of(client)
+        world.moon_old, world.behind_at, world.old_flags = True, now, 0
+        if world.save_id is not None and len(moon_late) < MAX_MOON_LATE:
+            moon_late.add(world.save_id)
+            dirty = True
+        log(f"joueur {client.pid} : loopt een bloedmaan achter ({why}), wordt stil bijgewerkt")
+
+    def moon_check(client, value, absolute, now):
+        """TIME van een speler met CAP MOON : miste zijn wereld de laatste bloedmaan van de sessie ? Alleen bij binnenkomen of na
+        het laden van een andere stand : daarna weet de relay het al."""
+        world = world_of(client)
+        before, timer, joined = world.absolute, world.moon, client.moon is None
+        client.moon = world.moon = value
+        world.absolute, world.cap = absolute, True
+        if client.save_id is not None:
+            world.save_id = client.save_id
+        if world.moon_old or moon_at is None:
+            return
+        if world.save_id in moon_late:
+            return moon_is_late(client, "nog van de vorige keer", float("-inf"))
+        if not joined and before is not None and absolute >= before - 2.0 and (timer is None or value <= timer + MOON_DROP):
+            return
+        # Een save uit een latere tijd : de klok van wie hier al speelt telt, anders kreeg die zo een extra bloedmaan.
+        others = any(c is not client and c.moon is not None and not world_of(c).moon_old for c in clients.values())
+        since = (min(absolute, session_abs) if others and session_abs is not None else absolute) - moon_at
+        if since < -MOON_LAG:
+            moon_is_late(client, "zijn save is van ervoor", float("-inf"))
+        elif value > since + MOON_SLACK:
+            moon_is_late(client, f"timer {value:.1f}, en de bloedmaan was {since:.1f} geleden", float("-inf"))
+
+    def moon_tell(client, now):
+        """Na TIME : wat moet deze speler nog doen ? Herhalen tot hij antwoordt."""
+        nonlocal red_since
+        red = moon_red()
+        red_since = None if not red else now if red_since is None else red_since
+        world = world_of(client)
+        if now - client.moon_told < MOON_REPEAT_S:
+            return
+        if world.moon_old:
+            if now - world.behind_at >= MOON_GRACE_S:
+                timer = moon_session()
+                if timer < 0.0:   # niemand telt mee : zo ver als het was, en nooit verder dan de tijd sinds de bloedmaan
+                    timer = max(0.0, min(moon_last, (session_abs or 0.0) - (moon_at or 0.0)))
+                client.moon_told = now
+                send(client, f"MOON 2 {timer:.1f}\n")
+        elif red and client not in red and now - red_since >= MOON_RED_WAIT_S:
+            # Alleen als zijn klok gelijk loopt : een dag te vroeg rood geeft een dag te vroeg bloedmaan.
+            first = max(red, key=lambda c: c.world.absolute)
+            if abs(world.absolute - first.world.absolute) <= 5.0 and world.absolute // 360.0 == first.world.absolute // 360.0:
+                client.moon_told = now
+                send(client, f"MOON 1 {first.moon:.1f} {int(first.world.absolute // 360.0)}\n")
+
+    def moon_done(client):
+        """Zijn wereld is gewist (stil of met zijn eigen filmpje) : terug wat er sinds de bloedmaan van de sessie gebeurde."""
+        nonlocal dirty
+        world = world_of(client)
+        world.moon_old = False
+        world.known.clear()
+        world.stale.clear()
+        if world.save_id in moon_late:
+            moon_late.discard(world.save_id)
+            dirty = True
+        if len(client.pending) < MAX_PENDING:
+            client.pending.extend(("FLAGR", h) for h in sorted(moon_flags) if not withheld(client, h))
+            client.pending.extend(gone_lines())
+
+    def moon_report(client, what, now):
+        """MOON van een speler (0..3)."""
+        nonlocal moon_at, moon_last, red_since, dirty, last_time
+        world = world_of(client)
+        world.cap = True
+        if what < 2:
+            world.red = what == 1
+            return
+        if world.absolute is None:
+            return
+        if what == 3 or (world.moon_old and moon_at is not None and world.absolute - moon_at < MOON_APART):
+            if world.moon_old:
+                log(f"joueur {client.pid} : {'stil bijgewerkt na' if what == 3 else 'had zijn eigen filmpje van'} de bloedmaan, "
+                    f"{world.old_flags} oude vlaggen genegeerd, {len(moon_flags)} nieuwe terug")
+                moon_done(client)
+            return
+        log(f"joueur {client.pid} : bloedmaan van de sessie op {world.absolute:.1f}, {len(moon_flags)} vlaggen en {len(lives)} levens vergeten")
+        moon_at, moon_last, red_since = world.absolute, 0.0, None
+        moon_late.clear()
+        for memory in (moon_flags, moon_new, lives, life_hits):
+            memory.clear()
+        world.moon_old, client.moon, world.moon = False, 0.0, 0.0
+        world.known.clear()
+        world.stale.clear()
+        for other in clients.values():
+            if other is not client and other.moon_cap and other.moon is not None:
+                moon_is_late(other, f"speler {client.pid} had hem net", now)
+        for other in absent_worlds.values():
+            if other.cap:
+                other.moon_old, other.behind_at = True, now
+                if other.save_id is not None and len(moon_late) < MAX_MOON_LATE:
+                    moon_late.add(other.save_id)
+        moon_late.discard(world.save_id)
+        forget_world_events("bloedmaan")
+        if last_time and len(last_time.split()) > 3:
+            fields = last_time.split()
+            fields[3] = "0.0"
+            last_time = " ".join(fields)
+        dirty = True
+
+    def sky_report(client, day, table):
+        nonlocal sky
+        # Zijn klok loopt nog achter : na het gelijkzetten meldt hij de tabel van de goede dag.
+        if client.pilot or session_abs is None or day != int(session_abs // 360.0):
+            return
+        before = sky
+        if sky is None:
+            sky = (day, table)
+        elif day > sky[0]:
+            # De tabel van de sessie schuift op zoals in het spel ; alleen de nieuwe dagen komen van wie het eerst meldt.
+            # Een sprong van drie dagen of meer (iemand met een latere wereld komt erbij) : het weer blijft wat het was.
+            new = (day - sky[0]) * 6
+            if new < SKY_SLOTS:
+                rows = range(0, SKY_CLIMATES * SKY_SLOTS, SKY_SLOTS)
+                sky = (day, "".join(sky[1][r + new:r + SKY_SLOTS] + table[r + SKY_SLOTS - new:r + SKY_SLOTS] for r in rows))
+            else:
+                sky = (day, sky[1])
+        if sky != before:
+            log(f"joueur {client.pid} : weer van de sessie voor dag {day}" + (" (eerste)" if before is None else ""))
+        for other in list(clients.values()):
+            if other.sky_cap and (table != sky[1] if other is client else sky != before):
+                send(other, f"SKY {sky[0]} {sky[1]}\n")
+
+    def sky_near():
+        # Altijd het laagste nummer dichtbij, en nooit een hoger dan het eigen : zo volgen twee spelers elkaar niet.
+        for c in list(clients.values()):
+            if not c.sky_cap:
+                continue
+            near = [o for o in clients.values() if o.pid < c.pid and not o.pilot and o.weather is not None and 0 <= o.weather <= 8
+                    and c.pos is not None and o.pos is not None and c.scene == o.scene == OPEN_WORLD
+                    and math.dist(c.pos, o.pos) <= (SKY_FAR if o.pid == c.sky_like else SKY_NEAR)]
+            like = min(near, key=lambda o: o.pid, default=None)
+            c.sky_like = like and like.pid
+            told = like.weather if like else -1
+            if told != c.sky_told:
+                c.sky_told = told
+                send(c, f"SKYN {told}\n")
+
     def time_for(recipient, payload):
         # Meteo de la session : celle du joueur de plus petit identifiant (pas celle du
         # joueur qui mene l'heure, qui change sans cesse : un suiveur qui force la meteo
@@ -1638,6 +2227,9 @@ def main():
         fields = payload.split()
         authority = min(players, key=lambda c: c.pid) if players else None
         # Aucun joueur de reference en ligne (serveur relance) : pas de meteo a imposer.
+        # Wie het weer van de sessie kent (CAP SKY), heeft dit niet nodig.
+        if recipient.sky_cap:
+            authority = None
         fields[2] = "-1" if authority is None or recipient is authority else str(authority.weather)
         # Climat : celui de la reference (le plugin ne suit sa meteo que dans le meme climat) ;
         # jamais celui d'un autre joueur. Seulement apres le minuteur (4e valeur).
@@ -1874,6 +2466,7 @@ def main():
     beast_hash = 0x9b3e2eff
     encounters = {}  # (carte, hachage) -> Encounter
     encounter_attempt = [0]
+    beast_kills = {}  # HashId van een verslagen Beestbaas -> (naam of nummer, nummer) van wie hem als eerste versloeg
 
     class Encounter:
         __slots__ = ("present", "attempt", "members", "beast_eyes")
@@ -1955,6 +2548,13 @@ def main():
             log(f"joueur {client.pid} : present dans la rencontre {h:08x} ({life}/{max_life} PV, {client.scene})")
         enc.present[client.pid] = (now, life, max_life, eyes)
         encounter_update(key, enc, now)
+        if h in beast_kills and BEAST_BOSSES[h] == client.scene:
+            # Elke seconde opnieuw zolang de baas daar leeft : de plugin past het toe als het rustig is.
+            who, pid = beast_kills[h]
+            if who == (client.nickname or client.pid):
+                del beast_kills[h]  # zelf een oudere save geladen : dit gevecht begint voor allebei opnieuw
+            elif client.kill_cap:
+                send(client, f"KILL {pid} {h:08x} {client.scene}\n", state_scene=client.scene)
         if h == beast_hash:
             available = encounter_members(key, enc, now)
             mixed = len({enc.present[c.pid][3] is None for c in available}) > 1
@@ -1991,6 +2591,17 @@ def main():
                 targets.append(f"J{c.pid}")
         label = f"oeil {eye:02d}" if eye is not None else f"degats {damage} PV"
         log(f"joueur {client.pid} : {label} sur {h:08x}, tentative n.{attempt} -> {', '.join(targets) or 'personne'}")
+
+    def beast_kill(client, h, now):
+        if client.pilot or BEAST_BOSSES.get(h) != client.scene or not in_scene(client, client.scene, now):
+            return
+        if h in beast_kills:
+            return  # de ander was eerst, of dit is zijn klap die hier net is toegepast
+        beast_kills[h] = (client.nickname or client.pid, client.pid)
+        log(f"joueur {client.pid} : Beestbaas {h:08x} verslagen, telt voor allebei")
+        for c in list(clients.values()):
+            if c is not client and c.kill_cap and in_scene(c, client.scene, now):
+                send(c, f"KILL {client.pid} {h:08x} {client.scene}\n", scene_source=client)
 
     def encounter_leave(client, now):
         for key, enc in list(encounters.items()):
@@ -2060,9 +2671,13 @@ def main():
         # Un jeu refuse n'est jamais entre dans la session : rien a annoncer aux autres.
         if client.pilot or not announce or not entered(client):
             return
+        host_tell()
         for other in list(clients.values()):
             other.tpq_last = (None, 0.0)   # wie terugkomt, kent de vraag van daarnet niet meer
-            send(other, f"BYE {client.pid}\n")
+            if is_mate(other, client):     # BYE wist in de mod ook de reddingsklok van een andere partner
+                send(other, f"BYE {client.pid}\n")
+            if other.roster_cap and client.number:
+                send(other, f"SEAT {client.pid} 0 -\n")
         for other in list(clients.values()):
             # Een speler die opnieuw binnenkwam terwijl zijn oude lijn nog openstond, heeft nu weer een unieke bijnaam.
             if not other.pilot and other.nickname and other.nickname == client.nickname and entered(other):
@@ -2071,6 +2686,7 @@ def main():
                         tell_rescue(target, other)
 
     ticks = 0
+    next_mate = 0.0
     last_lease_tick = time.monotonic()
     while not stop_requested.is_set():
         # Etat complet demande par un joueur : 100 lignes par quart de seconde, pour
@@ -2083,6 +2699,8 @@ def main():
                 continue
             if c.waiting and not c.closing and now - c.waiting_since >= 1.0:
                 seat_check(c, now)
+            if not c.number:
+                number_check(c)
             if c.pending and not c.closing and now >= c.next_state_at:
                 # Les entrees mutables sont relues avant la mise en file. Une lune
                 # de sang ou un coup a pu changer l'etat depuis la demande.
@@ -2132,6 +2750,10 @@ def main():
                 if batch:
                     send(c, "".join(batch))
         lease_watch(now)
+        if args.mates and now >= next_mate:
+            next_mate = now + MATE_TICK
+            for c in list(clients.values()):
+                mate_pick(c, now)
         ticks += 1
         if ticks % STATE_SAVE_TICKS == 0 if save_retry_at is None else now >= save_retry_at:
             save_state()
@@ -2299,23 +2921,57 @@ def main():
                     if token != client.nickname:
                         client.nickname = token
                         for other in list(clients.values()):
-                            if other is not client and not other.pilot:
+                            if other is not client and not other.pilot and is_mate(other, client):
                                 send(other, f"NICK {client.pid} {token}\n")
                         for other in list(clients.values()):
                             if not other.pilot and entered(other):
                                 tell_rescue(other, client)
+                        seat_tell(client)
+                        number_check(client)
                 elif mail_save_id(client, parts):
                     continue
                 elif parts == ["CAP", "MAIL", "1"]:
                     client.mail_cap = True
                     mail_open(client)
-                elif parts == ["CAP", "KRST", "1"]:
-                    client.reset_cap = True
+                elif parts == ["CAP", "LIFE", "1"]:
+                    client.life_cap = True
+                    send(client, "CAP LIFE 1\n")
+                elif parts == ["CAP", "KILL", "1"]:
+                    client.kill_cap = True
+                    send(client, "CAP KILL 1\n")
+                elif parts == ["CAP", "HOST", "1"] and not client.pilot:
+                    client.host_cap = True
+                    host_tell()
+                elif parts == ["CAP", "ROST", "1"] and not client.pilot:
+                    client.roster_cap = True
+                    send(client, "CAP ROST 1\n" + "".join(seat_line(c) for c in clients.values() if c.number))
+                elif parts == ["CAP", "PULSE", "1"]:
+                    client.pulse_cap = True
+                    send(client, "CAP PULSE 1\n")
+                elif parts == ["CAP", "RSUM", "1"]:
+                    client.sum_cap = True
+                    send(client, "CAP RSUM 1\n")
+                elif parts == ["CAP", "MOON", "1"] and not client.pilot:
+                    client.moon_cap = True
+                    send(client, "CAP MOON 1\n")
+                elif parts == ["CAP", "SKY", "1"] and not client.pilot:
+                    client.sky_cap = True
+                    send(client, "CAP SKY 1\n")
+                    if sky is not None:
+                        send(client, f"SKY {sky[0]} {sky[1]}\n")
+                elif len(parts) == 3 and parts[0] == "SKY" and client.sky_cap:
+                    if re.fullmatch(r"[0-9]{1,7}", parts[1]) and SKY_TABLE.fullmatch(parts[2]):
+                        sky_report(client, int(parts[1]), parts[2])
+                elif len(parts) == 2 and parts[0] == "MOON" and client.moon_cap and parts[1] in ("0", "1", "2", "3"):
+                    moon_report(client, int(parts[1]), time.monotonic())
+                elif parts in (["CAP", "KRST", "1"], ["CAP", "OLDF", "1"]):
+                    client.reset_caps.add(parts[1])
                     reset_tell(client)
-                elif len(parts) == 2 and parts[0] == "KRSD":
-                    if reset_tag and parts[1] == reset_tag and client.reset_told and not client.reset_ok:
-                        client.reset_ok = True
-                        log(f"joueur {client.pid} : begonnen met de {len(blocked_flags)} tegengehouden Koroks, ze tellen nu mee")
+                elif len(parts) == 2 and parts[0] in ("KRSD", "OLFD"):
+                    r = koroks if parts[0] == koroks.answer else leftovers
+                    if r.tag and parts[1] == r.tag and r.order in client.reset_told and r.order not in client.reset_ok:
+                        client.reset_ok.add(r.order)
+                        log(f"joueur {client.pid} : begonnen met de {len(r.flags)} tegengehouden {r.what}, ze tellen nu mee")
                 elif len(parts) == 2 and parts[0] == "MACK":
                     if client.mail_key is not None and MAIL_ID.fullmatch(parts[1]):
                         mail_ack(client, parts[1])
@@ -2329,11 +2985,25 @@ def main():
                 elif parts == ["CAP", "BEAST", "1"] and not client.pilot:
                     client.beast_cap = True
                     send(client, "CAP BEAST 1\n")
+                elif parts == ["CAP", "FIRE", "1"]:
+                    send(client, "CAP FIRE 1\n")
                 elif parts == ["CAP", "WANT", "1"]:
                     client.wants = True
                 elif parts == ["CAP", "TREAD", "1"] and not client.pilot:
                     client.dialogue_read_cap = True
                     send(client, "CAP TREAD 1\n")
+                elif parts == ["CAP", "ANIM", "1"] and not client.pilot:
+                    client.anim_cap = True
+                    send(client, "CAP ANIM 1\n")
+                elif parts and parts[0] == "ANIM":
+                    # Animatie die de pop niet kan tonen (plugin anim_state.hpp) : een keer per naam naar wie het ook kent.
+                    if len(parts) != 2 or not client.anim_cap or not DIALOGUE_TOKEN.fullmatch(parts[1]) \
+                            or parts[1] in client.anims or len(client.anims) >= MAX_ANIMS:
+                        continue
+                    client.anims.add(parts[1])
+                    for other in list(clients.values()):
+                        if other is not client and other.anim_cap and is_mate(other, client):
+                            send(other, f"ANIM {client.pid} {parts[1]}\n")
                 elif parts and parts[0] == "TLINE":
                     now = time.monotonic()
                     if client.pilot or len(parts) != 6 or not in_scene(client, parts[5], now):
@@ -2387,6 +3057,9 @@ def main():
                         continue
                     if maximum == 8 and 0 < life <= maximum and 0 <= eyes <= 0x3ffff:
                         encounter_report(client, beast_hash, life, maximum, time.monotonic(), eyes)
+                elif len(parts) == 3 and parts[0] == "KILL":
+                    if re.fullmatch(r"[0-9a-f]{8}", parts[1]) and parts[2] == client.scene:
+                        beast_kill(client, int(parts[1], 16), time.monotonic())
                 elif parts and parts[0] in ("ENC", "ENCD", "ENEYE"):
                     # Rencontre commune : presence ou degats (valeurs entieres bornees, hachage hexadecimal).
                     if len(parts) not in (4, 5) or (len(parts) == 5 and parts[4] != client.scene):
@@ -2479,8 +3152,9 @@ def main():
                     client.pending.append(("GONE", None))
                     client.pending.extend(gone_lines())
                     client.pending.extend(("FLAG", h) for h in sorted(flags) if not withheld(client, h))
-                    client.pending.extend(("FLAGR", h) for h in sorted(moon_flags))
-                    client.pending.extend(("FLAGL", h) for h in picked)
+                    if not (client.moon_cap and world_of(client).moon_old):   # die krijgt ze na het bijwerken (moon_done)
+                        client.pending.extend(("FLAGR", h) for h in sorted(moon_flags) if not withheld(client, h))
+                    client.pending.extend(("FLAGL", h) for h in picked if not withheld(client, h))
                     client.state_scene_since = client.scene_since
                     if in_scene(client, client.scene, client.next_state_at):
                         client.pending.extend(("LIFE", key) for key in sorted(lives) if key[0] == client.scene)
@@ -2501,6 +3175,9 @@ def main():
                             continue   # net vertrokken, of geen geldig nummer
                         parts = parts[:-1]
                         payload = " ".join(parts[1:])
+                        if args.mates and parts[0] in ("TPQ", "TPR", "GIVE", "GIVR", "GIVD") \
+                                and not mate_ask(client, target, parts, time.monotonic()):
+                            continue
                     if parts[0] == "FLAG":
                         # Drapeau partage passe a 1 chez ce joueur. Le serveur le retient et ne
                         # le retransmet que la premiere fois (le premier qui l'annonce gagne).
@@ -2530,7 +3207,7 @@ def main():
                                 log(f"joueur {client.pid} : drapeau nouveau n.{client.flags} = {payload} ({len(flags)} en memoire, {client.dups} deja connus)")
                     elif parts[0] == "FLAGL":
                         h = int(parts[1], 16)
-                        if parts[2] != "1" or h in blocked_flags:
+                        if parts[2] != "1" or withheld(client, h):
                             continue
                         remember(picked, MAX_PICKED, h, payload, PICKED_LIFETIME)
                         if h in flags:   # nog blijvend bewaard door een oudere versie
@@ -2543,6 +3220,11 @@ def main():
                         try:
                             h = int(parts[1], 16)
                         except ValueError:
+                            continue
+                        if withheld(client, h):
+                            continue
+                        if client.moon_cap and world_of(client).moon_old:
+                            client.world.old_flags += 1
                             continue
                         if parts[2] == "1":
                             if moon_flag_is_old(client, h, time.monotonic()):
@@ -2557,6 +3239,7 @@ def main():
                             if full(moon_flags, MAX_MOON_FLAGS, "moon_flags"):
                                 continue
                             moon_flags.add(h)
+                            moon_new.add(h)
                             for c in clients.values():
                                 if not c.pilot and entered(c):
                                     note_known(c, h)
@@ -2570,12 +3253,22 @@ def main():
                             # Une lune de sang fait revenir les ennemis avec toute leur vie.
                             # Bomen en kapotte voorwerpen niet hier wissen : doodgaan en een oudere save laden geeft
                             # dezelfde regel. De timer in TIME zegt of het echt bloedmaan was.
-                            moon_flag_reset(client, h, time.monotonic())
+                            now = time.monotonic()
+                            if killed_since_moon(client, h, now):
+                                world = world_of(client)
+                                world.known.discard(h)
+                                moon_wipe_step(world, h, now)
+                                if len(client.pending) < MAX_PENDING:
+                                    client.pending.append(("FLAGR", h))
+                                continue
+                            moon_flag_reset(client, h, now)
                             if lives:
                                 log(f"joueur {client.pid} : lune de sang, {len(lives)} vie(s) d'ennemi oubliee(s)")
                                 lives.clear()
+                                life_hits.clear()
                             if h in moon_flags:
                                 moon_flags.discard(h)
+                                moon_new.discard(h)
                                 dirty = True
                                 log(f"joueur {client.pid} : drapeau de lune de sang {h:08x} oublie ({len(moon_flags)} en memoire)")
                             continue
@@ -2597,28 +3290,35 @@ def main():
                             if any(abs(int(v)) > MAX_WEATHER for v in (parts[3], *parts[5:6])):
                                 continue
                             absolute = days * 360.0 + hour
-                            regrown = len(parts) > 4 and world_regrew(client, float(parts[4]), absolute)
-                            had_moon = len(parts) > 4 and moon_timer(client, float(parts[4]), time.monotonic())
+                            if client.moon_cap and len(parts) > 4:   # die zegt zelf wanneer het bloedmaan was
+                                regrown = had_moon = False
+                                moon_check(client, float(parts[4]), absolute, time.monotonic())
+                            else:
+                                regrown = len(parts) > 4 and world_regrew(client, float(parts[4]), absolute)
+                                had_moon = len(parts) > 4 and moon_timer(client, float(parts[4]), time.monotonic())
                             if not client.pilot:
                                 client.weather = int(parts[3])
                                 if len(parts) > 5:
                                     client.climate = int(parts[5]) if int(parts[5]) >= 0 else None
+                                sky_near()
                         except ValueError:
                             continue
                         if regrown:
                             forget_world_events("bloedmaan")
                         elif had_moon and not client.pilot:
                             # Zijn spel wiste zijn eigen lijst (bloedmaan kort na de ander) : terug wat sindsdien omging.
-                            client.pending.extend(gone_lines())
+                            if len(client.pending) < MAX_PENDING:   # anders vult een wisselende timer het geheugen
+                                client.pending.extend(gone_lines())
                         # Minuteur de lune de sang de la session : le plus avance des joueurs
                         # en ligne. Il voyage dans le TIME redistribue ; le joueur qui mene
                         # l'heure ne recoit pas de TIME, donc on lui renvoie le sien quand un
                         # autre joueur a un minuteur plus avance.
-                        moons = [c.moon for c in clients.values() if c.moon is not None]
-                        # Wie nog geen bloedmaan had na die van een ander, telt niet mee : zijn hoge timer zou
-                        # daar meteen een tweede bloedmaan geven. Niemand over : -1, de plugin neemt niets over.
-                        session_moon = max((c.moon for c in clients.values()
-                                            if c.moon is not None and not world_of(c).moon_old), default=-1.0) if moons else None
+                        # Niemand die meetelt : -1, de plugin neemt niets over.
+                        session_moon = moon_session() if any(c.moon is not None for c in clients.values()) else None
+                        if session_moon is not None and session_moon >= 0.0:
+                            moon_last = session_moon
+                        if client.moon_cap:
+                            moon_tell(client, time.monotonic())
                         if had_moon and last_time and len(last_time.split()) > 3:
                             fields = last_time.split()
                             fields[3] = f"{session_moon:.1f}"
@@ -2685,8 +3385,14 @@ def main():
                             log(f"joueur {client.pid} : armure {payload}")
                     elif parts[0] == "WPN":
                         slot = int(parts[1])
-                        if not 0 <= slot < WPN_SLOTS:
+                        fire = parts[16] if len(parts) > 16 else "0"
+                        if not 0 <= slot < WPN_SLOTS or fire not in ("0", "1", "2"):
                             continue
+                        burning = getattr(client, "wpn_fire", {})
+                        client.wpn_fire = burning
+                        if burning.get(slot, "0") != fire:
+                            burning[slot] = fire
+                            log(f"speler {client.pid} : wapen {parts[2]} op plek {slot} {('brandt niet meer', 'brandt', 'brandt blauw')[int(fire)]}")
                         wpn = getattr(client, "wpn", {})
                         client.wpn = wpn
                         if wpn.get(slot) != parts[2]:
@@ -2861,6 +3567,9 @@ def main():
                         client.swai = getattr(client, "swai", 0) + 1
                         if client.swai <= 40 or client.swai % 200 == 0:
                             log(f"joueur {client.pid} : interrupteur IA n.{client.swai} = {payload}")
+                    elif parts[0] == "PULSE":
+                        if parts[2] not in ("0", "1") or int(parts[1], 16) <= 0:
+                            continue
                     elif parts[0] == "SWST":
                         if parts[2] not in ("0", "1"):
                             continue
@@ -2917,6 +3626,11 @@ def main():
                         if (int(parts[1], 16) == 0 or any(abs(float(v)) > 1e6 for v in parts[2:5])
                                 or any(abs(float(v)) > PARKED_POS for v in parts[5:8]) or not -1 <= int(parts[11]) < 256):
                             continue
+                    elif parts[0] == "RSUM":
+                        if (rune_owners.get((parts[9], int(parts[1], 16)), (None, 0))[:2] != (client.pid, 2)
+                                or any(abs(float(v)) > 1e6 for v in parts[2:5]) or any(abs(float(v)) > PARKED_POS for v in parts[5:8])
+                                or not 0 <= int(parts[8]) < 256):
+                            continue
                     elif parts[0] == "VPRK":
                         if parts[1] not in ("0", "1") or not valid_parked(parts[2:14]):
                             continue
@@ -2949,7 +3663,7 @@ def main():
                         elif now - old[1] >= 5 and math.dist(spot, old[0]) > 5:
                             client.parked_horse_at = (spot, now)
                             log(f"joueur {client.pid} : achtergelaten paard loopt, nu op {parts[9]} {parts[13]} {parts[17]}")
-                    elif parts[0] in ("GRAS", "BRND") and not grass_allowed(client.grass, parts[0], time.monotonic()):
+                    elif parts[0] in ("GRAS", "BRND", "OFIR") and not grass_allowed(client.grass, parts[0], time.monotonic()):
                         continue
                     elif parts[0] == "GRAS":
                         if (int(parts[1]) not in GRASS_KINDS or not 0 <= int(parts[2]) <= 15 or any(abs(float(v)) >= 20000 for v in parts[3:6])
@@ -2964,6 +3678,25 @@ def main():
                         client.burns = getattr(client, "burns", 0) + 1
                         if client.burns <= 20 or client.burns % 100 == 0:
                             log(f"joueur {client.pid} : gras in brand n.{client.burns} = {payload}")
+                    elif parts[0] == "OFIR":
+                        if int(parts[1], 16) == 0 or parts[2] not in ("0", "1", "2"):
+                            continue
+                        burning = getattr(client, "burning", set())
+                        client.burning = burning
+                        if (parts[1] in burning) != (parts[2] != "0"):   # herhalingen niet in het logboek
+                            if parts[2] == "0":
+                                burning.discard(parts[1])
+                            elif len(burning) < 256:
+                                burning.add(parts[1])
+                            client.blazes = getattr(client, "blazes", 0) + 1
+                            if client.blazes <= 40 or client.blazes % 100 == 0:
+                                log(f"joueur {client.pid} : brand n.{client.blazes} = {payload}")
+                    elif parts[0] == "CAMX":
+                        owner, slot, serial = map(int, parts[1:4])
+                        if (not 0 < owner <= 0x7fffffff or owner == client.pid or not 0 <= slot < CAMP_SLOTS
+                                or not 0 < serial <= 0xffffffff or parts[4] not in ("0", "1")):
+                            continue
+                        log(f"joueur {client.pid} : vraagt speler {owner} zijn kampvuur {'aan' if parts[4] == '1' else 'uit'} te doen")
                     elif parts[0] == "FIRE":
                         if not 0 <= int(parts[1]) < FIRE_KINDS:
                             continue
@@ -2991,6 +3724,7 @@ def main():
                         if parts[3] != "1":
                             # Weg of verslagen : zijn leven niet meer teruggeven bij STATE.
                             lives.pop((parts[-1], int(parts[1], 16)), None)
+                            life_hits.pop((parts[-1], int(parts[1], 16)), None)
                             leases.pop((parts[-1], int(parts[1], 16)), None)
                         client.espn = getattr(client, "espn", 0) + 1
                         if parts[3] != "1" or client.espn <= 20 or client.espn % 200 == 0:
@@ -3011,6 +3745,7 @@ def main():
                         log(f"joueur {client.pid} : repas partage, {payload} quarts")
                     elif parts[0] == "HP":
                         client.dead = int(parts[1]) <= 0
+                        client.life = f"{int(parts[1])} {int(parts[2])}"
                         lease_watch(time.monotonic())
                     elif parts[0] == "LIFE":
                         # Derniere vie annoncee par ennemi, pour un joueur qui arrive plus tard.
@@ -3023,7 +3758,13 @@ def main():
                             key = (client.scene, enemy)
                             if key not in lives and full(lives, MAX_LIVES, "lives"):
                                 continue
-                            lives[key] = int(parts[2])
+                            now = time.monotonic()
+                            life, before = int(parts[2]), int(parts[3]) if len(parts) == 4 else 0
+                            hits = life_hits.setdefault(key, {})
+                            together = key in lives and any(pid != client.pid and now - at <= LIFE_TOGETHER for pid, at in hits.items())
+                            lives[key] = life_stored(lives.get(key), life, before, together)
+                            if before > life:
+                                hits[client.pid] = now
                             full(lives, MAX_LIVES, "lives")
                         lease_hit(client, enemy, time.monotonic())
                         client.lifes = getattr(client, "lifes", 0) + 1
@@ -3040,10 +3781,13 @@ def main():
                                         encounter_leave(client, now)
                                     client.scene_since = now
                                 client.pos, client.scene, client.scene_at = pos, scene, now
+                                spot_tell(client, parts, now)
                         client.count += 1
                         client.last = payload
                         if client.count == 1 or client.count % 100 == 0:
                             log(f"joueur {client.pid} : etat n.{client.count} = {parts[0]} {payload}")
+                    if args.mates and (parts[0] in MATE_STATE or parts[0] == "MTX"):
+                        client.shown[tuple(parts[:2]) if parts[0] == "WPN" else (parts[0],)] = f"{parts[0]} {payload}"
                     if parts[0] in SCENE_EFFECTS or parts[0] in POSE_SCOPED:
                         # Les effets portent leur carte. Les autres messages
                         # spatiaux utilisent la derniere pose dans le protocole actuel.
@@ -3052,26 +3796,36 @@ def main():
                         if not in_scene(client, scene, now):
                             continue
                         relayed = payload
-                        if parts[0] == "GDRP":
+                        if parts[0] in ("GDRP", "GDRX"):
                             # Bonus absents remplacés par des zéros, puis carte reconnue par le relais.
                             # Les clients v7 plus anciens lisent les champs précédents.
                             bonus_padding = " 0" * (9 - len(parts))
                             relayed = f"{payload}{bonus_padding} {scene}"
                         elif parts[0] == "EAS" and len(parts) == 3:
                             relayed = f"{payload} 0 {scene}"
-                        elif parts[0] in ("LIFE", "EMTX", "EDST", "EAS", "SWAI"):
+                        elif parts[0] == "LIFE":
+                            relayed = f"{parts[1]} {parts[2]} {scene}"
+                        elif parts[0] in ("EMTX", "EDST", "EAS", "SWAI", "PULSE"):
                             relayed = f"{payload} {scene}"
                         for other in list(clients.values()):
-                            if parts[0] == "ICEX" and not other.pilot and other.pid != owner:
+                            if parts[0] in ("ICEX", "CAMX") and not other.pilot and other.pid != owner:
+                                continue
+                            if parts[0] == "PULSE" and not other.pulse_cap or parts[0] == "RSUM" and not other.sum_cap:
+                                continue
+                            if parts[0] in MATE_ONLY and not is_mate(other, client):
                                 continue
                             if other is not client and (other.pilot or in_scene(other, scene, now)):
-                                send(other, f"{parts[0]} {client.pid} {relayed}\n", scene_source=None if other.pilot else client)
+                                line = f"{payload} {scene}" if parts[0] == "LIFE" and other.life_cap else relayed
+                                pid = other.mate.pid if parts[0] in MATE_WORLD and other.mate and not is_mate(other, client) else client.pid
+                                send(other, f"{parts[0]} {pid} {line}\n", scene_source=None if other.pilot else client)
                     else:
                         for other in list(clients.values()):
                             if parts[0] in ("ARMR", "KITM") and other.mail_key is not None:
                                 continue   # kreeg het al als post
-                            if parts[0] == "FLAG" and withheld(other, h):
+                            if parts[0] in ("FLAG", "FLAGL", "FLAGR") and withheld(other, h):
                                 continue   # moet zelf nog opnieuw beginnen ; krijgt hem daarna bij zijn STATE
+                            if parts[0] in MATE_ONLY and not is_mate(other, client):
+                                continue
                             if other is not client and (target is None or other is target):
                                 send(other, f"{parts[0]} {client.pid} {payload}\n")
                 else:

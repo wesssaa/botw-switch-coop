@@ -3,14 +3,17 @@
 #include "pvp_geom.hpp"
 
 #include "anim_state.hpp"
+#include "champion_fx.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "enemy_life.hpp"
 #include "game.hpp"
+#include "host_wait.hpp"
 #include "net_probe.hpp"
 #include "player_damage.hpp"
 #include "remote_actor.hpp"
+#include "revive.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -38,7 +41,9 @@ namespace coop::pvp {
            CutAfterJust, CutS4, CutNinja, CutReverse, CutAfterJump (anim_state.cpp). */
         constexpr std::uint8_t CodeCharge = 18, CodeChargeF = 19, CodeLswordSpin = 20, CodeRush = 21, CodeRushFinish = 22,
                                CodeAfterJump = 27, CodeLastExtraCut = 29; /* 28, 29 : te paard */
-        constexpr bool IsCut(std::uint8_t c) { return (c >= 1 && c <= CodeLastCut) || (c >= CodeCharge && c <= CodeLastExtraCut); }
+        constexpr std::uint8_t CodeGuardJust = 11, CodeDamageL = 14, CodeDead = 15, CodeGetUp = 16, CodeReverse = 26, CodeBackJump = 30;
+        /* CutReverse is het afketsen van het wapen : die telde als tweede klap. */
+        constexpr bool IsCut(std::uint8_t c) { return (c >= 1 && c <= CodeLastCut) || (c >= CodeCharge && c <= CodeLastExtraCut && c != CodeReverse); }
         constexpr bool IsSpin(std::uint8_t c) { return c == CodeCutSF || c == CodeCharge || c == CodeChargeF || c == CodeLswordSpin; }
         /* Draaiaanval en flurry rush duren langer dan een gewone slag. */
         constexpr std::uint64_t LongSwingToMs = 1000;
@@ -140,6 +145,8 @@ namespace coop::pvp {
 
         /* level : zwaarte van de reactie van de pop (0 licht, 1 middel, 2 neer) ; from : waar de klap vandaan komt. */
         void Send(Kind kind, int amount, const char* what, int level, const float from[3]) {
+            if (!Passes(g_FriendlyFire.load(std::memory_order_relaxed), kind))
+                return;
             coop::remote_actor::PredictHitReaction(level, from);
             if (amount < 1)
                 amount = 1;
@@ -160,8 +167,12 @@ namespace coop::pvp {
         std::uint8_t  s_SwingCode = 0;
         bool          s_SwingDone = true;
         std::uint64_t s_ShotMs = 0;
+        std::uint64_t s_SwingSentMs = 0;
+        std::uint64_t s_ParryMs = 0;
+        Victim s_Self; /* onze speler als doelwit ; alleen bijgehouden met elkaar raken aan */
 
-        void CheckSwing(const coop::game::PlayerState& st, const float feet[3], std::uint64_t now) {
+        /* Eigen acties sinds het vorige beeld : slagen en schoten (raken), vallen, opstaan, ontwijken en pareren (geraakt worden). */
+        void ReadActions(std::uint64_t now) {
             const std::uint32_t count = coop::anim_state::g_LocalActions.load(std::memory_order_acquire);
             if (count != s_SeenActions) {
                 /* Alle acties sinds het vorige beeld : een slag begint soms samen met het trekken van het wapen. */
@@ -173,10 +184,21 @@ namespace coop::pvp {
                         s_SwingDone = false;
                     } else if (code == CodeBowCharge || code == CodeBowShoot) {
                         s_ShotMs = now;
+                    } else if (code == CodeDamageL || code == CodeDead) {
+                        s_Self.m_FellMs = now;
+                    } else if (code == CodeGetUp) {
+                        s_Self.m_UpMs = now;
+                    } else if (code == CodeBackJump || code == coop::anim_state::ActStep) {
+                        s_Self.m_DodgeMs = now;
+                    } else if (code == CodeGuardJust) {
+                        s_ParryMs = now;
                     }
                 }
                 s_SeenActions = count;
             }
+        }
+
+        void CheckSwing(const coop::game::PlayerState& st, const float feet[3], std::uint64_t now) {
             if (const std::uint64_t bow = g_BowHeldMs.load(std::memory_order_relaxed); bow > s_ShotMs)
                 s_ShotMs = bow;
             if (s_SwingDone || now - s_SwingStartMs < SwingFromMs)
@@ -206,6 +228,7 @@ namespace coop::pvp {
                 return;
             }
             s_SwingDone = true;
+            s_SwingSentMs = now;
             const bool strong = IsSpin(s_SwingCode) || s_SwingCode == CodeRush || s_SwingCode == CodeRushFinish;
             const int amount = strong ? s_Melee.m_Power * 2 : s_Melee.m_Power;
             /* Zoals bij Link : gewone slagen licht, derde slag / sprong- of draaiaanval middel, val- en
@@ -216,6 +239,22 @@ namespace coop::pvp {
             if (s_Melee.m_Kind == 'l' && level < 2)
                 level++;
             Send(Melee, amount, s_Melee.m_Name, level, st.m_Pos);
+        }
+
+        /* Urbosa : het spel start Kago_Lightning op het moment van de ontlading. Raakte de draaiaanval zelf de partner al, dan
+           telt dat als deze klap. */
+        void CheckLightning(const coop::game::PlayerState& st, const float feet[3], std::uint64_t now) {
+            static std::uint64_t s_Seen = 0;
+            const std::uint64_t at = coop::champion_fx::g_Local[coop::champion_fx::Lightning].load(std::memory_order_relaxed);
+            if (at == s_Seen)
+                return;
+            s_Seen = at;
+            const float dx = feet[0] - st.m_Pos[0], dy = feet[1] - st.m_Pos[1], dz = feet[2] - st.m_Pos[2];
+            if (now - at > 500 || Within(s_SwingSentMs, now, LongSwingToMs) || s_Melee.m_Power <= 0
+                || dx * dx + dz * dz > LightningRadius * LightningRadius || std::fabs(dy) > LightningHeight)
+                return;
+            s_SwingDone = true;
+            Send(Melee, s_Melee.m_Power * LightningPower, "bliksem van Urbosa", 2, st.m_Pos);
         }
 
         /* ---- fleches ---- */
@@ -338,7 +377,21 @@ namespace coop::pvp {
             return false;
         }
 
+        /* Onze bompijl is net ontploft : de kopie bij de partner is alleen beeld (arrows.cpp), dus de klap van dichtbij komt
+           hiervandaan. Niet als hij hem al vol raakte, of als de pijl alleen van de boog verdween. */
+        void CheckBlast(const ArrowTrack& a, const coop::game::PlayerState& st, const float feet[3]) {
+            if (a.m_Extra != -1 || a.m_Done || a.m_MovedMs == a.m_Since || Dist(a.m_Prev, st.m_Pos) < 2.5f)
+                return;
+            const float lo[3] = { feet[0], feet[1] + geom::BodyLow, feet[2] }, hi[3] = { feet[0], feet[1] + geom::BodyHigh, feet[2] };
+            const float d = geom::SegmentDistance(a.m_Prev, a.m_Prev, lo, hi);
+            if (d <= BlastRadius)
+                Send(Arrow, BombArrowAttack, "ontploffing van de bompijl", d <= BlastHeavy ? 2 : 1, a.m_Prev);
+        }
+
         void CheckArrows(const coop::game::PlayerState& st, const float feet[3], std::uint64_t now) {
+            static std::uint64_t s_LastMs = 0;
+            const bool steady = now - s_LastMs < 500; /* niet net geladen : dan zijn alle pijlen weg zonder ontploffing */
+            s_LastMs = now;
             if (s_ShotMs != 0 && now - s_ShotMs < ArrowWatchMs) {
                 ScanCtx ctx { { st.m_Pos[0], st.m_Pos[1], st.m_Pos[2] }, now };
                 coop::game::ForEachListedActor(OnArrowScan, &ctx);
@@ -351,6 +404,8 @@ namespace coop::pvp {
                     if (a.m_Closest < 5.0f && s_EndLogs++ < 30)
                         Logging.Log("[botw-coop] elkaar raken : pijl klaar, %s, dichtst bij het lichaam %.2f m", a.m_Done ? "raak" : "mis",
                             static_cast<double>(a.m_Closest));
+                    if (steady && now - a.m_Since <= ArrowLifeMs)
+                        CheckBlast(a, st, feet);
                     a = ArrowTrack {};
                     continue;
                 }
@@ -400,7 +455,7 @@ namespace coop::pvp {
                 }
                 if (!a.m_Done && CrossesBody(a.m_Prev, pos, feet, geom::ArrowExtra)) {
                     a.m_Done = true;
-                    int amount = a.m_Extra == -1 ? 50 : s_Bow.m_Power + a.m_Extra;
+                    int amount = a.m_Extra == -1 ? BombArrowAttack : s_Bow.m_Power + a.m_Extra;
                     if (amount <= 0)
                         amount = 1;
                     Send(Arrow, amount, a.m_Extra == -1 ? "bompijl" : s_Bow.m_Name[0] ? s_Bow.m_Name : "pijl", a.m_Extra == -1 ? 2 : 0,
@@ -526,14 +581,19 @@ namespace coop::pvp {
         std::uint32_t s_Blocked = 0;
 
         /* Schild omhoog en de aanvaller voor ons (binnen ~70 graden) : een slag of pijl wordt opgevangen, zoals in het
-           spel. Een geworpen voorwerp (soort 3 en 4) niet. */
+           spel. Een steen of kist (soort 4) niet. */
         bool BlockedByShield(const Hit& h) {
             /* Alleen echt in de schildhouding : niet tijdens klimmen/zwemmen/vallen (Local() is dan geen Guard), en niet
                tijdens een eigen slag of met de boog gespannen (het spel laat het schild dan zakken ; review 21-12-2026). */
-            if (h.m_Kind >= Thrown || coop::anim_state::Local() != coop::anim_state::Guard)
-                return false;
             const std::uint64_t now = coop::clock::NowMs();
-            if (now - s_SwingStartMs < LongSwingToMs || now - g_BowHeldMs.load(std::memory_order_relaxed) < 300)
+            const bool parry = Within(s_ParryMs, now, 400); /* schildstoot : vangt de klap ook op */
+            if (h.m_Kind >= Natural || (!parry && coop::anim_state::Local() != coop::anim_state::Guard))
+                return false;
+            /* Schild van Daruk : het spel vangt de klap zelf op en haalt een lading weg (player_damage.cpp, Inject). */
+            if (coop::champion_fx::g_LocalShield.load(std::memory_order_relaxed) != 0)
+                return false;
+            if (parry) {
+            } else if (now - s_SwingStartMs < LongSwingToMs || now - g_BowHeldMs.load(std::memory_order_relaxed) < 300)
                 return false;
             coop::game::PlayerState st;
             if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
@@ -562,11 +622,43 @@ namespace coop::pvp {
             return cosA > 0.08f;
         }
 
-        void ApplyHit(const Hit& h) {
+        /* Elk beeld met elkaar raken aan, ook als de partner ver weg is : wat pvp_rules.hpp over onze speler moet weten. */
+        void NoteSelf(bool ready, std::uint64_t now) {
+            static float s_Pos[3] = {};
+            /* Net aangezet, geladen of na een filmpje : slagen, schoten en vallen van daarvoor tellen niet alsnog als nu. */
+            if (!ready || s_Self.m_ReadyMs == 0) {
+                s_SeenActions = coop::anim_state::g_LocalActions.load(std::memory_order_acquire);
+                s_SwingDone = true;
+            }
+            if (!ready) {
+                s_Self.m_ReadyMs = 0;
+                return;
+            }
+            ReadActions(now);
+            coop::game::PlayerState st;
+            if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
+                return;
+            if (s_Self.m_ReadyMs == 0 || Dist(st.m_Pos, s_Pos) > 30.0f) /* geladen, of verplaatst door een teleport */
+                s_Self.m_ReadyMs = now;
+            std::memcpy(s_Pos, st.m_Pos, sizeof(s_Pos));
+            s_Self.m_RevivedMs = coop::revive::g_LastReviveCallMs.load(std::memory_order_relaxed);
+            s_Self.m_Running = coop::player_damage::Running();
+            s_Self.m_HostAway = coop::host_wait::Waiting();
+        }
+
+        void ApplyHit(const Hit& h, bool on) {
             int life = -1, maxLife = -1;
             std::uintptr_t lifePtr = 0;
-            if (!coop::game::GetPlayerLife(life, maxLife, lifePtr) || lifePtr == 0 || life <= 0)
+            if (!coop::game::GetPlayerLife(life, maxLife, lifePtr) || lifePtr == 0)
                 return;
+            s_Self.m_Alive = life > 0;
+            if (const Verdict v = Judge(on, h.m_Kind, s_Self, coop::clock::NowMs()); v != Verdict::Hit) {
+                static int s_IgnoredLogs = 0;
+                if (s_IgnoredLogs++ < 60)
+                    Logging.Log("[botw-coop] elkaar raken : treffer van J%d (soort %d, aanval %d) telt niet : %s", h.m_From, h.m_Kind,
+                        h.m_Amount, Reasons[static_cast<int>(v)]);
+                return;
+            }
             if (BlockedByShield(h)) {
                 /* De partner ziet onze pop de klap op het schild opvangen (ACT 17). */
                 coop::anim_state::NoteLocalAction(coop::anim_state::ActGuardHit);
@@ -576,20 +668,22 @@ namespace coop::pvp {
                         h.m_From, h.m_Kind, s_Blocked);
                 return;
             }
-            int damage = h.m_Amount - s_Defence;
-            if (damage < 1)
-                damage = 1;
+            const int damage = Damage(h.m_Amount, s_Defence);
             /* Leven 0 : het spel ziet dat zelf bij de volgende controle (main+0xca93e8, vie <= 0) en speelt de gewone dood
-               (fee, Grace van Mipha of Game Over) ; revive.cpp redt niet als de partner de doder is. */
+               (fee, Grace van Mipha, de partner of Game Over). */
             const int after = life - damage < 0 ? 0 : life - damage;
-            if (h.m_Kind != Natural)
-                g_LastHitMs.store(coop::clock::NowMs(), std::memory_order_release);
             /* Eerst als echte klap via het spel (reactie, leven, onkwetsbaarheidstijd) ; lukt dat niet, dan het
                leven direct zoals voorheen. Bij het spel is "after" een schatting (i-frames kunnen de klap weigeren). */
             float from[3];
             const bool viaGame = coop::player_damage::ApplyReaction(damage, h.m_Kind, coop::remote_actor::PuppetPos(from) ? from : nullptr);
+            if (!viaGame && h.m_Kind != Natural) {
+                Logging.Log("[botw-coop] elkaar raken : treffer van J%d vervallen, het spel nam hem niet aan", h.m_From);
+                return;
+            }
             if (!viaGame)
                 *reinterpret_cast<int*>(lifePtr) = after;
+            if (h.m_Kind == Melee)
+                s_Self.m_HitMs = coop::clock::NowMs();
             s_Received++;
             if (s_Received <= 60 || s_Received % 50 == 0)
                 Logging.Log("[botw-coop] elkaar raken : geraakt door J%d (soort %d), aanval %d - verdediging %d = %d kwart, leven %d -> %d (n.%u)",
@@ -604,11 +698,16 @@ namespace coop::pvp {
         const bool ready = coop::game::IsWorldReady() && !coop::cutscene::IsEventActive() && coop::session::g_Remote.IsActive();
         if (ready && s_FrameCount % 30 == 1)
             ReadEquipment();
+        const std::uint64_t now = coop::clock::NowMs();
+        if (on)
+            NoteSelf(ready, now);
+        else
+            s_Self.m_ReadyMs = 0;
 
         Hit in;
         while (g_Incoming.Pop(in))
-            if (ready && (on || in.m_Kind == Natural))
-                ApplyHit(in);
+            if (ready)
+                ApplyHit(in, on);
         if (!ready)
             return;
 
@@ -618,8 +717,8 @@ namespace coop::pvp {
             return;
         if (Dist(st.m_Pos, feet) > 120.0f)
             return;
-        const std::uint64_t now = coop::clock::NowMs();
         if (on) {
+            CheckLightning(st, feet, now);
             CheckSwing(st, feet, now);
             CheckArrows(st, feet, now);
         }

@@ -37,6 +37,10 @@ namespace coop::cutscene {
     /* Nom du dernier evenement accepte par le jeu local (journal), "" si aucun. */
     void LastEventName(char (&out)[48]);
 
+    /* Loopt er een moment dat je samen kunt doen (kampvuur, kookpan) ? Dan blijft de partner te zien. Fil du jeu. */
+    enum class Shared : std::uint8_t { None, Fire, Cook };
+    Shared Together();
+
     struct Demo {
         char m_Event[48] = {};
         char m_Entry[48] = {};

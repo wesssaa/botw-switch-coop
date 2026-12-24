@@ -1,5 +1,6 @@
 #include "switch_ai.hpp"
 
+#include "clock.hpp"
 #include "config.hpp"
 #include "game.hpp"
 #include "session.hpp"
@@ -75,6 +76,8 @@ namespace coop::switch_ai {
             bool           m_Autonomous = false;
             bool           m_Pulse = false;
             coop::session::SpatialScope m_PulseScope;
+            PulseHold      m_Hold;
+            bool           m_Held = false;      /* nu aan door de partner */
             float          m_Pos[3] = {};
             int            m_On = -1;
             std::uint32_t  m_Ver = 0;           /* version de l'etat connu (Msg::m_Ver) */
@@ -442,6 +445,35 @@ namespace coop::switch_ai {
                 AnnounceRotation(t, target, true);
         }
 
+        /* Zie PulseHold. */
+        void HoldPulse(Tracked& t, std::uintptr_t ai, int on, int state) {
+            const int here = coop::game::ReadTimedSwitchInput(t.m_Actor, ai);
+            if (here < 0)
+                return;
+            const auto now = coop::clock::NowUs();
+            const bool was = t.m_Hold.m_Here;
+            if (t.m_Hold.Observe(here == 1, now) && g_PulseCap.load(std::memory_order_relaxed)) {
+                Msg m;
+                m.m_Hash = t.m_Hash;
+                m.m_On = here == 1 ? 1u : 0u;
+                m.m_Frame = s_Frames;
+                m.m_Scope = s_Scope;
+                m.m_PulseUs = now;
+                if (g_Outgoing.Push(m))
+                    t.m_Hold.m_SentUs = now;
+                else
+                    t.m_Hold.m_Here = was; /* wachtrij vol : straks opnieuw */
+            }
+            const bool held = t.m_Hold.ByPartner(now) && coop::game::HoldTimedSwitch(t.m_Actor, ai, on);
+            if (held && state == 0) {
+                t.m_RemoteUntil = s_Frames + EchoFrames;
+                t.m_Expect = 1;
+            }
+            if (held != t.m_Held && Log(t))
+                Logging.Log("[botw-coop] schakelaar-AI : %08x %s", t.m_Hash, held ? "blijft aan, de partner staat erop" : "telt weer zelf af");
+            t.m_Held = held;
+        }
+
         void Update(Tracked& t, const coop::game::ActorInfo& info) {
             std::memcpy(t.m_Pos, info.m_Pos, sizeof(t.m_Pos));
             t.m_Seen = true;
@@ -450,12 +482,15 @@ namespace coop::switch_ai {
                     || t.m_PulseScope.m_StageRevision != s_Scope.m_StageRevision)) {
                 t.m_PulseScope = s_Scope;
                 t.m_Ver = 0;
+                t.m_Hold = {};
             }
             std::uintptr_t ai = 0;
             int on = -1, off = -1;
             const int st = coop::game::GetOnOffSwitch(info.m_Actor, &ai, &on, &off);
             if (st < 0)
                 return;
+            if (t.m_Pulse && s_Frames - t.m_Since >= SettleFrames)
+                HoldPulse(t, ai, on, st);
             if (t.m_Hash == HalfTurnSwitchHash) {
                 t.m_On = st; /* la phase est resolue apres le releve du generateur */
                 return;
@@ -613,6 +648,7 @@ namespace coop::switch_ai {
             mine->m_Actor = info.m_Actor;
             mine->m_Since = s_Frames;
             mine->m_RemoteUntil = 0;
+            mine->m_Hold = {};
             /* Une impulsion de la sphère, comme celle de la grille de Ruta, reste liée
                à la tentative chargée. Garder la version pour écarter les doublons. */
             mine->m_Restore = RestoreSwitchState(mine->m_Pulse, mine->m_Autonomous, mine->m_Ver, mine->m_On);
@@ -683,6 +719,11 @@ namespace coop::switch_ai {
                     p = Msg {};
                     continue;
                 }
+                if (t->m_Pulse && t->m_Hold.Keeps(want != 0)) {
+                    t->m_Ver = p.m_Ver; /* hier staat er nog iets op : blijft aan */
+                    p = Msg {};
+                    continue;
+                }
                 const auto mask = t->RotationMask();
                 if (mask != 0) {
                     const auto phase = (p.m_Ver >> 8) & mask;
@@ -737,6 +778,11 @@ namespace coop::switch_ai {
         while (g_Incoming.Pop(in)) {
             if (!in.m_Scope.Matches(scope))
                 continue;
+            if (in.m_PulseUs != 0) {
+                if (Tracked* t = FindLoaded(in.m_Hash); t != nullptr && t->m_Pulse && t->m_PulseScope.Matches(scope))
+                    t->m_Hold.m_PartnerUs = in.m_On ? in.m_PulseUs : 0;
+                continue;
+            }
             if (in.m_Hash == CubeRotationHash) {
                 if (coop::config::g_SwitchAiSync && s_Frames - in.m_Frame <= PendingFrames)
                     ReceiveCube(in);

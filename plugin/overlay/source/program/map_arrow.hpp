@@ -5,7 +5,8 @@
 /*
  * De pijl van de partner op de kaart en de minimap laten meedraaien met waar hij heen kijkt. Een stempel van het spel
  * kent geen hoek : alle stempels worden door een paneel (« MassDrawOn ») getekend, elk met een matrix zonder draaiing.
- * Wij draaien alleen de matrix van onze eigen stempel, vlak voor het spel hem tekent. Geen extra tekenwerk.
+ * Wij draaien alleen de matrix van onze eigen stempel, vlak voor het spel hem tekent. Geen extra tekenwerk. De kleur is een
+ * van de waarden waarmee het spel elke stempel tekent (die van het materiaal) : onze stempels krijgen die van hun speler.
  */
 namespace coop::map_arrow {
 
@@ -54,15 +55,36 @@ namespace coop::map_arrow {
         return { world.m_Cos * up.m_Cos + world.m_Sin * up.m_Sin, world.m_Sin * up.m_Cos - world.m_Cos * up.m_Sin };
     }
 
-    /* Punt aan de rand : zoveel schuift hij bij het tekenen nog naar buiten, in eenheden van het scherm (1280 breed). Het
-       spel tekent een stempel voorbij ~158 m niet meer ; op 152 m ligt zijn midden 3 eenheden binnen de rand (gemeten
-       23-12-2026). Zo ligt de rand precies door het midden van de punt. */
-    constexpr float EdgePush = 3.0f;
+    /* Tot hoeveel meter van Link het spel een stempel op de minimap tekent (0 : onbruikbare stand). Hangt af van de zoom :
+       ~157 m gewoon, ~439 m als de minimap ruimer is (motor, onbekend gebied). */
+    constexpr float ViewMeters(float radius, float pane, float scale, float base) {
+        const float unitsPerMeter = scale * base * pane;
+        if (!(radius > 1.0f && radius < 2000.0f && unitsPerMeter > 0.001f && unitsPerMeter < 100.0f))
+            return 0.0f;
+        return radius / unitsPerMeter;
+    }
 
-    /* Zelfde matrix : alleen de plaats, `outward` is de stand op het scherm van Link naar de partner. */
-    constexpr void Push(float m[12], const Turn& outward) {
-        m[3] -= outward.m_Sin * EdgePush;
-        m[7] += outward.m_Cos * EdgePush;
+    /* Delen van ViewMeters. De stempel van de punt ligt ruim binnen het zicht, zodat het spel hem altijd tekent, ook terwijl het
+       inzoomt ; bij het tekenen gaat hij precies naar de rand. Verschil tussen worden en blijven : niet knipperen. */
+    constexpr float DotFrom = 0.97f;
+    constexpr float DotUntil = 0.905f;
+    constexpr float DotStampAt = 0.88f;
+
+    /* De rand gaat door het midden van de punt (gemeten 23-12-2026 : 79,6 eenheden bij een straal van 79). */
+    constexpr float RimOffset = 0.6f;
+
+    /* Matrix van de punt : alleen de plaats, langs de lijn uit het midden naar de rand. (x, y) is de plek die het spel zelf voor
+       deze stempel uitrekende, vanuit het midden van de minimap, voor de schaal van het kaartpaneel. */
+    constexpr void ToRim(float m[12], float x, float y, float pane, float radius) {
+        const float dx = x * pane, dy = y * pane, sq = dx * dx + dy * dy;
+        if (!(sq > 1.0f && sq < 1.0e8f))
+            return;
+        float r = sq;
+        for (int i = 0; i < 24; i++)
+            r = 0.5f * (r + sq / r);
+        const float k = (radius + RimOffset) / r - 1.0f;
+        m[3] += dx * k;
+        m[7] += dy * k;
     }
 
     void Install();
@@ -70,11 +92,17 @@ namespace coop::map_arrow {
     /* Elk beeld (map_marker) : wat er boven ligt. minimap : de richting van de camera, anders het noorden. */
     void SetUp(bool minimap);
 
-    /* Elk beeld (map_marker) : onze stempel met de punt aan de rand en de richting (x, z) van Link naar de partner.
-       In plaats van Set. */
-    void SetEdge(std::uintptr_t stamp, float x, float z);
+    /* Onze stempels, elk met een eigen vak : de spelers (players.hpp) en de punten onder hun kaartspelden. Alles hieronder elk
+       beeld (map_marker) ; stamp 0 : geen. color : 0xRRGGBB, alleen voor deze stempel. */
+    constexpr int Stamps = 8;
 
-    /* Elk beeld (map_marker) : onze stempel met de pijl (0 : geen) en de richting van de partner. */
-    void Set(std::uintptr_t stamp, float forwardX, float forwardZ);
+    /* Straal en schaal van de minimap (game::MinimapView). */
+    void SetView(float radius, float pane);
+
+    /* De pijl, met de kijkrichting van de speler. */
+    void SetArrow(int slot, std::uintptr_t stamp, float forwardX, float forwardZ, std::uint32_t color);
+
+    /* De punt ; edge : op de rand van de minimap. */
+    void SetDot(int slot, std::uintptr_t stamp, bool edge, std::uint32_t color);
 
 }

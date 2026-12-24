@@ -28,6 +28,15 @@ namespace coop::map_objects {
     bool Ask(std::uint32_t hash, const float pos[3], float spawnRadius);
     /* Een antwoord ophalen. Speldraad. */
     bool Take(Answer& out);
+    /*
+     * Alles uit deze lijst dat getekend staat en geen acteur heeft stil weghalen, verspreid over beelden. hashes : oplopend.
+     * false : de vorige ronde loopt nog, of te veel. Speldraad.
+     */
+    constexpr int MaxSweep = 2048;
+    bool StartSweep(const std::uint32_t* hashes, int count);
+    /* Een weggehaald object ophalen. Speldraad. */
+    bool TakeSwept(Answer& out);
+
     /* Laden : vragen en antwoorden vergeten. Speldraad. */
     void Cancel();
 

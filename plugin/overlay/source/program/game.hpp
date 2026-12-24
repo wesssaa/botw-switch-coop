@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "sky_rules.hpp"
+
 /*
  * Acces aux donnees du jeu. Tout ce qui depend d'une adresse propre a une
  * version de BOTW passe par ici, et n'est actif que si le build ID du module
@@ -62,7 +64,18 @@ namespace coop::game {
        9 : de grond om Link is nog niet geladen (main+0xc43cbc vraagt dat aan main+0x10b7a40). Speldraad. */
     constexpr std::uint32_t PauseMenu = (1u << 1) | (1u << 2);
     constexpr std::uint32_t PauseGroundLoading = 1u << 9;
+    constexpr std::uint32_t PauseHostWait = 1u << 0; /* reden 0 : het spel gebruikt hem zelf niet, wij wel (host_wait.cpp) */
     std::uint32_t PauseReasons();
+    /* Het spel stilzetten (reden 0) of weer laten lopen, langs zijn eigen weg : vijanden, tijd en Link staan stil zoals in het
+       menu. false : nu niet (laadscherm), later opnieuw vragen. Het spel voert het in zijn volgende beeld uit. */
+    bool RequestPause(bool on);
+
+    /* Automatische opslag langs de weg van het spel zelf (SaveSystem) : zijn eigen controles (verboden plek, filmpje, geen
+       hartjes, optie uit), zijn eigen keuze van het opslagpunt. false : het spel mag nu niet. Speldraad. */
+    bool RequestAutoSave();
+    /* Wat het opslaan nu doet. m_Active : een verzoek loopt (ook het schermafdrukje) ; m_Writing : er gaan bestanden naar schijf. */
+    struct SaveActivity { bool m_Active, m_Writing; };
+    SaveActivity ReadSaveActivity();
     /* Laat het spel de wereld rond `pos` laden in plaats van rond de camera. Elk beeld herhalen : na 8 beelden zonder
        herhaling volgt de lader vanzelf weer de camera. Speldraad ; false als het nu niet kan. */
     bool SteerWorldLoader(const float pos[3]);
@@ -108,10 +121,24 @@ namespace coop::game {
      */
     bool RequestWorldTime(float time);
 
+    /* Weertabel van het spel (sky_sync.hpp). */
+    struct SkyState {
+        coop::sky_rules::Table m_Table;       /* voor dag m_Table.m_Day */
+        int  m_WeekDay = -1;                  /* dag % 7 waarvoor het spel de tabel het laatst opschoof */
+        bool m_OpenWorld = false;             /* buiten : geen schrijn of ander binnengebied */
+    };
+    bool ReadSky(const WorldState& world, SkyState& out);
+    /* Zet de tabel en laat het spel hem in zijn vlaggen (climateWeather, 2 en 3) bewaren. */
+    void WriteSky(const WorldState& world, const coop::sky_rules::Table& table);
+    /* Regen bij zonneschijn aan of uit ; het spel past het alleen toe in klimaten die het kennen. */
+    void SetSunShower(const WorldState& world, bool on);
+
     /* Demande de meteo en cours dans ksys::world::Manager (mWeatherType, mWeatherTypeTimer, mWeatherSetForDemo). */
     bool ReadWeatherRequest(int& type, int& timer, int& forDemo);
     /* Demande une meteo (0 Bluesky ... 8 BlueskyRain), a renouveler : le jeu l'oublie en 4 images. */
     bool RequestWeather(int type);
+    /* Laat ons verzoek meteen vallen. */
+    void DropWeatherRequest();
 
     /*
      * OUTIL DE TEST UNIQUEMENT : force TimeMgr::mPlayedDemo103Or997 a vrai en
@@ -219,7 +246,9 @@ namespace coop::game {
      * kijkt dan niet meer of hij om moet (main+0x151fe54 slaat alles over). Zelf haalt het spel een vallende boom ook uit de
      * pauze (main+0x950db4), maar pas als de val begonnen is. Geldt zolang de acteur bestaat. false : geen LOD-stand. Speldraad.
      */
-    bool KeepCalculating(std::uintptr_t actor);
+    bool KeepCalculating(std::uintptr_t actor, bool* mayPause = nullptr); /* mayPause : wordt waar als pauzeren eerst mocht */
+    /* Terugdraaien : het LOD-beheer mag hem weer pauzeren. Alleen als dat eerst ook mocht. */
+    void AllowPause(std::uintptr_t actor);
 
     /*
      * DeleteActor, en ook de vervanger weg die het spel voor een slapend kaartobject tekent, met zijn botsing : zo doet het spel
@@ -320,11 +349,22 @@ namespace coop::game {
     int GetOnOffSwitch(std::uintptr_t actor, std::uintptr_t* outAi, int* onIdx, int* offIdx);
     /* Passe cette IA a son enfant idx (action On ou Off verifiee), comme le jeu (Ai::changeChild). Fil du jeu. */
     bool SetOnOffSwitch(std::uintptr_t ai, int idx);
+    /* Tijdschakelaar (SwitchTimeLimited) : staat er hier iets op (1), niets (0), of is het er geen (-1) ? Hold zet hem aan en
+       zijn tijd op nul. Fil du jeu. */
+    int ReadTimedSwitchInput(std::uintptr_t actor, std::uintptr_t ai);
+    bool HoldTimedSwitch(std::uintptr_t actor, std::uintptr_t ai, int onIdx);
     /* Allumage ou extinction de la forme chimique d'une torche d'enigme, sur le fil du jeu. */
     bool SetSwitchTorchFire(std::uintptr_t actor, bool lit);
+    std::uintptr_t GetActorChemical(std::uintptr_t actor); /* chemische vorm, 0 : geen */
     /* Brandt de chemische vorm van deze acteur (houtvuur, vuurstandaard) : 1 ja, 0 nee, <0 geen vorm of onleesbaar.
        Alleen voor een actieve acteur (GetActorState 1). Fil du jeu. */
     int GetActorBurning(std::uintptr_t actor);
+    /* Zelfde, met de kleur : 0 uit, 1 brandt, 2 brandt met blauw vuur, <0 geen vorm of onleesbaar. */
+    int GetActorFire(std::uintptr_t actor);
+    /* Steekt een voorwerp van hout aan dat Link vasthoudt, met de functie waarmee het spel een brandend wapen zelf weer
+       aansteekt. Blauw vuur maakt gewoon vuur blauw, andersom niet (zoals main+0x10f0dc4). 1 : gevraagd, 0 : dit vat geen
+       vlam of brandt al zo, <0 onleesbaar. Alleen actieve acteurs. Fil du jeu. */
+    int IgniteWood(std::uintptr_t actor, bool blue);
     /* Staat Link op een vlot ? Bit 1 van Player+0xc99, de waarde die het spel zelf voor "isOnRaft" gebruikt
        (main+0xcc25e8). 1 ja, 0 nee, <0 onleesbaar. Fil du jeu. */
     int IsPlayerOnRaft(std::uintptr_t player);
@@ -355,6 +395,18 @@ namespace coop::game {
     /* Ecrit TimeMgr::mBloodMoonTimer (+0xc8). Seul, sans effet quand le jeu est en pause
        (essai k8) ; a utiliser avec l'ecriture du drapeau WM_BloodyMoonTimer. Fil du jeu. */
     bool SetBloodMoonTimerField(float value);
+
+    /* Wat het spel zelf over de bloedmaan bijhoudt (moon_sync.cpp). Spelthread. */
+    struct MoonState {
+        int  m_RedEnd = 0;           /* TimeMgr+0x144 : over zoveel beelden zet het spel de rode dag uit, 0 = niet */
+        bool m_ResetOnUnload = false; /* TimeMgr+0x151 : wissen bij het volgende laadscherm */
+    };
+    bool ReadMoonState(const WorldState& world, MoonState& out);
+    bool SetMoonResetOnUnload(bool on);
+    /* Is het spel de vlaggen van de bloedmaan nu aan het wissen (een stuk of duizend per beeld) ? */
+    bool IsMoonWiping();
+    /* Vraag het spel dat te doen, langs zijn eigen weg. */
+    bool RequestMoonWipe();
 
     /* Correction native d'un ennemi suivi. 2 = appel effectue, 0 = ragdoll actif,
        -2 = pas de controleur, autre valeur negative = donnees invalides. Fil du jeu. */
@@ -399,6 +451,7 @@ namespace coop::game {
     /* Hartcontainers (kwarten) en staminamaximum (1000 = een wiel) direct zetten zoals een Godinnenbeeld doet, en
        leven en stamina vullen. Fil du jeu ; false als PlayerInfo of Link er (nog) niet is. */
     bool SetPlayerVitals(int maxHeartQuarters, float staminaMax);
+    bool SetMaxHearts(int quarters); /* alleen de harten, zoals na een hartcontainer ; false als Link er niet is */
 
     /* Un objet de l'inventaire (PouchItem du jeu). Type : 0 epee, 1 arc, 2 fleche, 3 bouclier,
        4-6 armure, 7 materiau, 8 plat, 9 objet cle. */
@@ -509,6 +562,18 @@ namespace coop::game {
     /* Ander icoon voor een tampon (veld +0x1c). Fil du jeu. */
     bool SetMapStampIcon(std::uintptr_t stamp, int icon);
 
+    /* Stand van de minimap zoals het spel hem dit beeld tekent (AppMap). Een stempel is alleen te zien tot
+       m_Radius / (m_Scale * m_Base * m_Pane) meter van Link : zelfde som als main+0xdfde4c. */
+    struct MinimapView {
+        bool  m_Large = false;   /* de grote kaart staat open */
+        float m_Scale = 0.0f;    /* zoom nu ; in- en uitzoomen gaat vloeiend */
+        float m_Target = 0.0f;   /* zoom waar hij heen gaat (0,28 gewoon ; 0,1 ruim) */
+        float m_Base = 0.0f;     /* eenheden van de kaart per meter */
+        float m_Radius = 0.0f;   /* straal op het scherm, in eenheden (1280 breed) */
+        float m_Pane = 0.0f;     /* schaal van het kaartpaneel */
+    };
+    bool ReadMinimapView(MinimapView& out);
+
     /* ---- Carte : les 5 punaises (une par couleur : 0 rouge, 1 bleue, 2 jaune, 3 verte, 4 violette ; icones 37 a 41).
        Tableau du gestionnaire (nombre +0x658, tableau +0x660), objets de vtable main+0x1cdd438 (NOTES 5.43 bis). ---- */
     constexpr int MapPinIconBase = 37;
@@ -553,6 +618,9 @@ namespace coop::game {
     };
     /* Stand van de bot in het referentiekader van de acteur. Zoekt opnieuw als het model wisselde. Spelthread. */
     bool ReadBone(std::uintptr_t actor, const char* name, Bone& bone, float rel[12]);
+
+    /* Verbergt alleen het model, zoals een bom van het spel bij zijn ontploffing (main+0x654f1c). Elk beeld herhalen. Spelthread. */
+    void HideModel(std::uintptr_t actor);
 
     /*
      * Diagnostic : cherche dans l'objet acteur du joueur ou se trouvent sa position

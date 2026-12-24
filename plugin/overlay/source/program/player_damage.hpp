@@ -24,6 +24,9 @@ namespace coop::player_damage {
     /* Haak op de PlayerDamageManager-calc (1.9.0). Alleen aanroepen als game::IsSupported(). */
     void Install();
 
+    /* Rekent het spel nu schade uit voor onze speler ? Niet in een menu, tijdens laden of als het spel stilstaat. */
+    bool Running();
+
     /*
      * Laat een treffer van de partner door het spel zelf afhandelen, zoals een klap van een vijand :
      * leven eraf (inclusief extra harten), onkwetsbaarheidstijd na een klap en de echte schrik-/

@@ -104,4 +104,21 @@ static_assert(NameIs("\xFF\x80 ok\xE2\x82x", u"okx"));
 /* Tabel van U+0100..U+017F is even lang als het bereik. */
 static_assert(NameIs("Āſ", u"As"));
 
+/* Spelerslijst onderin : breedte begrensd, nooit voorbij de kolom. */
+constexpr bool ListIs(const char* utf8, int number, const char16_t* expected, bool english = false) {
+    char16_t out[ListChars + 1] = {};
+    ListName(utf8, number, english, out);
+    int i = 0;
+    for (; expected[i] != 0; i++)
+        if (out[i] != expected[i])
+            return false;
+    return out[i] == 0;
+}
+static_assert(ListIs("Link", 1, u"P1: Link"));
+static_assert(ListIs("Prinses Zelda", 2, u"P2: Prinses Z…"));
+static_assert(ListIs("", 3, u"P3: Speler 3") && ListIs("", 4, u"P4: Player 4", true));
+static_assert(ListIs("WWWWWWWWWWWWWWWWWWWW", 2, u"P2: WWWWW…"));
+static_assert(ListIs("iiiiiiiiiiiiiiiiiiii", 2, u"P2: iiiiiiiiiiiiiii…"));
+static_assert(ListIs("Bartholomeus de Grote", 4, u"P4: Bartholom…"));
+
 int main() { return 0; }

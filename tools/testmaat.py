@@ -15,6 +15,8 @@
   give NAAM N [T] voorwerp aan Link geven (T: 0 zwaard 1 boog 2 pijl 3 schild 4 5 6 kleding 7 materiaal 8 voedsel; standaard 7)
   bundel NAAM N NAAM N ...   tot 5 materialen in een aanbod (Link zegt een keer ja)
   gerecht NAAM KWARTEN DUUR EFFECT STERKTE   gekookt gerecht geven (bv. gerecht Item_Cook_A_01 20 180 -1 0)
+  leg NAAM [WAARDE VLAGGEN BONUS] [D]   vriend laat dit D m (standaard 1) voor Link op de grond vallen (bv. leg Weapon_Sword_001 1800 1 7) ;
+                  twee keer dezelfde regel geeft er twee. Het ligt voor Link, dus A pakt het op : send PAD 0 1 0 0 400
   give-again      laatste GIVE nog eens sturen (zelfde nummer: mag geen tweede aanbod of dubbel voorwerp geven)
   krijg ja|nee|stil   antwoord van de vriend op voorwerpen die Link geeft (A op een voorwerp, "Aan ... geven", dan het aantal); standaard ja
   tpa hier|naar   vriend vraagt Link "kom je naar mij?" (hier) of "mag ik naar je toe?" (naar)
@@ -27,6 +29,13 @@
   nacht lijst     de vijanden zonder kaartnummer die Link zelf meldt (nummer, naam, leven, plek, wapens)
   nacht versla    de vriend verslaat de vijand uit die lijst die het dichtst bij Link staat
   uur H           klok van de sessie vooruit naar H uur (0-24) ; is het al later, dan de volgende dag
+  maan timer N    de vriend heeft bloedmaantimer N (2520 = zeven dagen) ; Link neemt de hoogste over
+  maan rood|gewoon   bij de vriend is het wel of geen rode dag (de nacht erna is het bloedmaan)
+  maan gehad      bij de vriend was het net bloedmaan ; Link krijgt 20 s de kans op zijn eigen, en werkt zich dan stil bij
+  maan bij        de vriend heeft zichzelf stil bijgewerkt (antwoord op "MOON 2" van de server)
+  maan uit        de vriend stuurt geen bloedmaan meer
+  weer tabel N    de vriend meldt overal en altijd weer N (0 helder, 2 regen, 7 onweer) als weer van de sessie ; moet voor Link erin
+  weer N|uit      bij de vriend is het nu weer N ; binnen 300 m doet Link mee (de vriend moet het laagste nummer hebben)
   kaart NAAM [D]  kaartvijand die alleen de vriend heeft, D m (standaard 8) voor Link (bv. Enemy_Chuchu_Junior)
   kaart weg|dood  de vriend heeft hem niet meer / heeft hem verslagen
   nacht weg|dood|stil   de laatst gemelde vijand is weg / verslagen / wordt niet meer gemeld
@@ -37,10 +46,21 @@
                   Link in de grond ; RAAK = links, rechts, voor (4 m voor Link) of ver (25 m achter Link). Laat hem eerst
                   met spawn 15 een eind weg staan. De eerste keer ligt de pijl 2 s op de boog (kopie klaarzetten)
   pijl X Y Z SOORT [N]    zelfde, naar een plek in de wereld
+  pijl variant 1|2        ontploffing van de volgende bompijlen (alleen testbouw) : 1 het effect van de pijl zelf, 2 een onzichtbare
+                  echte bom met het beeld van de pijl
   pijl klaar SOORT [N]    vriend heeft deze pijl uitgerust (elke 5 s gemeld, zoals een echte speler) : de kopieen liggen dan al
                   klaar en pijl schiet meteen ; pijl klaar niets : stoppen
+  fakkel aan [NAAM]   vriend houdt een brandende fakkel vast (of een ander wapen, bv. Weapon_Lsword_001) ; Link een gewone
+                  fakkel geven : give Weapon_Sword_043 1 0. Zet de vriend dichtbij met spawn 1.2
+  fakkel blauw|uit|weg   blauw vuur / dezelfde fakkel zonder vuur / niets meer in de hand
   gras X Y Z [R]  vriend maait op die plek in een kring van R m (standaard 2), ook kleine bomen ; gras voor [R] = 5 m voor Link
   brand X Y Z     het gras op die plek vat bij de vriend vlam ; brand voor = 8 m voor Link
+  vuurtje [D]     vriend legt een brandend kampvuur D m (standaard 4) voor Link neer en meldt het elke seconde
+  vuurtje uit|aan|weg   zijn kampvuur dooft / brandt weer / is op ; vuurtje stil : niets meer melden (hij laadt : Link neemt het over)
+  vuurtje link aan|uit  de kopie van Links laatste kampvuur ging bij de vriend aan of uit (Links eigen vuur hoort te volgen)
+  vlam HASH|vijand [blauw]   dit ding brandt bij de vriend (vijand = de dichtste bij Link) ; vlam uit : gedoofd, vlam stil : niets meer
+  speld KLEUR [D] vriend zet een kaartspeld D m (standaard 60) voor Link ; KLEUR 0 rood 1 blauw 2 geel 3 groen 4 paars
+  speld KLEUR X Y Z   zelfde, op een plek in de wereld ; speld KLEUR weg : hij haalt hem weg
   vijand          vijanden tonen die Link leidt (naam-hash, plek, afstand tot de vriend)
   vijand mee      vriend doet mee : zijn spel kent dezelfde vijanden (nodig voor de regels hieronder)
   vijand sla      vriend raakt de vijand het dichtst bij Link (haalt niets van zijn leven af)
@@ -53,7 +73,14 @@
   magneet los     loslaten
   stasis HASH X Y Z | stasis pak   vriend zet dit voorwerp stil (10 s)
   stasis klap     vriend slaat er een keer op (weg van hem)
+  stasis pijl GRADEN [KRACHT] [OMHOOG]   vriend heeft er zo op geslagen : richting van de pijl (0 = van Link af, 90 = rechts),
+                  kracht in stootgetallen van het spel (standaard 2000) en graden omhoog (standaard 20). Vervangt de vorige stoot
   stasis los      eerder loslaten
+  klap N          de vriend raakt elke vijand die Link raakt op hetzelfde moment ook, voor N ; klap 0 : stoppen
+  raak SOORT AANVAL [KEER]   de vriend raakt Link (alleen met --friendly-fire 1) : zwaard, pijl, wapen (gegooid) of steen (ook met
+                  UIT) ; AANVAL in kwarten hart voor de verdediging, KEER treffers vlak na elkaar (moet er een worden)
+  baas            de vriend geeft de baas van het Goddelijke Beest waar Link nu in is de laatste klap
+  knop vast|los   de vriend gaat op de tijdschakelaar staan die Link het laatst aanzette, of gaat er weer af
   send LINE       ruwe regel sturen
   quit
 """
@@ -85,6 +112,7 @@ class Conn:
         self.send("VER 7")
         self.send("AUTH " + (hashlib.sha256((challenge + PASSWORD).encode("utf-8")).hexdigest() if PASSWORD else "0"))
         self.send("NICK " + NAME.encode().hex())
+        self.send("CAP RSUM 1")  # de richtingspijl van Stasis
         self.s.settimeout(None)
         self.alive = True
         threading.Thread(target=self.reader, daemon=True).start()
@@ -154,6 +182,7 @@ rune_last = None
 rune_said = {}
 MAGNE_ANIM = 30     # anim_state.hpp Category RuneMagnesis
 SLATE = f"WPN 6 {zlib.crc32(b'Item_Conductor'):08x}"
+torch = None        # [naam, vuur, tijd van laatste melding] van "fakkel"
 last_give = None
 night = None        # [nummer, naam, plek, tijd van laatste melding] van de gemelde nachtvijand
 night_last = None   # vijand van voor "nacht stil", voor "nacht weer"
@@ -162,6 +191,8 @@ night_group_at = 0
 night_arms = None   # zijn wapens (EARM), of None
 link_night = {}     # nummer -> [naam, leven, matrix, tijd] van de nachtvijanden die Link meldt
 link_arms = {}      # nummer -> wapens daarvan
+moon = None         # "maan" : [timer, rode dag, tijd van laatste melding, verbinding die CAP MOON kent]
+weather = None      # "weer N" : [weer, tijd van laatste melding]
 clock = None        # (tijd 0..360, dag, weer) uit het laatste TIME-bericht van Link
 map_enemy = None    # [nummer, naam, plek, tijd van laatste melding] van een kaartvijand die alleen de vriend heeft
 night_serial = int(time.time()) & 0xFFFFFF
@@ -171,6 +202,13 @@ if CMD:
     with open(CMD) as f:
         f.seek(0, 2)
         pos = f.tell()
+
+
+# Soorten van PVP (plugin pvp_rules.hpp) en wat Link doet als hij geraakt is (codes van anim_state.cpp).
+HITS = {"zwaard": 1, "pijl": 2, "wapen": 3, "steen": 4}
+HIT_NAMES = {str(v): k for k, v in HITS.items()}
+REACTIONS = {"11": "pareert", "12": "schrikt van een lichte klap", "13": "wankelt van een klap", "14": "gaat neer", "15": "is dood",
+             "16": "staat op", "17": "vangt een klap op met zijn schild"}
 
 
 def hurt(dmg, act, why):
@@ -200,6 +238,25 @@ def night_line(state, life):
     known = enemies.known.get(f"{night[0]:08x}")
     x, y, z = enemies.where(known) if known else night[2]  # hij loopt : laatste plek volgens wie hem leidt
     return f"ESPN {night[0]:08x} {night[1]} {state} {life} 1 0 0 {x:.2f} 0 1 0 {y:.2f} 0 0 1 {z:.2f} {stage}"
+
+
+def moon_line():
+    """Een seconde van de vriend met "maan" : eerst CAP MOON (per verbinding), dan rode dag en klok, zoals de plugin."""
+    if clock is None:
+        log("nog geen tijd van Link gehoord ; de bloedmaan wacht")
+        return
+    if moon[3] is not conn:
+        moon[3] = conn
+        conn.send("CAP MOON 1")
+    moon[2] = time.time()
+    conn.send(f"MOON {moon[1]}\nTIME {clock[0]:.2f} {clock[1]} {weather[0] if weather else clock[2]} {moon[0]:.1f}")
+
+
+def weather_line():
+    """Een seconde van de vriend met "weer N" : zijn klok (die van Link) en zijn eigen weer."""
+    now = clock or (150.0, 0, "0")
+    weather[1] = time.time()
+    conn.send(f"TIME {now[0]:.2f} {now[1]} {weather[0]}")
 
 
 class Enemies:
@@ -295,6 +352,11 @@ class Enemies:
 
 
 enemies = Enemies()
+both_hit = 0       # klap N
+button = None      # laatste tijdschakelaar van Link (PULSE)
+button_held = False
+button_at = 0.0
+BOSSES = {"RemainsWind": "a005bd2a", "RemainsWater": "2e950876", "RemainsFire": "2835855b", "RemainsElectric": "dc8aa82c"}
 link_pid = None  # de speler die de testmaat volgt (de eerste die zijn positie stuurt)
 
 
@@ -342,6 +404,7 @@ ARROW_NAMES = ("NormalArrow", "FireArrow", "IceArrow", "ElectricArrow", "BombArr
 ARROW_V = 50.0      # m/s
 arrows = []         # vluchten van de vriend : [nr, soort, van, naar, begintijd, ingeslagen]
 arrow_nr = 0
+arrow_variant = 1   # pijl variant : zit in het nummer van de pijl (plugin arrows.cpp, ByBomb)
 arrow_ready = {}    # soort -> tijd tot wanneer de kopieen bij Link nog klaarstaan
 arrow_worn = None   # pijl klaar : [soort, aantal, laatst gemeld]
 link_worn = None    # pijl en aantal die Link het laatst meldde
@@ -396,6 +459,24 @@ def stop(why):
     sys.exit(1)
 
 
+camp = None        # kampvuur van de vriend : [nummer, staat, plek, volgende melding]
+camp_nr = 0
+link_camp = None   # laatste CAMP van Link : (speler, plek, nummer)
+blaze = None       # wat bij de vriend brandt : [HashId, 1 of 2, volgende melding]
+
+
+def fire_step(now):
+    """Kampvuur (CAMP) elke seconde en brand (OFIR) elke 2 s, zoals een echte speler."""
+    lines = []
+    if camp and now >= camp[3]:
+        camp[3] = now + 1
+        lines.append(f"CAMP 0 {camp[0]} {camp[1]} " + " ".join(f"{v:.2f}" for v in camp[2]) + f" {stage}")
+    if blaze and now >= blaze[2]:
+        blaze[2] = now + 2
+        lines.append(f"OFIR {blaze[0]} {blaze[1]} {stage}")
+    return lines
+
+
 MIRRORED = ("ACT", "WPN", "GEAR", "VEH", "HORS")  # zonder spelernummer terug te sturen
 mirror = None  # (dx, dz, graden)
 pose_nr = 0  # "houding"
@@ -435,6 +516,12 @@ while True:
                 stop("de server weigert deze versie")
             if p and p[0] in ("EMTX", "EOWN"):
                 enemies.line(p)
+            if p and p[0] == "CAMP" and len(p) >= 9:
+                if link_camp != (p[1], p[2], p[3]):
+                    log("kampvuur van Link :", l)
+                link_camp = (p[1], p[2], p[3])
+            if p and p[0] in ("OFIR", "CAMX", "TRCH", "TROF"):
+                log("vuur van Link :", l)
             if p and p[0] == "RUNE" and len(p) >= 18:
                 rune_seen[p[3]] = tuple(float(p[i]) for i in (8, 12, 16))
                 rune_last = p[3]
@@ -456,6 +543,10 @@ while True:
                 elif p[2] in "23":
                     log(f"{name} nr.{nr} {'ingeslagen' if p[2] == '2' else 'uit het zicht'} op", spot,
                         f"na {time.time() - link_arrows.pop(nr, time.time()):.2f} s")
+                continue
+            if p and p[0] == "RSUM" and len(p) >= 10:
+                fx, fy, fz = (float(v) for v in p[3:6])
+                log(f"richtingspijl van Link op {p[2]}: kracht {math.sqrt(fx * fx + fy * fy + fz * fz):.0f}, richting ({fx:.0f}, {fy:.0f}, {fz:.0f}), {p[9]} klap(pen)")
                 continue
             if p and p[0] == "RIMP":
                 log("klap van Link op stilgezet voorwerp:", l)
@@ -483,6 +574,17 @@ while True:
                     fixed = (mtx[3] + mtx[2] * 3, mtx[7], mtx[11] + mtx[10] * 3)
                     mode = "at"
                     log("vriend komt naar je toe", fixed)
+            elif p and p[0] == "PULSE" and len(p) >= 4:
+                if p[2] != button:
+                    log("Link staat op tijdschakelaar", p[2])
+                button = p[2]
+            elif p and p[0] == "KILL":
+                log("Link versloeg de baas van dit Beest:", l)
+            elif p and p[0] == "LIFE" and both_hit and len(p) == 6 and int(p[4]) > int(p[3]) > 0:
+                # LIFE <van> <hash> <leven> <ervoor> <gebied> : zelfde leven ervoor, dus tegelijk
+                left = max(1, int(p[4]) - both_hit)
+                conn.send(f"LIFE {p[2]} {left} {p[4]}")
+                log(f"Link {p[4]} -> {p[3]}, vriend tegelijk {p[4]} -> {left}, samen hoort {max(1, int(p[3]) - int(p[4]) + left)} te worden")
             elif p and p[0] == "TPR" and len(p) >= 3:
                 # Antwoord van Link op de vraag van de vriend (of TPR 0 = Link trekt zijn eigen vraag in).
                 if tpa_open is None:
@@ -509,6 +611,7 @@ while True:
                 log(f"speler {p[1]} zegt {'ja' if ok else 'nee'} op gift {p[3]}")
                 if ok:
                     conn.send(f"GIVD {p[3]} {p[1]} 1")
+                    conn.send("ACT 84")  # reikt het aan (gesture.cpp)
             elif p and p[0] == "ESPN" and len(p) >= 6:
                 if p[4] != "1":
                     log("ontvangen:", l)
@@ -526,13 +629,24 @@ while True:
                 link_arms[p[2]] = " ".join(p[3:8])
             elif p and p[0] == "TIME" and len(p) >= 5:
                 clock = (float(p[2]), int(float(p[3])), p[4])
+            elif p and p[0] == "MOON":
+                log("server over de bloedmaan :", " ".join(p), "(1 rode dag, 2 je mist er een)")
+            elif p and p[0] in ("SKY", "SKYN"):
+                log("server over het weer :", " ".join(p)[:40])
             elif p and p[0] == "LIFE" and map_enemy and len(p) >= 4 and p[2] == map_enemy[0]:
                 log("kaartvijand van de vriend, leven volgens Link:", p[3])
                 if p[3] == "0":
                     map_enemy = None
             elif p and p[0] == "GIVD":
                 log("gift afgerond:", l)
+                if p[-1] == "1":
+                    conn.send("ACT 84")  # steekt zijn hand uit (gesture.cpp)
+            elif p and p[0] == "ACT" and p[-1] in ("80", "84"):
+                log("Link", "groet" if p[-1] == "80" else "reikt iets aan of neemt het aan")
+            elif p and p[0] == "ACT" and p[-1] in REACTIONS:
+                log("Link", REACTIONS[p[-1]])
             elif p and p[0] == "PVP" and len(p) >= 4:
+                log("treffer van Link:", HIT_NAMES.get(p[2], p[2]), "aanval", p[3])
                 # Een echte speler stuurt zijn eigen geraakt-reactie (ACT) ; de plugin van Link speelt de reactie op
                 # zijn eigen treffer al zelf (remote_actor PredictHitReaction) en slaat de onze dan over.
                 hurt(max(4, int(p[3]) - DEF), 0, "geraakt")
@@ -569,6 +683,10 @@ while True:
                 float(a[2])
             if a[0] == "uur":
                 float(a[1])
+            if a[0] == "leg" and len(a) > 5:
+                float(a[5])
+            if a[0] == "maan" and a[1] == "timer":
+                float(a[2])
         except (ValueError, IndexError):
             log("ongeldig commando:", c.strip())
             continue
@@ -607,6 +725,26 @@ while True:
         elif a[0] == "hp":
             hp = (int(a[1]), int(a[2]))
             last_hp = 0
+        elif a[0] == "klap" and len(a) >= 2 and conn is not None:
+            both_hit = int(a[1])
+            conn.send("CAP LIFE 1")
+        elif a[0] == "raak" and len(a) >= 3 and a[1] in HITS and conn is not None:
+            for _ in range(int(a[3]) if len(a) > 3 else 1):
+                conn.send(f"PVP {HITS[a[1]]} {int(a[2])}")
+        elif a[0] == "baas" and conn is not None:
+            boss = BOSSES.get(stage.rpartition("/")[2])
+            if boss is None:
+                log("Link is niet in een Goddelijk Beest :", stage)
+            else:
+                conn.send(f"KILL {boss} {stage}")
+                log("vriend verslaat de baas", boss)
+        elif a[0] == "knop" and conn is not None:
+            conn.send("CAP PULSE 1")
+            button_held = len(a) >= 2 and a[1] == "vast"
+            if button is None:
+                log("Link stond nog op geen tijdschakelaar ; ga er een keer op en af")
+            elif not button_held:
+                conn.send(f"PULSE {button} 0")
         elif a[0] == "leave" and conn is not None:
             conn.close()
             conn = None
@@ -620,6 +758,14 @@ while True:
             dur = 3000 if kind in ("0", "1", "3") else 0
             last_give = f"GIVE {give_nr * 64} {kind} {a[1]} {a[2]} {dur} 0 0"
             conn.send(last_give)
+        elif a[0] == "leg" and conn is not None and mtx is not None and len(a) >= 2:
+            laid_nr = globals().get("laid_nr", 0) + 1
+            globals()["laid_nr"] = laid_nr
+            life, flags, bonus = a[2:5] if len(a) > 4 else ("1000", "0", "0")
+            far = float(a[5]) if len(a) > 5 else 1.0
+            fl = math.hypot(mtx[2], mtx[10]) or 1.0
+            conn.send(f"GDRP {0x7E0000 + laid_nr:x} {a[1]} {mtx[3] + mtx[2] / fl * far:.2f} {mtx[7] + 0.6:.2f} "
+                      f"{mtx[11] + mtx[10] / fl * far:.2f} {life} {flags} {bonus}")
         elif a[0] == "bundel" and conn is not None and 3 <= len(a) <= 11 and len(a) % 2:
             # Volgnummer : bundel x 64 + plek x 8 + aantal - 1 (transfers.cpp)
             give_nr = globals().get("give_nr", 0) + 1
@@ -668,6 +814,32 @@ while True:
                 conn.send(f"TIME {target:.2f} {day} {clock[2]}")
                 clock = (target, day, clock[2])
                 log(f"klok naar {float(a[1]) % 24:.2f} uur, dag {day}")
+        elif a[0] == "weer" and len(a) >= 2 and conn is not None:
+            if a[1] == "uit":
+                weather = None
+            elif a[1] == "tabel":
+                now = clock or (150.0, 0, "0")
+                conn.send(f"CAP SKY 1\nTIME {now[0]:.2f} {now[1]} 0\nSKY {now[1]} {a[2] * 360}")
+                log(f"weertabel gemeld voor dag {now[1]}, overal {a[2]}")
+            else:
+                weather = [int(a[1]), 0]
+                weather_line()
+        elif a[0] == "maan" and len(a) >= 2 and conn is not None:
+            if a[1] == "uit":
+                moon = None
+                continue
+            moon = moon or [0.0, 0, 0, None]
+            if a[1] == "timer":
+                moon[0] = float(a[2])
+            elif a[1] in ("rood", "gewoon"):
+                moon[1] = int(a[1] == "rood")
+            moon_line()
+            if a[1] == "gehad":
+                moon[:2] = 0.0, 0
+                conn.send("MOON 2")
+            elif a[1] == "bij":
+                moon[:2] = 0.0, 0
+                conn.send("MOON 3")
         elif a[0] == "nacht" and len(a) >= 2 and a[1] in ("lijst", "versla") and conn is not None:
             seen = {n: v for n, v in link_night.items() if time.time() - v[3] < 5}
             if not seen:
@@ -735,6 +907,13 @@ while True:
                 fx, fz = (x - fixed[0], z - fixed[2]) if fixed else (mtx[2], mtx[10])
                 fl = math.hypot(fx, fz) or 1.0
                 conn.send(f"RIMP {rune[1]} {fx / fl * 400:.1f} 100 {fz / fl * 400:.1f} {x:.2f} {y:.2f} {z:.2f} 1 1 1 0 {stage}")
+            elif a[1] == "pijl" and len(a) >= 3 and rune and rune[0] == 2 and mtx is not None:
+                x, y, z = rune[2]
+                force, up = float(a[3]) if len(a) > 3 else 2000.0, math.radians(float(a[4]) if len(a) > 4 else 20.0)
+                away = math.atan2(x - mtx[3], z - mtx[11]) - math.radians(float(a[2]))
+                push = (force * math.cos(up) * math.sin(away), force * math.sin(up), force * math.cos(up) * math.cos(away))
+                conn.send(f"RSUM {rune[1]} {push[0]:.1f} {push[1]:.1f} {push[2]:.1f} {x:.2f} {y:.2f} {z:.2f} 1 {stage}")
+                log("richtingspijl van de vriend: stoot", [round(v) for v in push])
             elif a[1] == "pak" and rune_last in rune_seen:
                 rune = [kind, rune_last, rune_seen[rune_last], time.time()]
             elif len(a) >= 5:
@@ -742,11 +921,26 @@ while True:
             else:
                 log("kan niet: geen voorwerp bekend of vast")
             log("rune van de vriend:", rune, rune_swing)
+        elif a[0] == "fakkel" and len(a) >= 2 and conn is not None:
+            fires = {"uit": 0, "aan": 1, "blauw": 2}
+            if a[1] == "weg":
+                torch = None
+                conn.send("WPN 0 0 0 0 0 0 0 0 0 0 0 0 0 0")
+                conn.send("ACT 240")
+            elif a[1] in fires:
+                held = a[2] if len(a) > 2 else torch[0] if torch else "Weapon_Sword_043"
+                torch = [held, fires[a[1]], 0.0]
+                conn.send(f"ACT {242 if 'Lsword' in held else 243 if 'Spear' in held else 241}")
+            log("fakkel van de vriend:", torch)
         elif a[:2] == ["pijl", "klaar"]:
             arrow_worn = None
             if len(a) > 2 and a[2] in ARROWS:
                 arrow_worn = [ARROWS[a[2]], min(5, max(1, int(a[3]))) if len(a) > 3 and a[3].isdigit() else 1, 0.0]
             log("pijl die de vriend klaar heeft:", ARROW_NAMES[arrow_worn[0]] if arrow_worn else "geen")
+        elif a[:2] == ["pijl", "variant"]:
+            if len(a) > 2 and a[2] in ("1", "2"):
+                arrow_variant = int(a[2])
+            log("ontploffing van een bompijl: variant", arrow_variant)
         elif a[0] == "pijl" and conn is not None and mtx is not None and fixed is not None:
             try:
                 spot = tuple(float(v) for v in a[1:4]) if len(a) > 4 and a[4] in ARROWS else None
@@ -765,9 +959,40 @@ while True:
             bow = (fixed[0], fixed[1] + 1.4, fixed[2])
             conn.send(arrow_line(0, kind, count, bow))
             for goal in arrow_volley(bow, target, count):
-                arrow_nr = arrow_nr % 65535 + 1
-                arrows.append((arrow_nr, kind, bow, goal, now + wait))
+                arrow_nr = arrow_nr % 9999 + 1
+                arrows.append((arrow_variant * 10000 + arrow_nr, kind, bow, goal, now + wait))
             log(f"vriend schiet over {wait} s {count}x {ARROW_NAMES[kind]} naar", [round(v, 1) for v in target])
+        elif a[0] == "vuurtje" and conn is not None:
+            word = a[1] if len(a) > 1 else "4"
+            if word == "link":
+                if link_camp is None or a[2:] not in (["aan"], ["uit"]):
+                    log("vuurtje link aan|uit ; Link moet eerst een kampvuur hebben")
+                    continue
+                conn.send(f"CAMX {link_camp[0]} {link_camp[1]} {link_camp[2]} {int(a[2] == 'aan')} {stage}")
+            elif word == "stil":
+                camp = None
+            elif word in ("uit", "aan", "weg"):
+                if camp:
+                    camp[1], camp[3] = {"weg": 0, "uit": 1, "aan": 2}[word], 0
+            else:
+                try:
+                    fl, far = math.hypot(mtx[2], mtx[10]) or 1.0, float(word)
+                except (TypeError, ValueError):
+                    log("vuurtje [D] | uit | aan | weg | stil | link aan | link uit")
+                    continue
+                camp_nr += 1
+                camp = [camp_nr, 2, (mtx[3] + mtx[2] / fl * far, mtx[7] + 0.3, mtx[11] + mtx[10] / fl * far), 0]
+        elif a[0] == "vlam" and conn is not None and len(a) > 1:
+            if a[1] in ("uit", "stil"):
+                if blaze and a[1] == "uit":
+                    conn.send(f"OFIR {blaze[0]} 0 {stage}")
+                blaze = None
+                continue
+            target = enemies.near_link() if a[1] == "vijand" else a[1]
+            if target is None:
+                log("geen vijand bekend")
+                continue
+            blaze = [target, 2 if a[2:] == ["blauw"] else 1, 0]
         elif a[0] in ("gras", "brand") and conn is not None:
             try:
                 if a[1] == "voor":
@@ -784,6 +1009,25 @@ while True:
                     line = f"BRND {cx >> 3} {cz >> 3} {bits & 0xffffffff:x} {bits >> 32:x} {stage}"
             except (IndexError, TypeError, ValueError):
                 log("gras X Y Z [R], gras voor [R], brand X Y Z of brand voor")
+                continue
+            conn.send(line)
+            log(line)
+        elif a[0] == "speld" and conn is not None:
+            try:
+                color = int(a[1])
+                if not 0 <= color <= 4:
+                    raise ValueError
+                if a[2:] == ["weg"]:
+                    line = f"MPIN {color} 0 0 0 0 0"
+                else:
+                    if len(a) >= 5:
+                        x, y, z = (float(v) for v in a[2:5])
+                    else:
+                        fl, far = math.hypot(mtx[2], mtx[10]) or 1.0, float(a[2]) if len(a) > 2 else 60.0
+                        x, y, z = mtx[3] + mtx[2] / fl * far, mtx[7], mtx[11] + mtx[10] / fl * far
+                    line = f"MPIN {color} 1 {x:.2f} {y:.2f} {z:.2f} 0"
+            except (IndexError, TypeError, ValueError):
+                log("speld KLEUR [D], speld KLEUR X Y Z of speld KLEUR weg (KLEUR 0..4)")
                 continue
             conn.send(line)
             log(line)
@@ -831,8 +1075,11 @@ while True:
         if arrow_worn and now - arrow_worn[2] >= 5 and fixed is not None:
             arrow_worn[2] = now
             conn.send(arrow_line(0, arrow_worn[0], arrow_worn[1], fixed))
-        for line in arrow_step(now):
+        for line in arrow_step(now) + fire_step(now):
             conn.send(line)
+        if torch and now - torch[2] >= 0.4:  # de plugin rekent vuur na 1,5 s stilte als uit
+            torch[2] = now
+            conn.send(f"WPN 0 {zlib.crc32(torch[0].encode()):08x} 1 0 0 -0.3 0 1 0 1 0 0 1 0.3 2" + (f" {torch[1]}" if torch[1] else ""))
         if rune:
             holding = rune[0] == 1
             rune_step(now)
@@ -843,6 +1090,9 @@ while True:
             conn.send(f"EHAS {map_enemy[0]} {map_enemy[1]} 1000 1000 {x:.2f} {y:.2f} {z:.2f} {stage}")
             conn.send(f"EDST {map_enemy[0]} 50")  # ver weg : Link krijgt de leiding, de kopie loopt en vecht zelf
             map_enemy[3] = now
+        if button_held and button and now - button_at > 0.25:
+            button_at = now
+            conn.send(f"PULSE {button} 1")
         if now - last_park > 1.0:
             last_park = now
             if parked.get("paard"):
@@ -889,4 +1139,8 @@ while True:
               conn.send(f"MTX {uz:.4f} 0 {ux:.4f} {px:.2f} 0 1 0 {py:.2f} {-ux:.4f} 0 {uz:.4f} {pz:.2f} "
                       f"{MAGNE_ANIM if rune and rune[0] == 1 else pose_nr} {stage}")
         enemies.step()
+        if moon and time.time() - moon[2] >= 1:
+            moon_line()
+        if weather and not moon and time.time() - weather[1] >= 1:
+            weather_line()
     time.sleep(0.015 if mirror else 0.05)

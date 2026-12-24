@@ -15,6 +15,8 @@
  *   l'emetteur a le plus petit numero de joueur.
  * - Le tampon « partenaire » de map_marker n'est jamais partage. Rien n'est applique pendant que la carte est ouverte
  *   ou pendant un chargement (file d'attente).
+ * - partner_pins=0 : zijn spelden worden niet gezet en die er al staan gaan weg, zonder dat hij er iets van merkt. Onze eigen
+ *   spelden blijven en gaan gewoon naar hem. Stempels blijven gedeeld.
  * Reglage : share_map=0 dans romfs/botw-coop.txt pour couper.
  */
 namespace coop::map_share {
@@ -64,7 +66,12 @@ namespace coop::map_share {
     inline std::atomic<std::uint32_t> g_IncomingDropped { 0 }; /* file pleine cote reseau */
     inline Queue g_Incoming; /* fil reseau -> fil du jeu */
 
+    constexpr int PinCount = 5;
+
     /* Fil du jeu, chaque image. */
     void OnFrame();
+
+    /* Fil du jeu : met drie of vier spelers van wie speld i is. Onwaar : geen speld, een eigen speld of onbekend. */
+    bool PinOwner(int i, float (&pos)[3], int& number);
 
 }

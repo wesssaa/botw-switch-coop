@@ -19,7 +19,7 @@ namespace coop::puzzle_names {
      * Niet de Korok-rotsen : hun puzzel hoort bij elke speler. Van een schatkist wordt alleen de plaats gedeeld,
      * de inhoud blijft per speler.
      */
-    inline bool IsLooseWorldObject(const char* name) {
+    constexpr bool IsLooseWorldObject(const char* name) {
         if (std::strncmp(name, "Obj_LiftRock", 12) == 0)
             return std::strstr(name, "_Korok_") == nullptr;
         if (std::strncmp(name, "Kibako", 6) == 0)
@@ -29,12 +29,12 @@ namespace coop::puzzle_names {
     }
 
     /* Romp van een vlot ; het zeil (Obj_RaftWoodSail_*) is een eigen acteur die aan de romp vastzit. */
-    inline bool IsRaft(const char* name) {
+    constexpr bool IsRaft(const char* name) {
         return std::strcmp(name, "Obj_RaftWood_A_S_02") == 0;
     }
 
     /* Objets mobiles dont la position est partagee comme celle des DgnObj_ / FldObj_ a corps dynamique. */
-    inline bool IsExtraMovable(const char* name) {
+    constexpr bool IsExtraMovable(const char* name) {
         static constexpr const char* Names[] = {
             "AncientBall", "StoneBall", "IronBall", "RockRollA",
             "KibakoDungeon", "Barrel", "Barrel_CDungeon", "Test_MetalBarrel_A",
@@ -50,7 +50,7 @@ namespace coop::puzzle_names {
 
     /* Objets qui peuvent etre detruits (casses, brules, explosifs) : leur disparition est partagee comme celle des
        DgnObj_ / FldObj_. */
-    inline bool IsExtraDestructible(const char* name) {
+    constexpr bool IsExtraDestructible(const char* name) {
         static constexpr const char* Names[] = {
             "BlockCrack4x4x4", "KibakoDungeon", "Barrel", "Barrel_CDungeon", "BarrelBomb", "BarrelBomb_Balloon",
         };
@@ -74,7 +74,7 @@ namespace coop::puzzle_names {
      * (DgnObj_AncientBall_*, FldObj_NakedIslandBall_* ...). Die gaan niet kapot ; valt er een in de afgrond, dan zet elk spel zijn
      * eigen bol terug. Zonder bol is het raadsel niet meer op te lossen. Een ballon (Balloon) kan wel kapot.
      */
-    inline bool IsPersonal(const char* name) {
+    constexpr bool IsPersonal(const char* name) {
         if (std::strstr(name, "Korok") != nullptr)
             return true;
         const char* ball = std::strstr(name, "Ball");
@@ -85,7 +85,7 @@ namespace coop::puzzle_names {
      * Struiken, varens en bloemen van de kaart. Er staan er heel veel en ze groeien gewoon terug : wel weg bij de ander, maar niet
      * onthouden. Niet Obj_FlowerWhite_A (het bloemperk van een opdracht : wie erop trapt krijgt straf) en niets van de Koroks.
      */
-    inline bool IsPlant(const char* name) {
+    constexpr bool IsPlant(const char* name) {
         if (std::strstr(name, "Korok") != nullptr || std::strstr(name, "IvyBurn") != nullptr || std::strcmp(name, "Obj_FlowerWhite_A") == 0)
             return false;
         return std::strncmp(name, "Obj_Plant", 9) == 0 || std::strncmp(name, "Obj_Flower", 10) == 0
@@ -93,7 +93,7 @@ namespace coop::puzzle_names {
     }
 
     /* Bomen zonder stronk en stam (ActorInfo 1.9.0) : trees.cpp ziet ze niet omgaan, ze verdwijnen gewoon als ze kapot zijn. */
-    inline bool IsTreeWithoutStump(const char* name) {
+    constexpr bool IsTreeWithoutStump(const char* name) {
         if (std::strncmp(name, "Obj_Tree", 8) != 0)
             return false;
         static constexpr const char* Parts[] = {
@@ -110,7 +110,7 @@ namespace coop::puzzle_names {
      * Verdwijnt alleen als het kapot is (gehakt, verbrand, ontploft), nooit omdat het spel een zaal of deur wisselt : die
      * blijven kapot, ook na het laden (vanish.hpp). Ze hebben geen eigen spelvlag (GameData 1.9.0), behalve Barrel.
      */
-    inline bool IsRemembered(const char* name) {
+    constexpr bool IsRemembered(const char* name) {
         static constexpr const char* Prefixes[] = {
             "FldObj_HangedLamp", "FldObj_SignboardWood", "FldObj_ScaffoldWood", "FldObj_EnemyLookoutBanana",
             "FldObj_FenceWoodDamage", "FldObj_SheepFence", "DgnObj_BoardWood", "DgnObj_HangedLamp",

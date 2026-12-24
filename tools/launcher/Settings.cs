@@ -15,6 +15,8 @@ public sealed class Settings
     public string RyujinxShortcutsAsked { get; set; } = "";
     /// <summary>Extra spelers in Ryujinx die van de speler mogen blijven (RyujinxControllers.Extra.Key): niet opnieuw vragen.</summary>
     public string ControllersKept { get; set; } = "";
+    /// <summary>Een nieuwe controller vanzelf voor Player 1 gebruiken als er geen twijfel is (venster Besturing).</summary>
+    public bool AutoController { get; set; } = true;
     /// <summary>GitHub-release die de speler heeft afgeslagen (etiket): pas weer vragen bij een volgende release.</summary>
     public string UpdateDeclined { get; set; } = "";
     /// <summary>
@@ -28,10 +30,6 @@ public sealed class Settings
     public string RelayAddress { get; set; } = "";
     public string Password { get; set; } = "";
     public bool FixIgnoreMissingServices { get; set; } = true;
-    /// <summary>Deux joueurs sur ce PC : deux fenetres Ryujinx, le joueur 1 heberge (Host vaut alors vrai).</summary>
-    public bool LocalDuo { get; set; }
-    /// <summary>Premiere preparation du joueur 2 : partir d'une copie des sauvegardes du joueur 1.</summary>
-    public bool Player2CopiesSave { get; set; } = true;
     /// <summary>
     /// Jouer par internet avec un VPN prive (Radmin VPN, Tailscale, ZeroTier) installe par les deux joueurs : le relais
     /// de l'hote ecoute aussi sur l'adresse du VPN. Desactive par defaut (choix de l'utilisateur).
@@ -71,9 +69,7 @@ public sealed class Settings
     /// <summary>Infinite Durability-mod (wapens gaan nooit kapot) aan in Ryujinx. Standaard aan.</summary>
     public bool InfiniteDurability { get; set; } = true;
     public string PartnerHudName { get; set; } = "";
-    public string PartnerHudSecondName { get; set; } = "";
     public string PlayerNickname { get; set; } = "";
-    public string SecondPlayerNickname { get; set; } = "";
     public int PartnerHudScale { get; set; } = 100;
     public int PartnerHudX { get; set; } = 52;
     public int PartnerHudY { get; set; } = 80;
@@ -93,6 +89,8 @@ public sealed class Settings
     /// Partner in het spel zelf tonen: naam en online/offline onderaan het pauzemenu, afstand en richting onder de
     /// klok bij de minimap, levensbalk met harten boven zijn Link (ligne partner_hud_ingame=, plugin partner_ui.hpp).
     public bool PartnerHudInGame { get; set; } = true;
+    /// <summary>De pijl (of het bolletje) van de ander op de eigen kaart en minimap (regel partner_icon=). Ieder kiest dit voor zich.</summary>
+    public bool PartnerIcon { get; set; } = true;
 
     /// <summary>
     /// Startpakket (ligne starter_kit= de botw-coop.txt, plugin gear.cpp) : eenmalig per save wapens, runen,

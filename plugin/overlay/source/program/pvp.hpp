@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pvp_rules.hpp"
+
 #include <atomic>
 #include <cstdint>
 
@@ -24,7 +26,8 @@
  * Celui qui frappe envoie PVP <genre> <attaque> ; celui qui est touche retire max(1, attaque - defense) quarts de
  * coeur, defense = somme des pieces d'armure portees (comme le jeu : un quart de coeur par point, au moins un).
  * Un coup peut tuer : vie 0, le jeu voit lui-meme la mort a sa controle suivante (fee, Grace de Mipha ou Game Over),
- * et revive.cpp ne releve pas un joueur que le partenaire vient de toucher. Pas de banniere (demande de l'utilisateur).
+ * en revive.cpp redt gewoon, ook als de partner de doder is (23-12-2026). Pas de banniere (demande de l'utilisateur).
+ * Wanneer een treffer niet telt (laden, menu, liggen, net gered...) staat in pvp_rules.hpp.
  *
  * Standaard UIT, en alleen de host kiest (22-12-2026) : de relay stuurt RULE FF 0|1 na WELCOME (--friendly-fire). Uit :
  * geen schade, terugslag of reactie door zwaard, pijl, geworpen wapen, bom of het lichaam van de pop ; ook niet als het
@@ -32,7 +35,7 @@
  */
 namespace coop::pvp {
 
-    enum Kind : std::int32_t { Melee = 1, Arrow = 2, Thrown = 3, Natural = 4 }; /* 3 : geworpen wapen ; 4 : steen, kist, ton */
+    using namespace rules; /* Kind : Melee, Arrow, Thrown, Natural */
 
     /* RULE FF van de relay (netwerkdraad) ; zonder die regel, en na het verbreken : uit. */
     inline std::atomic<bool> g_FriendlyFire { false };
@@ -74,9 +77,6 @@ namespace coop::pvp {
     inline Queue g_Incoming; /* fil reseau -> fil du jeu */
 
     constexpr std::int32_t MaxAmount = 400;
-
-    /* Laatste treffer van de partner (clock::NowMs) : revive.cpp redt niet kort na een treffer van de partner. */
-    inline std::atomic<std::uint64_t> g_LastHitMs { 0 };
 
     /* Laatste beeld waarin ZR (boog) ingedrukt was, gezet door de padhook (input_inject.cpp). */
     inline std::atomic<std::uint64_t> g_BowHeldMs { 0 };

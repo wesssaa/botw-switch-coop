@@ -3,6 +3,7 @@
 #include "champion_fx.hpp"
 #include "clock.hpp"
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "enemy_life.hpp"
 #include "game.hpp"
 #include "puppet_pose.hpp"
@@ -97,12 +98,12 @@ namespace coop::anim_state {
                 return SwimDash;
             if (StartsWith(n, "SwimMove") || std::strcmp(n, "SwimAtnMove") == 0)
                 return Swim;
-            if (std::strcmp(n, "ParashawlGlide") == 0 || std::strcmp(n, "SurfingOnPara") == 0)
+            if (std::strcmp(n, "ParashawlGlide") == 0 || std::strcmp(n, "SurfingOnPara") == 0 || std::strcmp(n, "ParaEquipOn") == 0)
                 return Glide;
-            if (std::strcmp(n, "Fall") == 0 || StartsWith(n, "SlippingDown")
+            if (std::strcmp(n, "Fall") == 0 || std::strcmp(n, "ParaEquipOff") == 0 || StartsWith(n, "SlippingDown")
                 || std::strcmp(n, "JumpHorseRide") == 0) /* van het zadel gesprongen : hij hangt al in de lucht */
                 return Fall;
-            if (StartsWith(n, "Surfing"))
+            if (StartsWith(n, "Surfing") || std::strcmp(n, "BowBoardLower") == 0) /* benen terwijl hij op het schild de boog spant */
                 return Surf;
             if (std::strcmp(n, "SquatWait") == 0 || std::strcmp(n, "SquatMove") == 0 || std::strcmp(n, "SquatAtnMove") == 0
                 || StartsWith(n, "SquatBow")) /* anders stond de pop op zodra Link gehurkt de boog spande (proef 22-12-2026) */
@@ -141,6 +142,7 @@ namespace coop::anim_state {
             { "SheikPadLookWaist", PadLook },  { "SheikPadLookPicture", PadPicture }, { "SheikPadLookPictureLoop", PadPicture },
             { "SheikPadSet", PadSet },         { "SheikPadDownLoadReady", PadSet }, { "SwimWaterfallUp", Waterfall },
             { "WakeBoarding", SandSeal },      { "WakeBoardAir", SandSeal },
+            { "MoveUnsteadyUpper", MoveUnsteady }, { "ClimbTreeTopSharp", TreeTop }, { "RunZoraRide", ZoraRide },
         };
 
         std::uint8_t ShownFor(const char* n) {
@@ -156,14 +158,15 @@ namespace coop::anim_state {
 
         /* Elke reeksnaam een keer in het log, met zijn sleuf : een totaalplafond was op voor het surfen begon. */
         bool FirstTime(const char* name, int slot) {
-            static std::atomic<std::uint32_t> s_Known[512] = {};
+            constexpr std::uint32_t Size = 1024;
+            static std::atomic<std::uint32_t> s_Known[Size] = {};
             std::uint32_t h = 2166136261u + static_cast<std::uint32_t>(slot);
             for (const char* p = name; *p != '\0'; p++)
                 h = (h ^ static_cast<std::uint8_t>(*p)) * 16777619u;
             h |= 1u;
-            for (std::uint32_t i = 0; i < 512; i++) {
+            for (std::uint32_t i = 0; i < Size; i++) {
                 std::uint32_t seen = 0;
-                if (s_Known[(h + i) % 512].compare_exchange_strong(seen, h, std::memory_order_relaxed))
+                if (s_Known[(h + i) % Size].compare_exchange_strong(seen, h, std::memory_order_relaxed))
                     return true;
                 if (seen == h)
                     return false;
@@ -213,6 +216,13 @@ namespace coop::anim_state {
         std::uint8_t s_Carries = Carry;
         int s_WhistleFrames = 0;
         std::atomic<bool> s_InAir { false }; /* sleuf 0 springt of valt */
+        std::atomic<bool> s_Rolls { false }; /* sleuf 0 : rolt van een helling */
+        std::atomic<std::uint8_t> s_RideDoes { HoldNone }; /* HoldRideCharge..HoldRideBoost, uit de reeks in sleuf 0..2 */
+
+        std::uint8_t RideDoes(const char* n) {
+            return std::strcmp(n, "CutChargeWaitHorseRide") == 0 ? HoldRideCharge : std::strcmp(n, "MotorcycleDrift") == 0 ? HoldRideDrift
+                : std::strcmp(n, "MotorcycleSlide") == 0 ? HoldRideSlide : std::strcmp(n, "MotorcycleDashWait") == 0 ? HoldRideBoost : HoldNone;
+        }
 
         /* Draagt Link een runebom ? GrabWait kiest zijn clip zelf ; van buiten zien we het aan de bom in zijn handen. */
         bool BombInHands(const coop::game::PlayerState& st) {
@@ -241,9 +251,39 @@ namespace coop::anim_state {
             return l->m_Kind != Carry;
         }
 
-        void UpdateShown(std::uintptr_t list, const coop::game::PlayerState& st) {
+        /*
+         * Zitten bij een kampvuur en koken zijn filmpjes : geen reeks zegt dat Link zit. Zijn heup wel (clip Demo007_1-C01 : 0,98 m
+         * staand, 0,47 zittend). Bij het koken tot de juichreeks begint ; die gaat als actie.
+         */
+        std::uint8_t EventPose(std::uintptr_t player, std::uintptr_t list) {
+            static bool s_Sits = false, s_Low = false, s_Cooked = false;
+            const auto together = coop::cutscene::Together();
+            if (together == coop::cutscene::Shared::None || player == 0 || list == 0) {
+                s_Sits = s_Low = s_Cooked = false;
+                return Ground;
+            }
+            if (together == coop::cutscene::Shared::Cook) {
+                s_Cooked |= StartsWith(RunningSequence(list, 0, 0), "Get");
+                return s_Cooked ? Ground : Cooking;
+            }
+            static coop::game::Bone s_Hip;
+            float hip[12] = {};
+            if (!coop::game::ReadBone(player, "Skl_Root", s_Hip, hip))
+                return Ground;
+            const float y = hip[7];
+            s_Low = s_Sits && (s_Low || y < 0.55f);
+            const bool sits = y > 0.1f && y < (s_Low ? 0.6f : 0.85f);
+            static int s_Logs = 0;
+            if (sits != s_Sits && s_Logs++ < 40)
+                Logging.Log("[botw-coop] lokale animatie : %s bij het vuur (heup %.2f)", sits ? "gaat zitten" : "staat op", static_cast<double>(y));
+            s_Sits = sits;
+            return sits ? SitFire : Ground;
+        }
+
+        void UpdateShown(std::uintptr_t player, std::uintptr_t list, const coop::game::PlayerState& st) {
             std::uint8_t c = Ground;
-            bool inAir = false;
+            bool inAir = false, rolls = false;
+            std::uint8_t ride = HoldNone;
             for (int slot = 0; slot < AllSlots && list != 0; slot++)
                 for (int bank = 0; bank < 4; bank++) {
                     const char* name = RunningSequence(list, slot, bank);
@@ -252,8 +292,12 @@ namespace coop::anim_state {
                             c = Whistle;
                         continue;
                     }
-                    if (slot == 0 && (std::strcmp(name, "Jump") == 0 || std::strcmp(name, "Fall") == 0))
+                    if (slot == 0 && (std::strcmp(name, "Jump") == 0 || std::strcmp(name, "Fall") == 0 || std::strcmp(name, "SurfingAir") == 0
+                                      || std::strcmp(name, "SurfingJump") == 0))
                         inAir = true;
+                    rolls |= slot == 0 && std::strcmp(name, "SlippingDown") == 0;
+                    if (const std::uint8_t does = RideDoes(name); does != HoldNone && ride != HoldRideCharge)
+                        ride = does;
                     /* bovenlijf gaat voor onderlichaam ; alleen "kijkt naar zijn doel" zegt niets over het bovenlijf */
                     if (const std::uint8_t found = ShownFor(name); found != Ground && (found != Lock || c == Ground))
                         c = found;
@@ -282,7 +326,11 @@ namespace coop::anim_state {
                 }
                 c = s_Carries;
             }
+            if (const std::uint8_t pose = EventPose(player, list); pose != Ground)
+                c = pose;
             s_InAir.store(inAir, std::memory_order_relaxed);
+            s_Rolls.store(rolls, std::memory_order_relaxed);
+            s_RideDoes.store(ride, std::memory_order_relaxed);
             s_Shown.store(c, std::memory_order_relaxed);
         }
 
@@ -374,7 +422,7 @@ namespace coop::anim_state {
             { "GetTreasurebox_Kick", "ChestKick", 1450, ActionKind::Standing }, { "GetTreasurebox_Kick_Damage", "ChestKick", 1450, ActionKind::Standing },
             { "GetTreasurebox_Unlock", "ChestOpen", 1450, ActionKind::Standing }, { "GetTreasurebox_Unlock_Conductor", "ChestOpen", 1450, ActionKind::Standing },
             { "Get", "Get", 1100, ActionKind::Standing },             { "GetCookingGood", "CookGood", 6000, ActionKind::Standing },
-            { "GetCookingVeryGood", "CookGood", 6000, ActionKind::Standing }, { "GetCookingBad", "CookBad", 6500, ActionKind::Standing },
+            { "GetCookingVeryGood", "CookGreat", 6000, ActionKind::Standing }, { "GetCookingBad", "CookBad", 6500, ActionKind::Standing },
             { "HorseCall", "HorseCall", 1800, ActionKind::ByState }, { "FreezeBreak", "Unfreeze", 800 },
             { "DamageShock", "DamageM_F", 900 }, { "LadderUpEd", "LadderEd", 1000 },
             { "DoorPushDouble", "DoorPush", 830 }, { "DoorPushOpenL", "DoorPush", 830 }, { "DoorPushOpenR", "DoorPush", 830 },
@@ -384,10 +432,10 @@ namespace coop::anim_state {
             { "WeaponEquipOff", "EquipOff", 560, ActionKind::UpperHeld }, { "GuardBreak", "GuardBreak", 1200 },
             { "GuardFailHit", "GuardHit", 500, ActionKind::Upper },
             { "LookAround", "LookAround", 6400, ActionKind::Soft },
-            { "TalkHello", "TalkHello", 1300, ActionKind::Soft }, { "TalkYes", "TalkYes", 730, ActionKind::Soft },
+            { "TalkHello", "TalkHello", 1000, ActionKind::Soft }, { "TalkYes", "TalkYes", 730, ActionKind::Soft },
             { "TalkEmbarrass", "TalkShy", 3200, ActionKind::Soft },
             { "TalkSurprise", "TalkWow", 2600, ActionKind::Soft },
-            { "TalkHandOver", "TalkGive", 2200, ActionKind::Soft },
+            { "TalkHandOver", "TalkGive", 930, ActionKind::Soft }, /* deze twee zonder de handen in de zij : gesture.hpp, LengthMs */
             { "TalkingL", "TalkLong", 2500, ActionKind::Soft }, { "TalkingS", "TalkShort", 1600, ActionKind::Soft },
             { "TalkWeaponShowSword", "TalkShow_S", 5300, ActionKind::Soft },
             { "TalkWeaponShowLsword", "TalkShow_L", 5300, ActionKind::Soft },
@@ -444,6 +492,24 @@ namespace coop::anim_state {
             { "ClimbSlip", "ClimbSlip", 900 },  { "GroundDownToWall", "ClimbDown", 760 },
             { "LadderLand", "LadderLand", 440 }, { "LadderJump", "LadderJump", 1000 },
             { "WallDashSt", "WallDash", 500 },
+            /* V1.1 : paraglider open en dicht, een trede of rand op, nieuwe pijl op de boog. */
+            { "ParaEquipOn", "GlideOn", 900 },  { "ParaEquipOff", "GlideOff", 400 },
+            { "Stair", "StairUp", 330 },        { "BowReload", "Load", 200, ActionKind::ByState },
+            /* Paard aansporen (zijn eigen paard houdt de gang) en kalmeren tijdens het temmen. */
+            { "Horse_Move_Gear_0_Go", "HorseSpur1", 700 }, { "Horse_Move_Gear_1_Go", "HorseSpur1", 700 },
+            { "Horse_Move_Gear_2_Go", "HorseSpur2", 700 }, { "Horse_Move_Shift_Go", "HorseSpur2", 700 },
+            { "Horse_Move_Gear_3_Go", "HorseSpur3", 600 }, { "Horse_Move_Gear_Top_Go", "HorseSpur3", 600 },
+            { "Horse_Rodeo_Soothe", "HorseCalm", 800 },
+            /* Boomtop, ladder afstappen, zandrob, Zora, grijpen zonder wapen, rondkijken bij een vijand, kaart wegklappen. */
+            { "ClimbTreeEdSharp", "TreeTopEd", 800 },      { "ClimbTreeTurnSharp", "TreeTurn", 1500 },
+            { "LadderDownSt", "LadderDownSt", 1300 },      { "WakeBoardingNG", "SealNG", 400 },
+            { "CutZoraRide", "ZoraCut", 700 },             { "WeaponEquipNG", "EquipNone", 900, ActionKind::Upper },
+            { "LookAroundAttention", "LookLock", 2900, ActionKind::Soft },
+            { "SheikPadLookPictureOff", "PadPictureOff", 800, ActionKind::Soft },
+            /* Deel 3 : onderaan van de ladder af, ladder vastpakken. Dan effecten die op Link zelf lopen (NoteEffects). */
+            { "LadderDownEd", "LadderDownEd", 500 },       { "LadderUpReadySt", "LadderSt", 500 },
+            { "#Fire", "Chemical_Fire", 2600, ActionKind::Effect }, { "#Shock", "Chemical_Electricity", 2600, ActionKind::Effect },
+            { "#Wet", "Chemical_Wet", 2600, ActionKind::Effect },   { "#Breath", "Breath", 2600, ActionKind::Effect },
         };
         constexpr int ActionCount = sizeof(Actions) / sizeof(Actions[0]);
         static_assert(std::string_view(Actions[ActBowCharge - 1].m_Player) == "BowCharge"
@@ -462,13 +528,30 @@ namespace coop::anim_state {
             && std::string_view(Actions[ActBrake - 1].m_Player) == "Brake" && std::string_view(Actions[ActTurn - 1].m_Player) == "Turn"
             && std::string_view(Actions[ActStepLand - 1].m_Player) == "StepLand"
             && std::string_view(Actions[ActClimbJump - 1].m_Player) == "ClimbJump" && std::string_view(Actions[ActHitUpper - 1].m_Player) == "DamageSUpper"
-            && std::string_view(Actions[ActHitSneak - 1].m_Player) == "SquatDamage");
-        static_assert(ActionCount < HoldCode);
+            && std::string_view(Actions[ActHitSneak - 1].m_Player) == "SquatDamage" && std::string_view(Actions[ActWallDash - 1].m_Player) == "WallDashSt"
+            && std::string_view(Actions[ActGlideOn - 1].m_Player) == "ParaEquipOn" && std::string_view(Actions[ActReload - 1].m_Player) == "BowReload"
+            && std::string_view(Actions[ActRush - 1].m_Player) == "CutJustRush"
+            && std::string_view(Actions[ActRoll - 1].m_Player) == "FrontRoll" && std::string_view(Actions[ActJump - 1].m_Player) == "Jump" && std::string_view(Actions[ActDamageMid - 1].m_Player) == "DamageM");
+        static_assert(ActionCount < HoldCode && std::string_view(Actions[ActLand - 1].m_Player) == "Land"
+            && std::string_view(Actions[ActShock - 1].m_Player) == "DamageShock" && ActFxFirst - 1 + coop::champion_fx::WatchedCount == ActionCount
+            && [] {
+                for (int i = 0; i < coop::champion_fx::WatchedCount; i++)
+                    if (std::string_view(Actions[ActFxFirst - 1 + i].m_Puppet) != coop::champion_fx::Watched[i])
+                        return false;
+                return true;
+            }());
 
         /* Boog, runes en gooien zitten bij Link in sleuf 1 of 2 ; de eerste codes horen bij sleuf 0 (anders dubbel). */
         constexpr bool ActionInSlot(int index, int slot) {
             return slot == 0 || (slot <= 2 && (index == 7 || index == 8 || index == 27 || index == 28 || index >= ActThrow - 1));
         }
+
+        /* Reeksen die er bijna net zo uitzien als een actie die er al is : ook een oudere module toont ze dan. */
+        struct Alias { const char* m_Player; std::uint8_t m_Code; };
+        constexpr Alias Aliases[] = {
+            { "LadderToClimb", ActClimbJump }, { "ClimbNG", ActWallDash }, { "CutAfterJumpSt", ActStep },
+            { "RideonHorseJump", ActJump },    { "WakeBoardCrash", ActDamageMid }, { "RideonWaitZora", ActRideOnL },
+        };
 
         void NoteAction(const char* name, int slot) {
             static std::atomic<std::uint32_t> s_LastFrame[ActionCount] = {};
@@ -484,6 +567,69 @@ namespace coop::anim_state {
                 NoteLocalAction(a + 1 == ActBikeJump && s_Ride == Horse ? ActRideJump : static_cast<std::uint8_t>(a + 1));
                 return;
             }
+            for (const Alias& alias : Aliases)
+                if (slot == 0 && std::strcmp(name, alias.m_Player) == 0)
+                    NoteLocalAction(alias.m_Code);
+        }
+
+        /*
+         * Meetregel. Plain : gewoon staan, lopen of rijden, en losse delen (benen of bovenlijf) van iets dat de pop al als geheel
+         * toont. Nearly : de pop laat iets zien dat erop lijkt. Al het andere dat nergens in de tabellen staat, mist.
+         */
+        constexpr const char* Plain[] = {
+            "Wait", "Move", "Dash", "WaitUpper", "MoveUpper", "WaitAttentionUpper", "MoveAttentionUpper", "SquatWaitUpper", "SquatMoveUpper",
+            "CutChargeMoveLower", "StepLower", "StepLandLower", "CutJumpEd", "CutJumpLandHorseRide", "GrabStand", "HorseWaitUpper",
+            "HorseBowEndUpper", "AimHorseLowerF", "AimHorseLowerB", "AimHorseLowerBtoF", "AimHorseLowerTurnF", "AimHorseLowerTurnB",
+            "AimHorseLowerWaitB", "DemoWait", "DemoMove", "DemoWaitAttention", "CutChargeWaitHorseRide", "SkinColor", "SitDownSt", "SitDownEd",
+        };
+        constexpr const char* Nearly[] = {
+            "DeadRagdoll", "SlippingDownLand", "MotorcycleBack",
+        };
+
+        bool PuppetShows(const char* n) {
+            for (const Action& a : Actions)
+                if (std::strcmp(n, a.m_Player) == 0)
+                    return true;
+            for (const Alias& a : Aliases)
+                if (std::strcmp(n, a.m_Player) == 0)
+                    return true;
+            for (const char* p : Plain)
+                if (std::strcmp(n, p) == 0)
+                    return true;
+            return ShownFor(n) != Ground || Classify(n) != Ground || RideClass(n) != Ride::Keep;
+        }
+
+        constexpr std::uint32_t MissingRing = 32;
+        constexpr int MissingSlot = 100; /* eigen vak in FirstTime */
+        std::atomic_flag s_MissingLock = ATOMIC_FLAG_INIT;
+        char s_Missing[MissingRing][48] = {};
+        std::uint32_t s_MissingIn = 0, s_MissingOut = 0;
+
+        /* Alleen bij de eerste keer dat een reeks in deze sleuf start (het zoeken hieronder is dan geen last). */
+        void NoteMissing(const char* name) {
+            for (const char* n : Nearly)
+                if (std::strcmp(name, n) == 0) {
+                    if (FirstTime(name, MissingSlot))
+                        Logging.Log("[botw-coop] animatie benaderd door de pop: %s", name);
+                    return;
+                }
+            if (PuppetShows(name) || !FirstTime(name, MissingSlot))
+                return;
+            Logging.Log("[botw-coop] animatie zonder pop: %s", name);
+            /* Niet eindeloos wachten : de netwerkdraad kan hem net hebben. Dan mist er een meetregel, meer niet. */
+            for (int tries = 0; s_MissingLock.test_and_set(std::memory_order_acquire); tries++)
+                if (tries >= 10000)
+                    return;
+            if (s_MissingIn - s_MissingOut < MissingRing) {
+                char (&to)[48] = s_Missing[s_MissingIn++ % MissingRing];
+                std::size_t i = 0;
+                for (; i < sizeof(to) - 1 && name[i] != '\0'; i++) {
+                    const char c = name[i]; /* demo's hebben een streepje in hun naam ; de relay laat alleen letters, cijfers en _ door */
+                    to[i] = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ? c : '_';
+                }
+                to[i] = '\0';
+            }
+            s_MissingLock.clear(std::memory_order_release);
         }
 
         /*
@@ -568,6 +714,47 @@ namespace coop::anim_state {
 
         std::atomic<std::uint32_t> s_GuardLogs { 0 };
 
+        /* Brandt Link, staat er stroom op, druipt hij of is zijn adem te zien : om de anderhalve seconde melden zolang het duurt.
+           Een oudere module kent deze codes niet en slaat ze over. */
+        void NoteEffects(std::uintptr_t actor) {
+            static std::uint64_t s_Sent[coop::champion_fx::WatchedCount] = {};
+            const std::uint64_t now = coop::clock::NowMs();
+            for (int i = 0; i < coop::champion_fx::WatchedCount; i++) {
+                const bool seen = coop::champion_fx::LocalRuns(i), burns = i == 0 && actor != 0 && coop::game::GetActorBurning(actor) == 1;
+                if ((!seen && !burns) || now - s_Sent[i] < 1500)
+                    continue;
+                static int s_Logs = 0;
+                if (now - s_Sent[i] > 5000 && s_Logs++ < 40)
+                    Logging.Log("[botw-coop] lokale animatie : %s op Link (effect %d, chemie %d)", coop::champion_fx::Watched[i], seen, burns);
+                s_Sent[i] = now;
+                static_assert(coop::champion_fx::WatchedCount <= 8);
+                g_LocalEffects.fetch_or(static_cast<std::uint8_t>(1u << i), std::memory_order_relaxed);
+            }
+        }
+
+        /*
+         * De enige plek die een reeks in een sleuf zet (1.9.0, vijf aanroepers) : StartSequence (main+0x149f318), maar ook de start op
+         * naam in alle passende sleuven (main+0x149f9f8) en het gelijktrekken van sleuven (main+0x149fec8). Die twee zag de hook
+         * hieronder niet (proef 23-12-2026 : "Wait" kwam een beeld later terug zonder start). Aanvraag : +0x10 naam, +0x18 sleuf.
+         */
+        constexpr std::uintptr_t ApplySequence = 0x149f050;
+
+        HOOK_DEFINE_TRAMPOLINE(ApplySequenceHook) {
+            static void Callback(std::uintptr_t list, std::uintptr_t request) {
+                if (const auto until = g_KeepIdleOutUntil.load(std::memory_order_relaxed); until != 0 && list != 0
+                    && list == s_PlayerList.load(std::memory_order_relaxed) && Read<std::int32_t>(request + 0x18) <= 1) {
+                    const char* const name = Read<const char*>(request + 0x10);
+                    if (name != nullptr && std::strcmp(name, "Wait") == 0 && coop::clock::NowMs() < until) {
+                        g_IdleKeptOut.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                    if (name == nullptr || !StartsWith(name, "Talk")) /* het gebaar zelf, in een andere sleuf gelijkgetrokken */
+                        g_KeepIdleOutUntil.store(0, std::memory_order_relaxed); /* lopen, slaan, springen : meteen loslaten */
+                }
+                Orig(list, request);
+            }
+        };
+
         HOOK_DEFINE_TRAMPOLINE(StartSequenceHook) {
             static void Callback(std::uintptr_t list, float a, float b, const SafeString* name, int slot, int bank, bool flag) {
                 /* Schild omhoog (ZL met schild) : het gezicht (sleuf 3) begint dan FaceShieldGuard. Met de partner
@@ -614,15 +801,19 @@ namespace coop::anim_state {
                     if (s_Ride != Ground)
                         c = s_Ride;
                     s_Local.store(c, std::memory_order_relaxed);
-                    if (FirstTime(buf, 0))
+                    if (FirstTime(buf, 0)) {
                         Logging.Log("[botw-coop] lokale animatie : reeks \"%s\" (sleuf 0) -> status %u, getoond %u", buf, c, ShownFor(buf));
+                        NoteMissing(buf);
+                    }
                 } else if ((slot == 1 || slot == 2) && list != 0 && list == s_PlayerList.load(std::memory_order_relaxed)
                            && name != nullptr && name->m_Str != nullptr) {
                     NoteDrawn(name->m_Str);
                     NoteAction(name->m_Str, slot);
-                    if (FirstTime(name->m_Str, slot))
+                    if (FirstTime(name->m_Str, slot)) {
                         Logging.Log("[botw-coop] lokale animatie : reeks \"%s\" (sleuf %d, bank %d) -> getoond %u", name->m_Str, slot,
                             bank, ShownFor(name->m_Str));
+                        NoteMissing(name->m_Str);
+                    }
                 } else if (list != 0 && name != nullptr && name->m_Str != nullptr) {
                     if (list == s_WatchList.load(std::memory_order_relaxed)) {
                         if (slot == 0)
@@ -761,6 +952,7 @@ namespace coop::anim_state {
     }
 
     void Install() {
+        ApplySequenceHook::InstallAtOffset(ApplySequence);
         StartSequenceHook::InstallAtOffset(StartSequence);
         Logging.Log("[botw-coop] lokale animatie : hook geplaatst op main+0x%lx", StartSequence);
 #ifdef COOP_TEST_RUTA
@@ -827,7 +1019,7 @@ namespace coop::anim_state {
         }
         StepRide(actor, st);
         s_PlayerList.store(list, std::memory_order_relaxed);
-        UpdateShown(list, st);
+        UpdateShown(actor, list, st);
         const std::uint8_t shown = Shown();
         if (const std::uint8_t old = s_ShownSent.exchange(shown, std::memory_order_relaxed); old != shown) {
             static int s_ShownLogs[Count] = {}; /* per stand, dan komt elke stand in het log */
@@ -840,6 +1032,8 @@ namespace coop::anim_state {
                 Logging.Log("[botw-coop] lokale animatie : in de hand %u (was %u)", hold, old);
         }
         coop::champion_fx::SetLocalActor(actor);
+        if (s_Frames.load(std::memory_order_relaxed) % 15 == 0)
+            NoteEffects(actor);
     }
 
     void Watch(std::uintptr_t list) {
@@ -910,7 +1104,7 @@ namespace coop::anim_state {
             case Ground:
                 return extra;
             case Guard:
-                return extra == Lock || extra == Hurt || extra == Unsteady ? base : extra; /* het schild blijft omhoog */
+                return extra == Lock || extra == Hurt || extra == Unsteady || extra == MoveUnsteady ? base : extra; /* het schild blijft omhoog */
             case Sneak:
                 return extra == Aim ? static_cast<std::uint8_t>(SneakAim)
                     : extra == Whistle ? static_cast<std::uint8_t>(SneakWhistle) : extra == Lock ? base : extra;
@@ -928,6 +1122,12 @@ namespace coop::anim_state {
         if (base == Horse || base == Bike || base == Wheelie) {
             if (extra == Aim || extra == Whistle)
                 return extra == Aim ? HoldRideAim : HoldRideWhistle;
+            if (const auto does = s_RideDoes.load(std::memory_order_relaxed); does != HoldNone && (base == Bike || does == HoldRideCharge))
+                return does;
+        } else if (base == Fall && extra != Aim && s_Rolls.load(std::memory_order_relaxed)) {
+            return HoldRoll;
+        } else if (extra == Aim && base == Surf) {
+            return s_InAir.load(std::memory_order_relaxed) ? HoldAirAim : HoldSurfAim;
         } else if (extra == Aim && (base == Fall || s_InAir.load(std::memory_order_relaxed))) {
             return HoldAirAim;
         }
@@ -944,6 +1144,28 @@ namespace coop::anim_state {
         g_LocalAction.store(code, std::memory_order_relaxed);
         g_LocalActions.store(n + 1, std::memory_order_release);
         s_Lock.clear(std::memory_order_release);
+    }
+
+    void NoteLocalSequence(const char* name) { NoteAction(name, 0); }
+
+    bool NextMissing(char (&out)[48]) {
+        if (s_MissingLock.test_and_set(std::memory_order_acquire))
+            return false; /* bezet : de volgende ronde */
+        const bool any = s_MissingIn != s_MissingOut;
+        if (any)
+            std::memcpy(out, s_Missing[s_MissingOut++ % MissingRing], sizeof(out));
+        s_MissingLock.clear(std::memory_order_release);
+        return any;
+    }
+
+    void NotePartnerMissing(const char* name) {
+        if (FirstTime(name, MissingSlot + 1))
+            Logging.Log("[botw-coop] animatie zonder pop: %s (bij de partner)", name);
+    }
+
+    const char* RunningOn(std::uintptr_t actor, int slot) {
+        const auto list = actor != 0 ? Read<std::uintptr_t>(actor + Actor_ASList) : 0;
+        return Plausible(list) ? RunningSequence(list, slot, 0) : "";
     }
 
     ActionKind KindOfAction(std::uint8_t code) {

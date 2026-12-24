@@ -230,4 +230,49 @@ namespace coop::partner_ui_text {
         return letter ? len : 0;
     }
 
+    /* ---- Spelerslijst onderin ---- */
+
+    constexpr int ListChars = 4 + NameChars;
+
+    /* Ruwe breedte van een letter, in tienden van een gewone kleine letter. */
+    constexpr int Width(char16_t c) {
+        for (const char16_t* p = u"iljtfrI.,:;'|!()[] "; *p != 0; ++p)
+            if (*p == c)
+                return 6;
+        for (const char16_t* p = u"mwMW@\u0152\u0153"; *p != 0; ++p)
+            if (*p == c)
+                return 16;
+        return c >= u'A' && c <= u'Z' ? 13 : 10;
+    }
+
+    /* "P2: naam" ; de naam wordt met "\u2026" afgekapt voor hij in de volgende kolom komt. */
+    constexpr void ListName(const char* utf8, int number, bool english, char16_t (&out)[ListChars + 1]) {
+        constexpr int Room = 100;
+        char16_t name[NameChars + 1] = {};
+        int len = PartnerName(utf8, name), width = 0;
+        if (len == 0) {
+            for (const char16_t* p = english ? u"Player " : u"Speler "; *p != 0; ++p)
+                name[len++] = *p;
+            name[len++] = static_cast<char16_t>(u'0' + number % 10);
+        }
+        for (int i = 0; i < len; i++)
+            width += Width(name[i]);
+        if (width > Room) {
+            while (len > 1 && width > Room - 10)
+                width -= Width(name[--len]);
+            while (len > 1 && name[len - 1] == u' ')
+                len--;
+            name[len++] = u'\u2026';
+        }
+        int at = 0;
+        out[at++] = u'P';
+        out[at++] = static_cast<char16_t>(u'0' + number % 10);
+        out[at++] = u':';
+        out[at++] = u' ';
+        for (int i = 0; i < len; i++)
+            out[at++] = name[i];
+        while (at <= ListChars)
+            out[at++] = 0;
+    }
+
 }

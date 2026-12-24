@@ -121,6 +121,9 @@ namespace coop::beast_rotate {
         constexpr std::uint64_t RescueWindowMs = 30000;
         constexpr std::uint64_t RescueWaitMs = 20000;  /* Demo048_0 sans saut vu : on abandonne */
         constexpr float RespawnJump = 20.0f;
+        /* Binnen in een draaiend Beest val je door tot game over : het spel zet je alleen terug na een val naar buiten. Zoveel
+           meter lager dan bij Demo048_0 : meteen zelf terugzetten. Gemeten en gekozen in botw-coop, commit 71f64e4. */
+        constexpr float FallRescue = 5.0f;
         constexpr int MaxRescues = 4;                   /* par fenetre */
         std::atomic<std::uint64_t> s_RescueUntilMs { 0 };
         std::atomic<int> s_RescueBeast { -1 };
@@ -719,6 +722,7 @@ namespace coop::beast_rotate {
             static bool s_Armed = false;          /* Demo048_0 vu, saut de retour attendu */
             static bool s_Jumped = false;         /* saut vu, pose a faire (reessayee tant que le monde n'est pas pret) */
             static std::uint64_t s_ArmedMs = 0, s_WatchSinceMs = 0, s_WindowEndMs = 0;
+            static float s_ArmedY = 0.0f;         /* hoogte bij Demo048_0 */
             static int s_Count = 0;
             static float s_Prev[3] = {};
             static bool s_HavePrev = false;
@@ -757,6 +761,7 @@ namespace coop::beast_rotate {
             if (!s_Armed && !s_Jumped && s_Count < MaxRescues && coop::cutscene::PlayedLocallySinceMs("Demo048_0", s_WatchSinceMs)) {
                 s_Armed = true;
                 s_ArmedMs = now;
+                s_ArmedY = st.m_Pos[1];
                 s_WatchSinceMs = now + 1;
                 Logging.Log("[botw-coop] rotatie : val (Demo048_0) in %s op (%.2f, %.2f, %.2f), herplaatsing klaargezet", b.m_Suffix,
                     static_cast<double>(st.m_Pos[0]), static_cast<double>(st.m_Pos[1]), static_cast<double>(st.m_Pos[2]));
@@ -769,6 +774,12 @@ namespace coop::beast_rotate {
                     Logging.Log("[botw-coop] rotatie : terugkeer naar veilig punt van het spel gezien, (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f)",
                         static_cast<double>(s_Prev[0]), static_cast<double>(s_Prev[1]), static_cast<double>(s_Prev[2]),
                         static_cast<double>(st.m_Pos[0]), static_cast<double>(st.m_Pos[1]), static_cast<double>(st.m_Pos[2]));
+                } else if (b.m_SafeCount > 0 && st.m_Pos[1] < s_ArmedY - FallRescue) {
+                    s_Armed = false;
+                    s_Jumped = true;
+                    Logging.Log("[botw-coop] rotatie : %.1f m gevallen in het Beest, op (%.2f, %.2f, %.2f), meteen teruggezet",
+                        static_cast<double>(s_ArmedY - st.m_Pos[1]), static_cast<double>(st.m_Pos[0]), static_cast<double>(st.m_Pos[1]),
+                        static_cast<double>(st.m_Pos[2]));
                 } else if (now - s_ArmedMs > RescueWaitMs) {
                     s_Armed = false;
                     Logging.Log("[botw-coop] rotatie : val zonder terugkeer gezien na %lu ms, herplaatsing opgegeven", RescueWaitMs);

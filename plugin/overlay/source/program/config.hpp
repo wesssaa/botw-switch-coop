@@ -20,7 +20,10 @@
  *                                7 = receptacles de coeur (inactif : un chacun)
  *   revive_delay=120             secondes entre deux sauvetages par le partenaire
  *   meal_share=1                 partage les repas (coupe par defaut)
+ *   role=guest                   deze speler doet mee bij een ander : zonder host niet spelen (host_wait.hpp)
  *   partner_hud_ingame=0         de partner niet in het spel tonen (pauzemenu, minimap, levensbalk ; standaard 1)
+ *   partner_icon=0               de pijl / het bolletje van de partner niet op de kaart en de minimap (standaard 1 ; map_marker.cpp)
+ *   partner_pins=0               de kaartspelden van de partner niet tonen (standaard 1 ; map_share.hpp)
  *   password=texte               mot de passe de la session, le meme que relay.py --password
  *                                (63 caracteres au plus, sans espace)
  * Sans fichier : 127.0.0.1:47800.
@@ -133,14 +136,21 @@ namespace coop::config {
     /* extra_messages=1 : ook meldingen over wat de partner doet (liet vallen, pakte op, praat met, filmpje) in beeld.
        Standaard uit : dan alleen in het logboek (notify::TagExtra). */
     inline bool g_ExtraMessages = false;
+    /* gestures=0 : geen handgebaar bij geven, begroeten en foto's (gesture.hpp). */
+    inline bool g_Gestures = true;
     /* Partenaire montre sur la carte par un tampon (map_marker.hpp). */
     inline constexpr bool g_Map = true;
+    /* partner_icon=0 : die stempel niet tonen, alleen op dit scherm. De ander ziet Link gewoon. */
+    inline std::atomic<bool> g_PartnerIcon { true };
     /* minimap_edge= : afstand (m) waarop de partner als punt aan de rand van de minimap blijft staan. */
-    inline int g_MinimapEdgeM = 152; /* punt op de rand van de minimap (gemeten 21-12-2026 : midden 5 px binnen de rand ; vanaf ~158 m tekent het spel de stempel niet meer) */
+    inline int g_MinimapEdgeM = 152; /* alleen als de zoom van de minimap niet te lezen is (game::ReadMinimapView) */
     /* starter_kit=1 : startpakket eenmalig per save (gear.cpp). Standaard uit. */
     inline bool g_StarterKit = false;
     /* Tampons et punaises de la carte partages (map_share.hpp). */
     inline constexpr bool g_MapShare = true;
+    /* partner_pins=0 : de spelden van de partner niet op de kaart, de minimap en in de wereld. De eigen spelden gaan gewoon naar
+       hem toe. Mag tijdens het spelen veranderen (map_share.cpp, ApplyPinChoice). */
+    inline std::atomic<bool> g_PartnerPins { true };
     /* share_armor=0 : kleding die de een krijgt, niet ook aan de ander geven (item_share.hpp). Standaard aan. */
     inline bool g_ShareArmor = true;
     /* Unieke sleutelvoorwerpen voor allebei (item_share_rules.hpp). */
@@ -150,6 +160,9 @@ namespace coop::config {
     /* Partner op 250 tot 1100 m -> een sprong recht naar hem toe, met Link vastgehouden tot de grond geladen is
        (warp.cpp). Nog niet gemeten in het spel. */
     inline constexpr bool g_FarJump = true;
+    /* role=guest (launcher) : ook wachten als de server nog nooit antwoordde. Zonder deze regel pas nadat de relay HOST stuurde. */
+    inline bool g_RoleGuest = false;
+
     /* partner_hud_ingame=0 : de partner niet in het spel zelf tonen (pauzemenu, minimap, levensbalk boven zijn Link ;
        partner_ui.hpp). Standaard aan. Geschreven door de netwerkdraad bij het lezen, gelezen door de schermen. */
     inline std::atomic<bool> g_PartnerHudInGame { true };

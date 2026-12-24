@@ -4,10 +4,12 @@
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "host_wait.hpp"
 #include "menu_give.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "partner_ui_text.hpp"
+#include "players.hpp"
 #include "remote_actor.hpp"
 #include "revive.hpp"
 #include "seqvalue.hpp"
@@ -20,6 +22,7 @@
 #include <lib/log/logger_mgr.hpp>
 #include <lib/util/sys/modules.hpp>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -211,7 +214,7 @@ namespace coop::partner_ui {
 
         /* ---- Pauzemenu : naam en online/offline ---- */
 
-        char s_LastName[40] = {};
+        char s_LastName[44] = {};
         bool s_EverPartner = false;
 
         /* 0 : wij kunnen nog niet redden ; 1 : de partner kan ons nog niet redden ; leeg als de klok niet loopt. */
@@ -222,21 +225,12 @@ namespace coop::partner_ui {
             coop::partner_ui_text::RescueClock(coop::revive::PartnerLeft(), false, coop::config::g_English, out[1], sizeof(out[1]));
         }
 
-        coop::net_probe::PlayerName PeerName(int peer) {
-            auto name = coop::net_probe::Name(peer);
-            char fallback[40];
-            std::snprintf(fallback, sizeof(fallback), "Speler %d", peer);
-            if (std::strcmp(name.c, fallback) == 0)  /* geen bijnaam : in de taal van de launcher */
-                std::snprintf(name.c, sizeof(name.c), Tr("Speler %d", "Player %d"), peer);
-            return name;
-        }
-
         void PauseText(char (&out)[128]) {
             if (coop::tpa::HoldText(out, sizeof(out)))
                 return;
             const int peer = coop::session::g_Remote.Id();
             if (peer != 0) {
-                const auto name = PeerName(peer);
+                const auto name = coop::net_probe::Name(peer);
                 std::snprintf(s_LastName, sizeof(s_LastName), "%s", name.c);
                 s_EverPartner = true;
             }
@@ -250,11 +244,29 @@ namespace coop::partner_ui {
                         : Tr("%s wil komen \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s wants in \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"), s_LastName);
                 return;
             }
+            if (coop::host_wait::Waiting()) {
+                coop::host_wait::Text(out, sizeof(out));
+                return;
+            }
             /* Geven vanuit het menu : vraag, uitslag of uitleg. */
             if (coop::menu_give::HelpText(out, sizeof(out)) || coop::transfers::MenuText(out, sizeof(out)))
                 return;
             /* "·" = U+00B7 (in de lettertypen Normal_00 en NormalS_00 van het spel). */
-            int len = std::snprintf(out, sizeof(out), "%s \xc2\xb7 %s", s_LastName, peer != 0 ? "online" : "offline");
+            int len = 0;
+            if (coop::players::Many()) {
+                coop::players::Info info;
+                for (int i = 0; i < coop::players::Max; i++)
+                    if (coop::players::g_Table.At(i, info)) {
+                        auto name = coop::net_probe::Name(info.m_Id);
+                        int end = 16;   /* drie namen passen zo in het tekstvak ; niet midden in een teken knippen */
+                        while (end > 0 && (static_cast<unsigned char>(name.c[end]) & 0xC0) == 0x80)
+                            end--;
+                        name.c[end] = '\0';
+                        len += std::snprintf(out + len, sizeof(out) - len, "%s \xc2\xb7 ", name.c);
+                    }
+                len += std::snprintf(out + len, sizeof(out) - len, "online");
+            } else
+                len = std::snprintf(out, sizeof(out), "%s \xc2\xb7 %s", s_LastName, peer != 0 ? "online" : "offline");
             /* Lopende klokken van het redden erachter, zolang ze in het tekstvak passen (64 tekens). */
             char clocks[2][24] = {};
             RescueClocks(clocks);
@@ -283,48 +295,23 @@ namespace coop::partner_ui {
             s_PauseText.Show(layout, text);
         }
 
-        /* ---- Minimap : afstand en richting ---- */
+        /* ---- Minimap : alleen vragen en lopende klokken ; hoe ver de ander is staat er sinds V1.1 niet meer ---- */
 
-        void DistanceText(char (&out)[128]) {
-            out[0] = '\0';
-            if (coop::session::g_Remote.Id() == 0)
-                return;
-            coop::session::Sample prev, last;
-            std::uint64_t updates = 0;
-            coop::game::PlayerState player;
-            if (!coop::session::g_Remote.Snapshot(prev, last, updates) || coop::clock::NowMs() - last.m_TimeMs >= PoseMaxAgeMs
-                || !coop::game::ReadPlayer(player))
-                return;
-            const float dx = last.m_Mtx[3] - player.m_Pos[0];
-            const float dy = last.m_Mtx[7] - player.m_Pos[1];
-            const float dz = last.m_Mtx[11] - player.m_Pos[2];
-            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (!std::isfinite(distance) || distance >= 200000.0f)
-                return;
-            int degrees = -1;
-            if (dx * dx + dz * dz >= 1.0f) {
-                /* Zoals status.cpp (partnerpaneel) : 0 = noord (-Z), met de klok mee, zoals de minimap van het spel. */
-                constexpr float DegreesPerRadian = 57.2957795f;
-                degrees = (static_cast<int>(std::lround(std::atan2(dx, -dz) * DegreesPerRadian)) + 360) % 360;
-            }
-            coop::partner_ui_text::Distance(static_cast<int>(std::lround(distance)), coop::partner_ui_text::DirectionIndex(degrees),
-                coop::config::g_English, out, sizeof(out));
-        }
-
-        /* Onder de minimap is plaats voor een regel : afstand en lopende klokken wisselen elkaar rustig af. */
+        /* Onder de minimap is plaats voor een regel : lopende klokken wisselen elkaar rustig af. */
         void MinimapText(char (&out)[128]) {
+            if (coop::host_wait::Waiting()) {
+                coop::host_wait::Text(out, sizeof(out), true);
+                return;
+            }
             if (coop::tpa::HoldText(out, sizeof(out)))
                 return;
             if (coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed) != 0) {
                 std::snprintf(out, sizeof(out), "%s", Tr("Linkerstick in = ja", "Press left stick = yes"));
                 return;
             }
-            char parts[3][128] = {};
+            char parts[2][128] = {};
             char clocks[2][24] = {};
             int n = 0;
-            DistanceText(parts[0]);
-            if (parts[0][0] != '\0')
-                n++;
             RescueClocks(clocks);
             for (const auto& clock : clocks)
                 if (clock[0] != '\0')
@@ -469,6 +456,7 @@ namespace coop::partner_ui {
            krijgt een vijand het vak, dan gaat de tekst eruit voordat het beeld getekend wordt. */
         std::uintptr_t s_NameRoots[GaugeSlots] = {}; /* vakken waar de naam in staat */
         char16_t s_Name[coop::partner_ui_text::NameChars + 1] = {};
+        int s_NameNumber = 0;                        /* zijn spelernummer, naast de balk in zijn kleur (T_CoopNr1_00 .. 4) */
         std::uintptr_t s_NameMissing = 0;            /* scherm zonder dit tekstvak */
         int s_NameAge = 0;
 
@@ -479,14 +467,27 @@ namespace coop::partner_ui {
             return false;
         }
 
+        /* Een vak per nummer, elk met zijn eigen kleur in de layout. number 0 : alles leeg. */
+        void SetNumber(std::uintptr_t root, int number) {
+            for (int n = 1; n <= 4; n++) {
+                char pane[24];
+                std::snprintf(pane, sizeof(pane), "T_CoopNr%d_00", n);
+                const char16_t text[3] = { u'P', static_cast<char16_t>(u'0' + n), 0 };
+                if (!SetPaneText(root, pane, n == number ? text : u""))
+                    return;
+            }
+        }
+
         void UpdateNames(std::uintptr_t self) {
             constexpr const char* Pane = "T_CoopName_00";
             for (int i = 0; i < GaugeSlots; i++) {
                 const auto id = Read<std::uint32_t>(self + 0x36d4 + 0x1c * i);
                 const auto root = GaugeRoot(self, i);
                 if (s_NameRoots[i] != 0 && id != GaugeId && (id != 0xffffffff || root != s_NameRoots[i])) {
-                    if (root == s_NameRoots[i])
+                    if (root == s_NameRoots[i]) {
                         SetPaneText(root, Pane, u"");
+                        SetNumber(root, 0);
+                    }
                     s_NameRoots[i] = 0;
                 }
                 if (id != GaugeId || root == 0 || self == s_NameMissing)
@@ -495,9 +496,12 @@ namespace coop::partner_ui {
                 bool write = root != s_NameRoots[i];
                 if (const int peer = coop::session::g_Remote.Id(); peer != 0 && (write || s_NameAge % 8 == 0)) {
                     char16_t name[coop::partner_ui_text::NameChars + 1] = {};
-                    if (coop::partner_ui_text::PartnerName(PeerName(peer).c, name) == 0) {
+                    const int number = coop::players::g_Table.NumberOf(peer);
+                    write |= number != s_NameNumber;
+                    s_NameNumber = number;
+                    if (coop::partner_ui_text::PartnerName(coop::net_probe::PlainName(peer).c, name) == 0) {
                         char fallback[24];
-                        std::snprintf(fallback, sizeof(fallback), Tr("Speler %d", "Player %d"), peer);
+                        std::snprintf(fallback, sizeof(fallback), Tr("Speler %d", "Player %d"), number > 0 ? number : peer);
                         coop::partner_ui_text::PartnerName(fallback, name);
                     }
                     if (std::memcmp(name, s_Name, sizeof(s_Name)) != 0) {
@@ -514,12 +518,91 @@ namespace coop::partner_ui {
                     Logging.Log("[botw-coop] partner in het spel : tekstvak %s niet gevonden : Pack/Bootup.pack van de mod is oud ; geen naam boven de partner", Pane);
                     continue;
                 }
+                SetNumber(root, s_NameNumber);
                 static bool s_Said = false;
                 if (!s_Said) {
                     s_Said = true;
                     Logging.Log("[botw-coop] partner in het spel : naam boven de levensbalk van de partner gezet (vak %d)", i);
                 }
                 s_NameRoots[i] = root;
+            }
+        }
+
+        /* ---- Onderaan links : wie er meespelen ("P1: naam"), elk in zijn kleur (T_CoopPl1_00 .. 4) ----
+           In het scherm van de levensbalken en de uithoudingsmeter, dus weg als het spel zijn HUD verbergt. */
+        char16_t s_List[4][coop::partner_ui_text::ListChars + 1] = {};
+        std::uintptr_t s_ListRoot = 0, s_ListMissing = 0;
+        int s_ListAge = 0;
+        bool s_ListOn = false;
+        std::atomic<std::uint64_t> s_ListAtMs { 0 };   /* laatste keer dat het scherm zelf bijgewerkt werd */
+
+        void ListLine(int number, char16_t (&out)[coop::partner_ui_text::ListChars + 1]) {
+            int id = 0;
+            if (number == coop::players::g_Table.Own())
+                id = coop::session::g_LocalId.load();
+            coop::players::Info info;
+            for (int i = 0; id == 0 && i < coop::players::Max; i++)
+                if (coop::players::g_Table.At(i, info) && info.m_Number == number)
+                    id = info.m_Id;
+            if (id != 0)
+                coop::partner_ui_text::ListName(coop::net_probe::PlainName(id).c, number, coop::config::g_English, out);
+        }
+
+        /* Tijdens een gesprek of filmpje werkt het spel dit scherm niet meer bij, maar het blijft wel getekend : dan zelf legen.
+           Zodra het scherm weer loopt zet UpdateList de namen terug. Fil du jeu. */
+        void ClearFrozenList() {
+            if (!s_ListOn || !coop::cutscene::IsEventActive() || !coop::game::IsWorldReady()
+                || coop::clock::NowMs() - s_ListAtMs.load(std::memory_order_relaxed) < 150
+                || !coop::game::CanReadMemory(s_ListRoot, 0x40))
+                return;
+            s_ListOn = false;
+            for (int n = 1; n <= 4; n++) {
+                char pane[24];
+                std::snprintf(pane, sizeof(pane), "T_CoopPl%d_00", n);
+                if (s_List[n - 1][0] != 0 && !SetPaneText(s_ListRoot, pane, u""))
+                    return;
+                std::memset(s_List[n - 1], 0, sizeof(s_List[n - 1]));
+            }
+            static int s_Logs = 0;
+            if (s_Logs++ < 10)
+                Logging.Log("[botw-coop] spelerslijst : weg tijdens een gesprek of filmpje");
+        }
+
+        void UpdateList(std::uintptr_t self) {
+            s_ListAtMs.store(coop::clock::NowMs(), std::memory_order_relaxed);
+            const bool hud = (Read<std::uint16_t>(self + 0x2aa) & 2) != 0;
+            const bool on = Enabled() && hud && coop::players::g_Table.Own() != 0 && coop::game::IsWorldReady() && !coop::cutscene::IsEventActive();
+            const auto layout = Read<std::uintptr_t>(self + 0x30);
+            const auto root = Plausible(layout) ? Read<std::uintptr_t>(layout + 0x18) : 0;
+            if (!Plausible(root) || root == s_ListMissing)
+                return;
+            const bool fresh = root != s_ListRoot;
+            if (!fresh && on == s_ListOn && (!on || ++s_ListAge % 30 != 0))
+                return;
+            const bool again = fresh || s_ListAge >= 300;   /* om de 10 s alles opnieuw */
+            if (again)
+                s_ListAge = 0;
+            s_ListRoot = root;
+            s_ListOn = on;
+            for (int n = 1; n <= 4; n++) {
+                char16_t line[coop::partner_ui_text::ListChars + 1] = {};
+                if (on)
+                    ListLine(n, line);
+                if (!again && std::memcmp(line, s_List[n - 1], sizeof(line)) == 0)
+                    continue;
+                char pane[24];
+                std::snprintf(pane, sizeof(pane), "T_CoopPl%d_00", n);
+                if (!SetPaneText(root, pane, line)) {
+                    s_ListMissing = root;
+                    Logging.Log("[botw-coop] spelerslijst : tekstvak %s niet gevonden (scherm main+0x%lx) : Pack/Bootup.pack van de mod is oud", pane, MainScreen3DVtable);
+                    return;
+                }
+                if (std::memcmp(line, s_List[n - 1], sizeof(line)) != 0) {
+                    std::memcpy(s_List[n - 1], line, sizeof(line));
+                    static int s_Logs = 0;
+                    if (s_Logs++ < 40)
+                        Logging.Log("[botw-coop] spelerslijst : P%d %s", n, line[0] != 0 ? "staat onderin" : hud ? "weg" : "weg (HUD verborgen)");
+                }
             }
         }
 
@@ -585,7 +668,7 @@ namespace coop::partner_ui {
 
         HOOK_DEFINE_TRAMPOLINE(GaugeUpdateHook) {
             static void Callback(std::uintptr_t self) {
-                const bool known = (Enabled() || AnyName())
+                const bool known = (Enabled() || AnyName() || s_ListOn)
                     && HasVtable(self, MainScreen3DVtable, "MainScreen3D (levensbalken)", s_GaugeWarned);
                 const bool ours = known && Enabled();
                 if (ours)
@@ -593,8 +676,10 @@ namespace coop::partner_ui {
                 Orig(self);
                 if (ours)
                     DecoratePartnerGauge(self);
-                if (known)
+                if (known) {
                     UpdateNames(self);
+                    UpdateList(self);
+                }
                 coop::notify::UpdateShownText();
             }
         };
@@ -615,6 +700,7 @@ namespace coop::partner_ui {
         sample.m_TimeMs = coop::clock::NowMs();
         sample.m_Valid = Enabled() && coop::remote_actor::PuppetPos(sample.m_Pos);
         s_Puppet.Store(sample);
+        ClearFrozenList();
     }
 
 }

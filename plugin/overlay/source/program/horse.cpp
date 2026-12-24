@@ -460,6 +460,7 @@ namespace coop::horse {
             std::uint64_t m_RetryAfter = 0;
             int m_Failures = 0;
             int m_Missing = 0;                  /* beelden achter elkaar niet te vinden (leftovers.hpp) */
+            bool m_MayPause = false;            /* LOD-stand voor het klaarzetten (KeepCalculating) */
         };
 
         /* Ook de naam : is het adres hergebruikt, dan blijven we van dat andere acteur af (zoals het eigen paard). */
@@ -468,11 +469,14 @@ namespace coop::horse {
         }
 
         constexpr int MaxFailures = 5;
+        constexpr std::uint64_t SettleFrames = 40;      /* nieuw tuig zo lang onder de grond : tot na de tweede start (Rejoin, 30) en het overvloeien */
+        constexpr float SettleDepth = 30.0f;
         constexpr std::uint64_t MinChangeFrames = 30;   /* zo lang minstens tussen twee keer wisselen van uiterlijk */
 
         /* Het paard van de partner, van losse onderdelen : onder de pop en achtergelaten hetzelfde model. */
         struct Model {
             Part m_Parts[SlotCount] {};
+            Part m_Old[SlotCount] {};           /* vorig zadel, tuig of manen : blijft staan tot het nieuwe zichtbaar is */
             std::uint64_t m_Frames = 0;
             std::uint64_t m_ChangedAt = 0;
             Look m_Shown {};
@@ -490,6 +494,8 @@ namespace coop::horse {
 
             void ClearAll(bool deleteActors) {
                 for (Part& p : m_Parts)
+                    Clear(p, deleteActors);
+                for (Part& p : m_Old)
                     Clear(p, deleteActors);
                 m_Shown = Look {};
             }
@@ -509,6 +515,8 @@ namespace coop::horse {
             void HideAll() {
                 for (Part& p : m_Parts)
                     Hide(p);
+                for (Part& p : m_Old)
+                    Clear(p, true);
             }
 
             void Fail(Part& p, const char* why) {
@@ -523,17 +531,36 @@ namespace coop::horse {
             void SetLook(const Look& look) {
                 if (look == m_Shown || (m_Shown.m_Body != BodyNone && m_Frames - m_ChangedAt < MinChangeFrames))
                     return;
+                bool sameBody = true;
                 for (int k = 0; k < SlotCount; k++) {
                     char text[32];
                     ShownName(k, look, text);
                     Part& p = m_Parts[k];
+                    Part& old = m_Old[k];
+                    if (!sameBody)
+                        Clear(old, true);
                     if (p.m_Name != nullptr && std::strcmp(p.m_Name->m_Text, text) == 0)
                         continue;
-                    Clear(p, true);
-                    if (text[0] == '\0')
+                    if (k == SlotBody)
+                        sameBody = false;       /* een ander paard : alles in een keer weg */
+                    const Name* const name = text[0] != '\0' ? FindName(text) : nullptr;
+                    const bool available = name != nullptr && !name->m_Missing;
+                    if (available && old.m_Name == name) {
+                        Clear(p, true);         /* toch weer het oude : dat staat er nog */
+                        p = old;
+                        old = Part {};
                         continue;
-                    p.m_Name = FindName(text);
-                    p.m_State = p.m_Name == nullptr || p.m_Name->m_Missing ? State::None : State::Idle;
+                    }
+                    if (available && sameBody && p.m_State == State::Alive && old.m_Actor == 0) {
+                        old = p;
+                        old.m_Handle = coop::game::ActorHandle {};
+                        p = Part {};
+                    }
+                    Clear(p, true);
+                    if (!available)
+                        Clear(old, true);
+                    p.m_Name = name;
+                    p.m_State = available ? State::Idle : State::None;
                 }
                 m_Shown = look;
                 m_ChangedAt = m_Frames;
@@ -544,11 +571,37 @@ namespace coop::horse {
             /* Manen, zadel en teugels pas als het lijf er staat : anders zweeft er een los zadel. true : er kwam iets bij. */
             bool Place(const float world[12]) {
                 bool requested = false, appeared = false;
+                float below[12];
+                std::memcpy(below, world, sizeof(below));
+                below[7] -= SettleDepth;
                 for (int k = 0; k < SlotCount; k++) {
-                    if (k != SlotBody && m_Parts[SlotBody].m_State != State::Alive)
-                        Hide(m_Parts[k]);
-                    else
-                        appeared |= Update(m_Parts[k], world, requested);
+                    Part& p = m_Parts[k];
+                    Part& old = m_Old[k];
+                    if (k != SlotBody && m_Parts[SlotBody].m_State != State::Alive) {
+                        Hide(p);
+                        Clear(old, true);
+                        continue;
+                    }
+                    if (old.m_Actor == 0) {
+                        appeared |= Update(p, world, requested);
+                        continue;
+                    }
+                    /* Wisselen : het nieuwe wacht onder de grond (daar mag het spel hem niet stilzetten), het oude loopt mee. */
+                    const bool settled = p.m_State == State::Alive && m_Frames - p.m_Since >= SettleFrames;
+                    appeared |= Update(p, settled ? world : below, requested);
+                    if (p.m_State == State::Alive && p.m_Missing == 0) {
+                        if (!settled)
+                            coop::game::KeepCalculating(p.m_Actor, &p.m_MayPause);
+                        else if (p.m_MayPause)
+                            coop::game::AllowPause(p.m_Actor);
+                    }
+                    const bool here = IsOurs(old) && coop::game::GetActorState(old.m_Actor) != 3;
+                    if (here)
+                        coop::game::SetActorMtx(old.m_Actor, world);
+                    old.m_Missing = here ? 0 : old.m_Missing + 1;
+                    if ((settled && p.m_State == State::Alive && p.m_Missing == 0) || p.m_State == State::GaveUp
+                        || old.m_Missing > coop::leftovers::MissingFrames)
+                        Clear(old, true);
                 }
                 return appeared;
             }
@@ -556,6 +609,9 @@ namespace coop::horse {
             void Play(const char* sequence) {
                 for (const Part& p : m_Parts)
                     if (p.m_State == State::Alive && p.m_Missing == 0)
+                        coop::game::PlayActorSequence(p.m_Actor, sequence);
+                for (const Part& p : m_Old)
+                    if (p.m_Actor != 0 && p.m_Missing == 0)
                         coop::game::PlayActorSequence(p.m_Actor, sequence);
             }
         };
@@ -637,6 +693,8 @@ namespace coop::horse {
                 { "HorseJump3", "Jump3" }, { "HorseJump3S", "Jump3S" }, { "HorseJumpT", "JumpT" }, { "HorseJumpTS", "JumpTS" },
                 { "HorseRear", "Rear" }, { "HorseCrash", "Crash" }, { "HorseSlip", "Slip" }, { "HorseRodeo", "Rodeo" },
                 { "HorseBack", "Back" },
+                { "HorseG1L", "G1L" }, { "HorseG1R", "G1R" }, { "HorseG2L", "G2L" }, { "HorseG2R", "G2R" },
+                { "HorseG3L", "G3L" }, { "HorseG3R", "G3R" }, { "HorseTopL", "TopL" }, { "HorseTopR", "TopR" },
             };
             if (rider != nullptr)
                 for (const Pair& p : Pairs)

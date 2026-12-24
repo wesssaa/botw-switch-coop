@@ -8,6 +8,8 @@ static class PartnerModTest
 {
     const string V78 = "v1.0.0-rc.5-nl.7.8", V79 = "v1.0.0-rc.5-nl.7.9", V710 = "v1.0.0-rc.5-nl.7.10";
 
+    static string Guest(string log, ref long at) => PartnerMod.ReadLog(log, ref at) is { } lines ? PartnerMod.GuestVersion(lines) : null;
+
     public static async Task RunAsync(Action<string, bool> check, string dir)
     {
         Console.WriteLine("modversies van twee spelers");
@@ -35,14 +37,14 @@ static class PartnerModTest
         var log = Path.Combine(dir, "relais.log");
         File.WriteAllText(log, $"10:00:00.000 MODVERSION {V78}\n");
         var at = new FileInfo(log).Length;
-        check("logboek van voor deze server telt niet", PartnerMod.ReadGuest(log, ref at) == null);
+        check("logboek van voor deze server telt niet", Guest(log, ref at) == null);
         File.AppendAllText(log, $"10:00:01.000 relais gestart\n10:00:02.000 MODVERSION {V710}\n10:00:03.000 MODVERSION v1.0");
-        check("versie van de gast gelezen", PartnerMod.ReadGuest(log, ref at) == V710);
-        check("halve regel wacht", PartnerMod.ReadGuest(log, ref at) == null);
+        check("versie van de gast gelezen", Guest(log, ref at) == V710);
+        check("halve regel wacht", Guest(log, ref at) == null);
         File.AppendAllText(log, "-nl.7.9\n");
-        check("... tot hij heel is", PartnerMod.ReadGuest(log, ref at) == "v1.0-nl.7.9");
+        check("... tot hij heel is", Guest(log, ref at) == "v1.0-nl.7.9");
         File.AppendAllText(log, "10:00:04.000 joueur MODVERSION x\n10:00:05.000 MODVERSION <x>\n");
-        check("andere regels tellen niet", PartnerMod.ReadGuest(log, ref at) == null);
+        check("andere regels tellen niet", Guest(log, ref at) == null);
     }
 
     /// <summary>Laat de launcher de verbinding testen met een server die <paramref name="hello"/> zegt; geeft ook wat hij stuurde.</summary>

@@ -4,6 +4,7 @@
 #include "clock.hpp"
 #include "cutscene.hpp"
 #include "encounter_presence.hpp"
+#include "flags.hpp"
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
 
@@ -52,7 +53,7 @@ namespace coop::encounters {
         };
 
         constexpr std::uint32_t BeastHash = 0x9b3e2effu;
-        enum class Kind { Open, Close, Damage, Eye };
+        enum class Kind { Open, Close, Damage, Eye, Beaten };
 
         struct Incoming {
             Scope m_Scope;
@@ -79,6 +80,7 @@ namespace coop::encounters {
             std::uint64_t m_PresenceMs = 0;
             bool m_Closing = false;
             bool m_IndexedBeast = false;
+            bool m_Beaten = false; /* de partner versloeg hem (KILL) : hier ook dood, zodra dat rustig kan */
             std::uint32_t m_RemainingEyes = 0xffffffffu;
             coop::anim_state::BeastEyeRequests m_PendingEyes;
         };
@@ -87,12 +89,18 @@ namespace coop::encounters {
         Queue<Outgoing> s_Out;
         std::atomic<std::uint64_t> s_Connection { 1 };
         std::atomic<bool> s_IndexedBeast { false };
+        std::atomic<bool> s_KillCap { false };
         Scope s_Scope;
         Encounter s_Table[8];
         std::uint64_t s_Now = 0;
         float s_Player[3] = {};
         bool s_HavePlayer = false;
         bool s_Busy = false;
+        /* Laatste klap op een baas in een Goddelijk Beest voor allebei : pas als het hier even rustig is, dus na het intro,
+           niet tijdens een filmpje, laden of game over. De server herhaalt KILL zolang de baas hier nog leeft. */
+        constexpr std::uint64_t BeatenQuietMs = 2000;
+        std::uint64_t s_BusyMs = 0;
+        bool s_Alive = false;
         /* Journal des dégâts envoyés, écartés ou absorbés (essai ganon10 : 30 et 100 PV d'écart entre les
            deux parties à mi-combat de Ganon, sans trace du chemin qui les a perdus). */
         std::atomic<std::uint32_t> s_DamageLogs { 0 };
@@ -147,6 +155,12 @@ namespace coop::encounters {
                 if (msg.m_Kind == Kind::Damage)
                     LogDamage("[botw-coop] ontmoeting : %08x ontvangen schade %d HP genegeerd (lokale aanwezigheid %s)",
                         msg.m_Hash, msg.m_Value, encounter == nullptr ? "afwezig" : "verouderd");
+                return;
+            }
+            if (msg.m_Kind == Kind::Beaten) {
+                if (!encounter->m_Beaten)
+                    Logging.Log("[botw-coop] ontmoeting : %08x verslagen door de partner, valt hier ook zodra het rustig is", msg.m_Hash);
+                encounter->m_Beaten = true;
                 return;
             }
             if (msg.m_Kind == Kind::Open) {
@@ -257,6 +271,11 @@ namespace coop::encounters {
         coop::game::PlayerState player;
         s_HavePlayer = stageRevision != 0 && coop::game::ReadPlayer(player);
         s_Busy = s_HavePlayer && coop::cutscene::IsEventActive();
+        int life = 0, maxLife = 0;
+        std::uintptr_t lifePtr = 0;
+        s_Alive = s_HavePlayer && coop::game::GetPlayerLife(life, maxLife, lifePtr) && life > 0;
+        if (s_Busy || !s_Alive)
+            s_BusyMs = s_Now;
         if (s_HavePlayer)
             std::memcpy(s_Player, player.m_Pos, sizeof(s_Player));
     }
@@ -296,6 +315,13 @@ namespace coop::encounters {
                 if (!Send("ENCD %08x %u %d", info.m_HashId, encounter->m_Attempt, encounter->m_LastLife))
                     return;
                 encounter->m_LastLife = 0;
+            }
+            /* Een keer : Leave maakt hem daarna leeg. */
+            if (sampled && encounter->m_Actor == info.m_Actor && encounter->m_PresenceMs != 0 && s_KillCap.load(std::memory_order_acquire)
+                && coop::flags::IsBeastBoss(info.m_HashId)) {
+                if (!Send("KILL %08x", info.m_HashId))
+                    return;
+                Logging.Log("[botw-coop] ontmoeting : %s %08x hier verslagen, gemeld", info.m_Name, info.m_HashId);
             }
             Leave(*encounter);
             return;
@@ -345,6 +371,17 @@ namespace coop::encounters {
             if (Send("ENC %08x %d %d", info.m_HashId, life, maxLife))
                 encounter->m_PresenceMs = s_Now;
         }
+        if (encounter->m_Beaten && s_Alive && s_Now - s_BusyMs >= BeatenQuietMs) {
+            /* Leven 0 : dit spel speelt zelf zijn dood af en geeft zijn eigen hartcontainer, hoofdterminal en kracht. */
+            constexpr int target = 0;
+            std::memcpy(reinterpret_cast<void*>(lifePtr), &target, sizeof(target));
+            Logging.Log("[botw-coop] ontmoeting : %s %08x leven %d -> 0 (laatste klap van de partner telt voor allebei)",
+                info.m_Name, info.m_HashId, life);
+            encounter->m_Beaten = false;
+            encounter->m_Pending = 0;
+            encounter->m_LastLife = 0;
+            return;
+        }
         if (encounter->m_Attempt == 0)
             return;
 
@@ -389,6 +426,15 @@ namespace coop::encounters {
                 msg.m_Value >= static_cast<int>(coop::anim_state::SharedBeastEyeCount))
                 return true;
             msg.m_ReceivedMs = coop::clock::NowMs();
+        } else if (std::strncmp(line, "KILL ", 5) == 0) {
+            msg.m_Kind = Kind::Beaten;
+            msg.m_Attempt = 1; /* hoort niet bij een poging */
+            if (std::sscanf(line, "KILL %d %x %63s", &from, &msg.m_Hash, scene) != 3 || from <= 0 || !coop::flags::IsBeastBoss(msg.m_Hash))
+                return true;
+        } else if (std::strcmp(line, "CAP KILL 1") == 0) {
+            s_KillCap.store(true, std::memory_order_release);
+            Logging.Log("[botw-coop] net: de laatste klap op een baas in een Goddelijk Beest telt voor allebei");
+            return true;
         } else if (std::strncmp(line, "ENCD ", 5) == 0) {
             msg.m_Kind = Kind::Damage;
             if (std::sscanf(line, "ENCD %d %x %u %d %63s", &from, &msg.m_Hash, &msg.m_Attempt, &msg.m_Value, scene) != 5 ||
@@ -410,6 +456,7 @@ namespace coop::encounters {
 
     void OnDisconnect() {
         s_IndexedBeast.store(false, std::memory_order_release);
+        s_KillCap.store(false, std::memory_order_release);
         coop::anim_state::CancelBeastEyes();
         s_Connection.fetch_add(1, std::memory_order_release);
     }

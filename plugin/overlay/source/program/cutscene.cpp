@@ -427,6 +427,14 @@ namespace coop::cutscene {
         out[sizeof(out) - 1] = '\0';
     }
 
+    Shared Together() {
+        if (!IsEventActive())
+            return Shared::None;
+        char event[48];
+        LastEventName(event);
+        return std::strcmp(event, "Demo007_1") == 0 ? Shared::Fire : std::strcmp(event, "Demo001_0") == 0 ? Shared::Cook : Shared::None;
+    }
+
     void OnFrame() {
         const bool ready = coop::game::IsWorldReady();
         if (ready)

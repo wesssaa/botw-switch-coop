@@ -4,6 +4,8 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "map_marker.hpp"
+#include "pin_rules.hpp"
+#include "players.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -19,7 +21,6 @@ namespace coop::map_share {
 
         constexpr int EveryFrames = 30;      /* deux fois par seconde a 60 images/s */
         constexpr int MaxStamps = 128;       /* la reserve du jeu en a 100 */
-        constexpr int PinCount = 5;
         constexpr int MaxSendPerTick = 24;
         constexpr int MaxApplyPerTick = 64;
         constexpr int Tombstones = 32;
@@ -36,6 +37,7 @@ namespace coop::map_share {
 
         struct PinState {
             bool  m_Active = false;
+            int   m_Owner = 0;       /* spelernummer, alleen bij een ontvangen speld */
             float m_Pos[3] = {};
         };
 
@@ -52,6 +54,7 @@ namespace coop::map_share {
         int s_TombNext = 0;
         PinState s_Pins[PinCount];
         bool s_PinsValid = false;
+        PinState s_Theirs[PinCount];   /* laatste spelden van de partner, ook als wij ze niet tonen */
         int s_Settle = 0;
         std::uint64_t s_Frames = 0;
         int s_Sent = 0, s_Applied = 0;
@@ -182,6 +185,60 @@ namespace coop::map_share {
             s_Settle = 0;
         }
 
+        /* Met drie of vier spelers stuurt ieder bij het begin zijn eigen spelden. Die van een ander die er zelf is slaan we
+           over, anders kreeg de speld de kleur van wie hem doorgeeft. */
+        bool OwnerSendsIt(const PinState& p) {
+            if (!p.m_Active || !coop::players::Many())
+                return false;
+            const int owner = coop::pin_rules::Owner(p.m_Pos);
+            return owner > 0 && owner != coop::players::g_Table.Own() && coop::players::g_Table.Has(owner);
+        }
+
+        /* Een derde of vierde speler kwam erbij : hij kent onze stempels en spelden nog niet. */
+        void WelcomeNew() {
+            static int s_Joins = 0;
+            const int joins = coop::players::g_Table.Joins();
+            if (joins == s_Joins)
+                return;
+            s_Joins = joins;
+            if (!coop::players::Many())
+                return;
+            Logging.Log("[botw-coop] gedeelde kaart : er kwam een speler bij, stempels en spelden opnieuw verzonden");
+            s_PinsValid = false;
+            s_ResendAll = true;
+            s_ResendCursor = 0;
+        }
+
+        bool PlacePartnerPin(int i, const PinState& want) {
+            const float pos[3] = { coop::pin_rules::Mark(want.m_Pos[0]), coop::pin_rules::Mark(want.m_Pos[1], want.m_Owner), coop::pin_rules::Mark(want.m_Pos[2]) };
+            return coop::game::PlaceMapPin(i, pos);
+        }
+
+        /* partner_pins=0 : zijn spelden weghalen, ook die uit de save. s_Pins gaat mee, dus hij krijgt geen « weggehaald ».
+           Weer aan : zijn laatste spelden terugzetten waar wij zelf geen speld van die kleur hebben. */
+        void ApplyPinChoice() {
+            static bool s_Shown = true;
+            const bool show = coop::config::g_PartnerPins.load(std::memory_order_relaxed);
+            const bool again = show && !s_Shown;
+            s_Shown = show;
+            if (show && !again)
+                return;
+            for (int i = 0; i < PinCount; i++) {
+                PinState p;
+                if (!ReadPin(i, p))
+                    continue;
+                const bool theirs = p.m_Active && coop::pin_rules::IsMarked(p.m_Pos);
+                if (again ? p.m_Active || !s_Theirs[i].m_Active : !theirs)
+                    continue;
+                const bool ok = again ? PlacePartnerPin(i, s_Theirs[i]) : coop::game::RemoveMapPin(i);
+                PinState after;
+                if (ReadPin(i, after))
+                    s_Pins[i] = after;
+                Logging.Log("[botw-coop] gedeelde kaart : speld %d van de partner %s -> %s", i, again ? "weer getoond" : "verborgen (partner_pins=0)",
+                    ok ? "ok" : "MISLUKT");
+            }
+        }
+
         void ApplyIncoming() {
             Msg m;
             for (int n = 0; n < MaxApplyPerTick && g_Incoming.Pop(m); n++) {
@@ -191,12 +248,18 @@ namespace coop::map_share {
                 if (m.m_Kind == 0) {
                     if (m.m_A < 0 || m.m_A >= PinCount)
                         continue;
+                    PinState want;
+                    want.m_Active = m.m_B != 0;
+                    want.m_Owner = coop::players::g_Table.NumberOf(m.m_From);
+                    std::memcpy(want.m_Pos, m.m_Pos, sizeof(want.m_Pos));
+                    s_Theirs[m.m_A] = want;
+                    if (!coop::config::g_PartnerPins.load(std::memory_order_relaxed)) {
+                        Logging.Log("[botw-coop] gedeelde kaart : speld %d van speler %d niet getoond (partner_pins=0)", m.m_A, m.m_From);
+                        continue;
+                    }
                     PinState local;
                     if (!ReadPin(m.m_A, local))
                         continue;
-                    PinState want;
-                    want.m_Active = m.m_B != 0;
-                    std::memcpy(want.m_Pos, m.m_Pos, sizeof(want.m_Pos));
                     if (m.m_Init != 0) {
                         /* A la connexion : on garde sa propre punaise, sauf si l'emetteur a le plus petit numero. */
                         if (!want.m_Active || (local.m_Active && m.m_From > coop::session::g_LocalId))
@@ -206,7 +269,7 @@ namespace coop::map_share {
                         s_Pins[m.m_A] = local;
                         continue;
                     }
-                    const bool ok = want.m_Active ? coop::game::PlaceMapPin(m.m_A, want.m_Pos) : coop::game::RemoveMapPin(m.m_A);
+                    const bool ok = want.m_Active ? PlacePartnerPin(m.m_A, want) : coop::game::RemoveMapPin(m.m_A);
                     PinState after;
                     s_Pins[m.m_A] = ReadPin(m.m_A, after) ? after : want;
                     s_Applied++;
@@ -324,7 +387,7 @@ namespace coop::map_share {
                 if (!ReadPin(i, p))
                     continue;
                 if (!s_PinsValid) {
-                    if (p.m_Active && !SendPin(i, p, true)) {
+                    if (p.m_Active && !OwnerSendsIt(p) && !SendPin(i, p, true)) {
                         initOk = false;
                         continue;
                     }
@@ -362,6 +425,8 @@ namespace coop::map_share {
             s_ResendAll = true;
             s_ResendCursor = 0;
             g_OutGen.fetch_add(1, std::memory_order_relaxed); /* punaises en attente perimees */
+            for (PinState& p : s_Theirs)
+                p = {}; /* bij zijn terugkeer stuurt hij zijn spelden opnieuw */
         }
         if (!coop::game::IsWorldReady()) {
             Resync("chargement");
@@ -377,10 +442,22 @@ namespace coop::map_share {
             if (s_Deferred > 20)
                 Logging.Log("[botw-coop] gedeelde kaart : kaart nog steeds open na 10 s, toch toegepast");
             s_Deferred = 0;
+            ApplyPinChoice();
             ApplyIncoming();
         }
-        if (partner)
+        if (partner) {
+            WelcomeNew();
             SendChanges();
+        }
+    }
+
+    bool PinOwner(int i, float (&pos)[3], int& number) {
+        PinState p;
+        if (!coop::players::Many() || !ReadPin(i, p) || !p.m_Active)
+            return false;
+        number = coop::pin_rules::Owner(p.m_Pos);
+        std::memcpy(pos, p.m_Pos, sizeof(pos));
+        return number > 0 && number != coop::players::g_Table.Own();
     }
 
 }

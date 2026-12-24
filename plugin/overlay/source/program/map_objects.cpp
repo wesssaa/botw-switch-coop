@@ -4,6 +4,7 @@
 
 #include "lib.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 
@@ -122,6 +123,62 @@ namespace coop::map_objects {
                 jobs[k]->m_State.store(Done, std::memory_order_release);
         }
 
+        /* Vrij -> (speldraad) klaar -> (plaatsingsdraad, per bericht een stukje) bezig -> klaar ... vrij. */
+        enum SweepState { SweepIdle, SweepReady, SweepBusy };
+        constexpr int SweepObjects = 4096, SweepHides = 4; /* per bericht */
+        std::atomic<int>  s_Sweep { SweepIdle };
+        std::atomic<bool> s_SweepStop { false };
+        std::uint32_t     s_SweepList[MaxSweep];
+        int               s_SweepCount = 0, s_SweepGroup = 0, s_SweepIndex = 0;
+        constexpr std::uint32_t MaxSwept = 64;
+        Answer                     s_Swept[MaxSwept];
+        std::atomic<std::uint32_t> s_SweptHead { 0 }, s_SweptTail { 0 };
+
+        /* true : het hele kaartgebied gehad. */
+        bool SweepPart(std::uintptr_t mgr) {
+            const auto pre = Get<std::uintptr_t>(mgr + Mgr_PreActors);
+            if (pre == 0 || (Get<std::uint32_t>(mgr + Mgr_Flags) & Mgr_NoSpawn) != 0)
+                return false;
+            const auto table = Get<std::uintptr_t>(pre + Pre_Table);
+            if (table == 0)
+                return false;
+            int looked = 0, hidden = 0;
+            for (; s_SweepGroup < Groups; s_SweepGroup++, s_SweepIndex = 0) {
+                const std::uintptr_t array = table + 8 + s_SweepGroup * 0x20;
+                const auto size = Get<std::int32_t>(array), used = Get<std::int32_t>(array + 0x10);
+                const auto objects = Get<std::uintptr_t>(array + 8);
+                const int n = used < size ? used : size;
+                if (objects == 0 || n <= 0 || n > 0x100000)
+                    continue;
+                for (; s_SweepIndex < n; s_SweepIndex++) {
+                    const auto head = s_SweptHead.load(std::memory_order_relaxed), next = (head + 1) % MaxSwept;
+                    if (looked++ >= SweepObjects || hidden >= SweepHides || next == s_SweptTail.load(std::memory_order_acquire))
+                        return false;
+                    const std::uintptr_t obj = objects + s_SweepIndex * ObjectSize;
+                    const auto hash = Get<std::uint32_t>(obj + Obj_Hash);
+                    if (hash == 0 || !std::binary_search(s_SweepList, s_SweepList + s_SweepCount, hash))
+                        continue;
+                    Job job; /* straal 0 : nooit laten maken */
+                    job.m_Answer.m_Hash = hash;
+                    job.m_Answer.m_Result = Handle(mgr, pre, obj, job);
+                    if (job.m_Answer.m_Result != Result::Hidden)
+                        continue;
+                    hidden++;
+                    s_Swept[head] = job.m_Answer;
+                    s_SweptHead.store(next, std::memory_order_release);
+                }
+            }
+            return true;
+        }
+
+        void Sweep(std::uintptr_t mgr) {
+            int ready = SweepReady;
+            if (!s_Sweep.compare_exchange_strong(ready, SweepBusy, std::memory_order_acq_rel))
+                return;
+            const bool done = s_SweepStop.load(std::memory_order_acquire) || SweepPart(mgr);
+            s_Sweep.store(done ? SweepIdle : SweepReady, std::memory_order_release);
+        }
+
         HOOK_DEFINE_TRAMPOLINE(PlacementMessageHook) {
             static void Callback(std::uintptr_t mgr, std::uintptr_t thread, std::uint64_t message) {
                 const auto id = static_cast<std::uint32_t>(message);
@@ -131,6 +188,8 @@ namespace coop::map_objects {
                     asked |= j.m_State.load(std::memory_order_relaxed) == Asked;
                 if (held && asked)
                     Work(mgr);
+                if (held)
+                    Sweep(mgr);
                 Orig(mgr, thread, message);
             }
         };
@@ -162,7 +221,29 @@ namespace coop::map_objects {
         return false;
     }
 
+    bool StartSweep(const std::uint32_t* hashes, int count) {
+        if (count > MaxSweep || s_Sweep.load(std::memory_order_acquire) != SweepIdle)
+            return false;
+        std::copy(hashes, hashes + count, s_SweepList);
+        s_SweepCount = count;
+        s_SweepGroup = s_SweepIndex = 0;
+        s_SweepStop.store(false, std::memory_order_relaxed);
+        s_Sweep.store(SweepReady, std::memory_order_release);
+        return true;
+    }
+
+    bool TakeSwept(Answer& out) {
+        const auto tail = s_SweptTail.load(std::memory_order_relaxed);
+        if (tail == s_SweptHead.load(std::memory_order_acquire))
+            return false;
+        out = s_Swept[tail];
+        s_SweptTail.store((tail + 1) % MaxSwept, std::memory_order_release);
+        return true;
+    }
+
     void Cancel() {
+        s_SweepStop.store(true, std::memory_order_release);
+        for (Answer old; TakeSwept(old);) { }
         for (Job& j : s_Jobs) {
             int asked = Asked;
             j.m_State.compare_exchange_strong(asked, Free, std::memory_order_acq_rel);

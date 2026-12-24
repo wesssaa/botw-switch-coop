@@ -169,7 +169,7 @@ namespace coop::menu_give {
             const auto name = coop::net_probe::Name(coop::session::g_Remote.Id());
             char16_t name16[24];
             const int length = ToUtf16(name.c, name16, 13);
-            char text[64], shown[40];
+            char text[64], shown[sizeof(name.c)];
             std::snprintf(shown, sizeof(shown), "%s", name.c);
             if (length <= 8) {
                 std::snprintf(text, sizeof(text), Tr("Aan %s geven", "Give to %s"), shown);

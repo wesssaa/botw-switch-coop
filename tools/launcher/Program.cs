@@ -15,16 +15,34 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // Net binnengehaald door de vorige launcher (SelfUpdate.WarmUp): alleen even starten.
+        if (args is [SelfUpdate.WarmArg])
+            return 0;
         // Test: --startup-timing <bestand> : opstarttijd meten met het venster buiten beeld, daarna meteen sluiten.
-        if (args.Length >= 2 && args[0] == "--startup-timing")
+        if (args.Length >= 2 && args[0] is "--startup-timing" or "--startup-timing-kort")
         {
+            Probe.Short = args[0] == "--startup-timing-kort";
             Probe.TimingFile = Path.GetFullPath(args[1]);
             Probe.Mark("main");
             args = args[2..];
         }
+        // Gewoon geopend: is er al een open, dan komt die naar voren. Anders meteen het beginscherm, en alles wat even duurt ernaast.
+        var plain = !Probe.Active && (args.Length == 0 || args[0] is SelfUpdate.PlayArg or SelfUpdate.PlayGuiArg);
+        if (plain && !SingleLauncher.Claim(TimeSpan.FromSeconds(15)))
+            return 0;
+        if (Probe.Active && Array.IndexOf(args, "--work-dir") is >= 0 and var at && at + 1 < args.Length)
+            Settings.WorkDirOverride = Path.GetFullPath(args[at + 1]);
+        if (plain || Probe.Active)
+        {
+            StartSplash.Open();
+            MainForm.PrefetchAddresses();
+        }
         // Test: --render-test <map> : venster, keuzelijst en besturing als PNG tekenen, zonder iets te tonen.
         if (args.Length >= 2 && args[0] == "--render-test")
             return Probe.Render(Path.GetFullPath(args[1]), args[2..]);
+        // Hulpproces dat naar de controllers kijkt (ControllerScan): een kapotte driver raakt zo de launcher niet.
+        if (args.Length > 0 && args[0] == ControllerScan.Option)
+            return ControllerScan.Helper(args);
         // Taal van de launcher (NL/EN-schakelaar), ook voor het partnerpaneel en de hulpprocessen.
         L.Use(Settings.Load().Language);
         // Hulpproces na het sluiten van de launcher: wacht tot het spel dicht is en zet het Ryujinx-profiel terug.
@@ -75,8 +93,9 @@ static class Program
         }
         string dataDir = null, zip = null, ryujinx = null, baseNsp = null, update = null, guest = null, password = null;
         bool headless = false, updateOnly = false, rollback = false;
+        string resume = null;
         string screenshot = null, page = "main", playTest = null;
-        int relayTest = 0, duoTest = 0, langTest = 0;
+        int relayTest = 0, langTest = 0;
         bool langTestUsed = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -91,9 +110,9 @@ static class Program
                 case "--rollback": headless = true; updateOnly = true; rollback = true; break;
                 case "--screenshot": screenshot = Next(); break;
                 case "--play-test": playTest = Next(); break;
+                case SelfUpdate.PlayArg or SelfUpdate.PlayGuiArg: resume = args[i]; break;   // net bijgewerkt bij « Spelen »
                 case "--page": page = Next(); break;
                 case "--relay-test": relayTest = int.Parse(Next()); break;
-                case "--duo-test": duoTest = int.Parse(Next()); break;
                 case "--lang-test": langTest = int.Parse(Next()); langTestUsed = true; break;
                 case "--present-test":
                     // Essai : presentation Immediate posee puis remise dans le qt-config.ini d'un dossier Eden.
@@ -133,10 +152,12 @@ static class Program
             zip = Path.GetFullPath(zip);
         if (relayTest > 0)
             return RelayTest(relayTest);
-        if (duoTest > 0)
-            return DuoTest(duoTest, dataDir);
         if (headless)
             return InstallHeadless(dataDir, zip, ryujinx, baseNsp, update, guest, password, updateOnly, rollback);
+        // Al open? Dan komt dat venster naar voren. Niet voor de tests, die openen en sluiten zelf.
+        if (!plain && Probe.TimingFile == null && screenshot == null && playTest == null && !langTestUsed && !SingleLauncher.Claim(TimeSpan.FromSeconds(15)))
+            return 0;
+        MainForm.StartBackup = Task.Run(() => SettingsBackup.OnStart(dataDir));
         // Eigen adressen (thuisnetwerk, VPN) alvast opzoeken terwijl het venster gebouwd wordt.
         MainForm.PrefetchAddresses();
         ApplicationConfiguration.Initialize();
@@ -147,7 +168,8 @@ static class Program
         while (true)
         {
             Probe.Mark("form-ctor-start");
-            var form = new MainForm(dataDir, zip);
+            var form = new MainForm(dataDir, zip) { Resume = resume };
+            resume = null;   // eenmalig, niet weer na het wisselen van taal
             Probe.Mark("form-ctor-done");
             if (Probe.TimingFile != null)
                 Probe.Attach(form);
@@ -192,64 +214,6 @@ static class Program
         {
             log.WriteLine("ERREUR : " + e);
             return 1;
-        }
-    }
-
-    /// <summary>
-    /// Essai : « Jouer » en mode deux joueurs sur ce PC (relais, joueur 1, joueur 2), garde les jeux
-    /// N secondes puis ferme tout ; journal duo-test.log (identifiants des processus en tete).
-    /// </summary>
-    static int DuoTest(int seconds, string dataDir)
-    {
-        Directory.CreateDirectory(Settings.WorkDir);
-        using var log = new StreamWriter(Path.Combine(Settings.WorkDir, "duo-test.log"), false) { AutoFlush = true };
-        var s = Settings.Load();
-        s.Host = true;
-        s.LocalDuo = true;
-        var started = new List<System.Diagnostics.Process>();
-        try
-        {
-            var setup = new Setup(line => log.WriteLine(line), _ => { });
-            setup.ApplyPartySettings(s, dataDir);
-            started.Add(setup.StartRelay(s));
-            started.AddRange(setup.StartLocalDuoAsync(s, dataDir).GetAwaiter().GetResult());
-            log.WriteLine("pids " + string.Join(' ', started.Skip(1).Select(p => p.Id)));
-            Thread.Sleep(seconds * 1000);
-            return 0;
-        }
-        catch (Exception e)
-        {
-            log.WriteLine("ERREUR : " + e);
-            return 1;
-        }
-        finally
-        {
-            for (int i = 0; i < started.Count; i++)
-            {
-                using var p = started[i];
-                try
-                {
-                    if (i == 0)
-                    {
-                        if (!Setup.StopRelay(p))
-                            log.WriteLine(L.T("De server is gestopt zonder het opslaan van het co-op-spel te bevestigen.",
-                                "The server stopped without confirming that the co-op game was saved."));
-                    }
-                    else if (!p.HasExited)
-                    {
-                        p.Kill();
-                        // Sous Windows, Kill peut revenir avant la liberation de l'executable.
-                        // La prochaine preparation d'Eden doit pouvoir ecrire dans la copie de J2.
-                        if (!p.WaitForExit(5000))
-                            log.WriteLine($"L'emulateur {p.Id} ne s'est pas ferme dans le delai.");
-                    }
-                }
-                catch (Exception)
-                {
-                    // Deja ferme.
-                }
-            }
-            log.WriteLine("ferme");
         }
     }
 

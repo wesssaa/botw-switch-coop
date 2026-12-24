@@ -111,6 +111,11 @@ namespace coop::world_list {
             }
             return frame - i->m_AskedAt < WaitFrames ? Answer::Wait : Answer::Remove;
         }
+        /* Kan door het spel zelf teruggezet zijn : dan beslist See. */
+        bool MayBeBack(std::uint32_t hash) {
+            const Item* i = Get(hash);
+            return i != nullptr && i->m_Away;
+        }
         /* Antwoord van de relay : blijft weg. false : wij vroegen niets. */
         bool Keep(std::uint32_t hash) {
             Item* i = Get(hash);

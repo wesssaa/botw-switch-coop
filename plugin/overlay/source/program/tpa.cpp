@@ -277,7 +277,7 @@ namespace coop::tpa {
                     Say(Tr("%s zegt ja: je teleporteert erheen", "%s said yes: teleporting to them"), from);
                     coop::warp::RequestJoinPartner();
                 } else {
-                    Say(Tr("%s zegt ja en komt eraan", "%s said yes and is coming"), from);
+                    Say(Tr("%s zegt ja: blijf op de grond", "%s said yes: stay on the ground"), from);
                 }
             } else if (s_In.m_Kind != 0 && from == s_In.m_From && !yes) {
                 /* TPR 0 van wie ons iets vroeg, zonder open vraag van ons : de vrager trok zijn vraag in. */

@@ -12,9 +12,8 @@
  * - de ander dichtbij : dezelfde boom valt daar door de routine van het spel zelf, dezelfde kant op (game::FellTree) ;
  *   lukt dat niet binnen FallTimeout, dan gaat hij weg ;
  * - omgehakt blijft omgehakt, voor allebei : elke gemelde boom, ook de eigen, staat in een lijst. De relay bewaart de lijst
- *   en geeft hem bij elke STATE opnieuw. Een boom uit de lijst die na doodgaan, laden of teleporteren weer gaaf staat, valt
- *   dichtbij meteen opnieuw dezelfde kant op (stronk en stam, zoals de ander ze ziet) ; ver weg, of als onze speler onder de
- *   val staat, gaat hij zonder val weg. Fruit dat aan zo'n boom hing gaat mee ;
+ *   en geeft hem bij elke STATE opnieuw. Een boom uit de lijst die na doodgaan, laden of teleporteren weer gaaf staat, gaat
+ *   stil weg, ook als het spel hem ver weg alleen tekent (map_objects::StartSweep). Fruit dat eraan hing gaat mee ;
  * - terug wanneer het spel hem zelf terugzet (gebied opnieuw geladen), maar pas als de ander hem ook niet meer weg ziet
  *   (world_list::Regrow, REGR en FRSH in relay.py) ; een bloedmaan wist de hele lijst ;
  * - TRNK <HashId van de boom> : zijn stam is kapot, de ander haalt de zijne weg (de relay onthoudt het bij de boom) ;
@@ -66,5 +65,8 @@ namespace coop::trees {
 
     /* Spelthread, elk beeld, voor vanish::OnFrame. */
     void OnFrame();
+
+    /* Bloedmaan : omgehakte bomen en kapotte voorwerpen vergeten (moon_sync.cpp). Spelthread. */
+    void OnBloodMoon();
 
 }

@@ -276,6 +276,19 @@ class QuestSteps(unittest.TestCase):
         self.assertFalse(self._step("GanonQuest", "GanonQuest_Finished"))
 
 
+@unittest.skipUnless(os.path.isfile(os.path.join(GAMEDATA, "quest-steps.tsv")), "quest-steps.tsv niet in build/")
+class RelicSteps(unittest.TestCase):
+    def test_plugin_holds_every_shared_middle_step(self):
+        """flags.cpp houdt alle gedeelde tussenstappen van Medoh, Rudania en Naboris tegen, en geen begin of einde."""
+        with open(os.path.join(GAMEDATA, "flags.tsv"), encoding="utf-8") as source:
+            rows = {r["name"]: r for r in csv.DictReader(source, delimiter="\t")}
+        steps = bsf.load_quest_steps(os.path.join(GAMEDATA, "quest-steps.tsv"), rows)
+        want = {n for n in steps if re.match(r"(Wind|Fire|Electric)_Relic_", n) and not n.endswith(("_Activated", "_Finished"))}
+        with open(os.path.join(os.path.dirname(INC), "flags.cpp"), encoding="utf-8") as source:
+            table = re.search(r"RelicSteps\[\] = \{(.*?)\n        \};", source.read(), re.S)[1]
+        self.assertEqual(set(re.findall(r'Crc32\("(\w+)"\)', table)), want)
+
+
 def inc_hashes(name="QuestLocalFlags"):
     with open(INC, encoding="utf-8") as f:
         contents = f.read()

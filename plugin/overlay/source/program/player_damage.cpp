@@ -2,6 +2,7 @@
 
 #include "clock.hpp"
 #include "game.hpp"
+#include "host_wait.hpp"
 #include "pvp.hpp"
 
 #include "lib.hpp"
@@ -71,6 +72,7 @@ namespace coop::player_damage {
             int m_Damage = 0;
             int m_Reaction = 0;
             int m_Kind = 0;
+            std::uint64_t m_Ms = 0;
             float m_Pos[3] = { 0, 0, 0 };
             float m_Dir[3] = { 0, 0, 0 };
         };
@@ -84,6 +86,9 @@ namespace coop::player_damage {
             int m_LifeBefore = 0;
             int m_Damage = 0;
         };
+
+        /* Zo lang mag de haak zwijgen (trage beelden) voor we zeggen dat het spel stilstaat. */
+        constexpr std::uint64_t RunningMs = 500;
 
         std::atomic<bool> s_Lock { false };
         Pending s_Pending;
@@ -141,6 +146,12 @@ namespace coop::player_damage {
                     Logging.Log("[botw-coop] geraakt-reactie : klap vervallen (speler is veranderd), %d kwart niet toegepast", p.m_Damage);
                 return;
             }
+            /* Klap van de partner van net voor een menu : niet alsnog raken als het menu dichtgaat. */
+            if (p.m_Kind != coop::pvp::Natural && coop::clock::NowMs() - p.m_Ms > RunningMs) {
+                if (LogAllowed())
+                    Logging.Log("[botw-coop] geraakt-reactie : klap vervallen (spel stond stil), %d kwart niet toegepast", p.m_Damage);
+                return;
+            }
             const int damageBefore = Field<int>(dm, Dm_Damage);
             const int reactBefore = Field<int>(dm, Dm_Reaction);
             const int lifeBefore = Field<int>(p.m_LifePtr, 0);
@@ -170,7 +181,8 @@ namespace coop::player_damage {
             }
             if (LogAllowed())
                 Logging.Log("[botw-coop] geraakt-reactie : %s, soort %d, %d kwart, reactie 0x%x (stond 0x%x)%s, richting %.2f %.2f",
-                    accepted ? "aangenomen" : "afgewezen door het spel (onkwetsbaar of net geraakt)", p.m_Kind, p.m_Damage, p.m_Reaction,
+                    accepted ? "aangenomen" : lead ? "opgevangen zonder schade (schild van Daruk)" /* main+0xcc5058 : schade 0, de AI haalt een lading weg */
+                        : "afgewezen door het spel (onkwetsbaar of net geraakt)", p.m_Kind, p.m_Damage, p.m_Reaction,
                     reactBefore, lead ? " -> eigen animatie" : (accepted ? ", zwaardere klap had voorrang" : ""), p.m_Dir[0], p.m_Dir[2]);
         }
 
@@ -222,7 +234,7 @@ namespace coop::player_damage {
 
         HOOK_DEFINE_TRAMPOLINE(PlayerIgnoreAttackerHook) {
             static bool Callback(std::uintptr_t dm, std::uintptr_t link) {
-                if (Orig(dm, link))
+                if (Orig(dm, link) || coop::host_wait::Waiting())
                     return true;
                 if (link == 0)
                     return false;
@@ -269,6 +281,11 @@ namespace coop::player_damage {
         PlayerDmgCalcHook::InstallAtOffset(PlayerDmgCalc);
         PlayerIgnoreAttackerHook::InstallAtOffset(PlayerIgnoreAttacker);
         s_Installed.store(true, std::memory_order_release);
+    }
+
+    bool Running() {
+        const std::uint64_t last = s_LastCalcMs.load(std::memory_order_acquire), now = coop::clock::NowMs();
+        return last != 0 && (now <= last || now - last < RunningMs);
     }
 
     bool ApplyReaction(int damage, int kind, const float attacker[3]) {
@@ -323,6 +340,8 @@ namespace coop::player_damage {
             const int r = ReactionFor(damage, kind);
             if (r > s_Pending.m_Reaction)
                 s_Pending.m_Reaction = r;
+            if (s_Pending.m_Kind == coop::pvp::Natural)
+                kind = s_Pending.m_Kind;
         } else {
             s_Pending.m_Damage = damage;
             s_Pending.m_Reaction = ReactionFor(damage, kind);
@@ -332,6 +351,7 @@ namespace coop::player_damage {
         s_Pending.m_Actor = actor;
         s_Pending.m_LifePtr = lifePtr;
         s_Pending.m_Kind = kind;
+        s_Pending.m_Ms = now;
         s_Pending.m_Pos[0] = mtx[3];
         s_Pending.m_Pos[1] = mtx[7] + 1.0f;
         s_Pending.m_Pos[2] = mtx[11];

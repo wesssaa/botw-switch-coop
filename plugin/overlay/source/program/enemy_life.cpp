@@ -5,14 +5,13 @@
 #include "enemy_presence.hpp"
 #include "night_enemies.hpp"
 
-#ifdef COOP_TEST_HIT_TRACE
 #include "anim_state.hpp"
-#endif
 #include "bombs.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
+#include "life_rules.hpp"
 #include "log_budget.hpp"
 #include "loot_rules.hpp"
 #include "player_damage.hpp"
@@ -20,6 +19,7 @@
 #include "position_correction.hpp"
 #include "puzzle_names.hpp"
 #include "session.hpp"
+#include "weapons.hpp"
 #include "world_pulse.hpp"
 
 #include "lib.hpp"
@@ -43,7 +43,8 @@ namespace coop::enemy_life {
         struct Entry {
             std::uint32_t m_Hash = 0;
             int m_LastLife = -1;  /* derniere vie lue chez nous, -1 si l'ennemi n'a pas encore ete vu */
-            int m_Pending = -1;   /* vie annoncee par un autre joueur, pas encore appliquee */
+            coop::life_rules::Pending m_Pending; /* vie annoncee par un autre joueur, pas encore appliquee */
+            std::uint64_t m_StruckUs = 0; /* laatste klap die onze speler zelf gaf, 0 = nooit (life_rules.hpp) */
             int m_KillFrom = 0;             /* wie leven 0 meldde (loot_rules::Judge) */
             std::uint64_t m_KillAtUs = 0;   /* wanneer, 0 = nooit */
             bool m_NoLoot = false;          /* die dood gaf hier geen buit : kopie meteen weghalen */
@@ -441,6 +442,7 @@ namespace coop::enemy_life {
         int s_Next = 0;
         std::uint64_t s_StageRevision = 0;
         std::uint64_t s_Frames = 0, s_Sent = 0, s_Applied = 0;
+        std::uint64_t s_ActionUs = 0; /* laatste actie van onze speler (slag, schot, worp), 0 = nooit */
 
         Entry* Find(std::uint32_t hash, bool create) {
             for (int i = 0; i < Capacity; i++)
@@ -657,8 +659,8 @@ namespace coop::enemy_life {
             const bool bothLoot = coop::loot_rules::BothGetLoot(info.m_Name);
             const std::uint32_t lifeId = coop::game::GetActorId(info.m_Actor);
             if (e->m_LifeId != 0 && lifeId != e->m_LifeId && e->m_LastLife > 0 && life > e->m_LastLife && PositionFresh(e->m_RemoteDistAtUs)
-                && (e->m_Pending < 0 || e->m_Pending > e->m_LastLife))
-                e->m_Pending = e->m_LastLife; /* hier opnieuw geladen, bij de partner nog gewond */
+                && (e->m_Pending.m_Life < 0 || e->m_Pending.m_Life > e->m_LastLife))
+                e->m_Pending.m_Life = e->m_LastLife; /* hier opnieuw geladen, bij de partner nog gewond */
             e->m_LifeId = lifeId;
             if (life > 0)
                 RemoveDead(info, *e, stage.m_Key);
@@ -666,47 +668,14 @@ namespace coop::enemy_life {
                 if (Tracked* t = TrackedByHash(info.m_HashId))
                     t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* mort chez nous : son IA joue la fin */
 
-            if (e->m_Pending >= 0) {
-                /* Jamais moins de 1 : la mort passe par le drapeau de l'ennemi (objects.cpp). Sauf les Fleaux
-                   (Enemy_SiteBoss_*) : ils n'ont pas de drapeau de carte (« ABSENT de la table », essai bc2) ;
-                   tue chez J1, le Fleau du chateau restait a 1 point chez J2 pendant que J1 passait au Fleau
-                   suivant (NOTES 5.94). Leur vie peut donc tomber a 0 : chaque jeu joue sa mort et sa suite. */
-                /* Meme chose pour Ganon (Enemy_Ganon, Enemy_GanonBeast) : tenu a 1 point chez J2, il restait en
-                   combat pendant que J1 passait a la suite (essai bc3). */
-                const bool deathByLife = std::strncmp(info.m_Name, "Enemy_SiteBoss_", 15) == 0
-                    || std::strcmp(info.m_Name, "Enemy_Ganon") == 0 || std::strcmp(info.m_Name, "Enemy_GanonBeast") == 0;
-                /* Buit voor allebei : na een verse dood bij de partner sterft onze kopie ook echt. */
-                bool dieHere = false;
-                if (bothLoot && e->m_Pending < 1 && life > 0) {
-                    const auto verdict = coop::loot_rules::Judge(e->m_KillFrom,
-                        e->m_KillAtUs != 0 ? coop::clock::NowUs() - e->m_KillAtUs : 0, e->m_LastLife > 0, Looted(info.m_HashId));
-                    dieHere = verdict == coop::loot_rules::Verdict::Die && StartDying(info, e->m_KillFrom);
-                    e->m_NoLoot = !dieHere;
-                    static int s_LootLogs = 0;
-                    if (s_LootLogs++ < 200)
-                        Logging.Log("[botw-coop] buit : %s %08x verslagen door J%d -> %s", info.m_Name, info.m_HashId, e->m_KillFrom,
-                            dieHere ? "onze kopie sterft ook, eigen buit" : coop::loot_rules::Reason(verdict));
-                    if (dieHere)
-                        if (Tracked* t = TrackedByHash(info.m_HashId))
-                            t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* sterfanimatie niet weigeren */
-                }
-                const int wanted = e->m_Pending < 1 ? (deathByLife || dieHere ? 0 : 1) : e->m_Pending;
-                if (life > 0 && e->m_Pending < 1)
-                    coop::cutscene::NoteWorldChange(true);
-                e->m_Pending = -1;
-                if (life > wanted) {
-                    std::memcpy(reinterpret_cast<void*>(lifePtr), &wanted, sizeof(wanted));
-                    s_Applied++;
-                    if (s_Applied <= 40 || s_Applied % 50 == 0)
-                        Logging.Log("[botw-coop] vijandleven : %s %08x %d -> %d (gemeld door de andere speler), nr.%lu",
-                            info.m_Name, info.m_HashId, life, wanted, s_Applied);
-                    e->m_LastLife = wanted; /* notre ecriture : pas de renvoi */
-                    return false;
-                }
-            }
-
+            /* Eerst wat hier gebeurde, dan pas wat de partner meldt : anders verdween onze klap onder de zijne. */
+            const int before = e->m_LastLife;
             if (e->m_LastLife > 0 && life <= 0)
                 coop::cutscene::NoteWorldChange(false);
+            const bool deathByLife = std::strncmp(info.m_Name, "Enemy_SiteBoss_", 15) == 0
+                || std::strcmp(info.m_Name, "Enemy_Ganon") == 0 || std::strcmp(info.m_Name, "Enemy_GanonBeast") == 0;
+            if (e->m_LastLife > 0 && life <= 0)
+                coop::weapons::NoteKill(info.m_Pos, bothLoot || deathByLife);
             if (bothLoot && e->m_LastLife > 0 && life <= 0 && StartDying(info, 0))
                 Logging.Log("[botw-coop] buit : %s %08x door ons verslagen, hier gewone buit", info.m_Name, info.m_HashId);
             /* Bom van de partner : zijn wereld meldt het nieuwe leven al, meestal voor onze kopie ontploft. Die telde dan nog een
@@ -720,7 +689,7 @@ namespace coop::enemy_life {
                         Logging.Log("[botw-coop] vijandleven : %s %08x %d -> %d door de kopie van een bom van de partner, hier niet geteld",
                             info.m_Name, info.m_HashId, e->m_LastLife, life);
                     std::memcpy(reinterpret_cast<void*>(lifePtr), &e->m_LastLife, sizeof(e->m_LastLife));
-                    return false;
+                    life = e->m_LastLife;
                 }
             }
             if (e->m_LastLife >= 0 && life < e->m_LastLife) {
@@ -732,14 +701,61 @@ namespace coop::enemy_life {
                 }
                 if (Tracked* t = TrackedByHash(info.m_HashId))
                     t->m_HurtFrame.store(s_Frames, std::memory_order_release);
-                const bool pushed = g_Outgoing.Push({ info.m_HashId, static_cast<std::uint32_t>(life < 0 ? 0 : life),
-                                                      s_StageRevision, 0, 0 });
+                const bool struck = s_ActionUs != 0 && e->m_OurHitUs - s_ActionUs < coop::life_rules::ActionUs;
+                if (struck)
+                    e->m_StruckUs = e->m_OurHitUs;
+                /* Bij de partner al dood : een klap die er iets van overlaat zou hem in de server weer laten leven. */
+                const bool late = life > 0 && e->m_Pending.m_Life == 0;
+                const bool pushed = !late && g_Outgoing.Push({ info.m_HashId, static_cast<std::uint32_t>(life < 0 ? 0 : life),
+                    s_StageRevision, 0, 0, static_cast<std::uint32_t>(struck ? e->m_LastLife : 0) });
                 s_Sent += pushed;
                 if (s_Sent <= 40 || s_Sent % 50 == 0)
                     Logging.Log("[botw-coop] vijandleven : %s %08x %d -> %d bij ons (max %d)%s, nr.%lu",
-                        info.m_Name, info.m_HashId, e->m_LastLife, life, maxLife, pushed ? ", gemeld" : ", wachtrij vol", s_Sent);
+                        info.m_Name, info.m_HashId, e->m_LastLife, life, maxLife, pushed ? ", gemeld" : late ? ", al verslagen door de partner" : ", wachtrij vol", s_Sent);
             }
             e->m_LastLife = life; /* une remontee (ennemi reapparu) est simplement retenue */
+
+            if (e->m_Pending.m_Life >= 0) {
+                /* Jamais moins de 1 : la mort passe par le drapeau de l'ennemi (objects.cpp). Sauf les Fleaux
+                   (Enemy_SiteBoss_*) : ils n'ont pas de drapeau de carte (« ABSENT de la table », essai bc2) ;
+                   tue chez J1, le Fleau du chateau restait a 1 point chez J2 pendant que J1 passait au Fleau
+                   suivant (NOTES 5.94). Leur vie peut donc tomber a 0 : chaque jeu joue sa mort et sa suite. */
+                /* Meme chose pour Ganon (Enemy_Ganon, Enemy_GanonBeast) : tenu a 1 point chez J2, il restait en
+                   combat pendant que J1 passait a la suite (essai bc3). */
+                /* Onze speler sloeg net ook : beide klappen tellen (life_rules.hpp). */
+                const bool both = before > 0 && e->m_StruckUs != 0
+                    && coop::clock::NowUs() - e->m_StruckUs < coop::life_rules::TogetherUs;
+                /* Buit voor allebei : na een verse dood bij de partner sterft onze kopie ook echt. */
+                bool dieHere = false;
+                if (bothLoot && e->m_Pending.m_Life < 1 && life > 0) {
+                    const auto verdict = coop::loot_rules::Judge(e->m_KillFrom,
+                        e->m_KillAtUs != 0 ? coop::clock::NowUs() - e->m_KillAtUs : 0, before > 0, Looted(info.m_HashId));
+                    dieHere = verdict == coop::loot_rules::Verdict::Die && StartDying(info, e->m_KillFrom);
+                    e->m_NoLoot = !dieHere;
+                    if (dieHere)
+                        coop::weapons::NoteKill(info.m_Pos, true);
+                    static int s_LootLogs = 0;
+                    if (s_LootLogs++ < 200)
+                        Logging.Log("[botw-coop] buit : %s %08x verslagen door J%d -> %s", info.m_Name, info.m_HashId, e->m_KillFrom,
+                            dieHere ? "onze kopie sterft ook, eigen buit" : coop::loot_rules::Reason(verdict));
+                    if (dieHere)
+                        if (Tracked* t = TrackedByHash(info.m_HashId))
+                            t->m_HurtFrame.store(s_Frames, std::memory_order_release); /* sterfanimatie niet weigeren */
+                }
+                const int wanted = e->m_Pending.m_Life < 1 ? (deathByLife || dieHere ? 0 : 1) : e->m_Pending.Target(life, both);
+                const bool added = both && wanted < e->m_Pending.m_Life;
+                if (life > 0 && e->m_Pending.m_Life < 1)
+                    coop::cutscene::NoteWorldChange(true);
+                e->m_Pending = {};
+                if (life > wanted) {
+                    std::memcpy(reinterpret_cast<void*>(lifePtr), &wanted, sizeof(wanted));
+                    s_Applied++;
+                    if (s_Applied <= 40 || s_Applied % 50 == 0)
+                        Logging.Log("[botw-coop] vijandleven : %s %08x %d -> %d (gemeld door de andere speler%s), nr.%lu",
+                            info.m_Name, info.m_HashId, life, wanted, added ? ", samen met onze klap" : "", s_Applied);
+                    e->m_LastLife = wanted; /* notre ecriture : pas de renvoi */
+                }
+            }
             return false;
         }
 
@@ -1598,6 +1614,11 @@ namespace coop::enemy_life {
             while (g_Incoming.Pop(dropped)) { }
             return;
         }
+        static std::uint32_t s_Actions = 0;
+        if (const auto n = coop::anim_state::g_LocalActions.load(std::memory_order_acquire); n != s_Actions) {
+            s_Actions = n;
+            s_ActionUs = coop::clock::NowUs();
+        }
         LifeMsg in;
         for (int n = 0; n < 64 && g_Incoming.Pop(in); n++) {
             if (in.m_StageRevision != stage.m_Revision || coop::flags::IsQuestLocalEnemy(in.m_Hash, stage.m_Key))
@@ -1608,8 +1629,7 @@ namespace coop::enemy_life {
             const int life = static_cast<int>(in.m_Value);
             if (in.m_From != 0)
                 e->m_RemoteHitUs = in.m_AtUs;
-            if (e->m_Pending < 0 || life < e->m_Pending)
-                e->m_Pending = life;
+            e->m_Pending.Add(life, in.m_From != 0 ? static_cast<int>(in.m_Before) : 0);
             if (life == 0 && e->m_DeadUs == 0) {
                 e->m_DeadUs = coop::clock::NowUs();
                 e->m_DeadId = 0;
@@ -1732,7 +1752,7 @@ namespace coop::enemy_life {
     void OnBloodMoon() {
         /* Een oude melding mag een teruggekeerde vijand niet raken. */
         for (auto& e : s_Entries) {
-            e.m_Pending = -1;
+            e.m_Pending = {};
             e.m_KillAtUs = 0;
             e.m_NoLoot = false;
             e.m_DeadUs = 0;
@@ -1785,6 +1805,13 @@ namespace coop::enemy_life {
         std::uint32_t count = 0;
         const SeqBox& box = t->m_Following.load(std::memory_order_relaxed) ? t->m_Want[0] : t->m_Seq[0];
         return box.Read(name, count) && count != 0 && coop::aggro_rules::IsFightSequence(name);
+    }
+
+    bool AnyFight() {
+        for (const Tracked& t : s_Tracked)
+            if (const auto hash = t.m_Hash.load(std::memory_order_relaxed); hash != 0 && !Gone(t) && IsFighting(hash))
+                return true;
+        return false;
     }
 
     void NoteRuneMoved(std::uint32_t hashId) {

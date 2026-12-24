@@ -1,5 +1,6 @@
 #include "bombs.hpp"
 
+#include "champion_fx.hpp"
 #include "clock.hpp"
 #include "game.hpp"
 #include "horse_follow.hpp"
@@ -122,6 +123,7 @@ namespace coop::bombs {
             std::uint64_t  m_Since = 0;
             bool           m_Detonated = false; /* en attente de l'explosion chimique du jeu */
             std::uint32_t  m_Blast = 0;         /* blast_rules.hpp */
+            bool           m_Hidden = false;    /* bom voor een bompijl */
         };
         Exploding s_Exploding[4];
         int s_DetonateLogs = 0;
@@ -131,6 +133,8 @@ namespace coop::bombs {
                 if (x.m_Actor == 0)
                     continue;
 #ifdef COOP_TEST_KIT
+                if (x.m_Hidden && coop::game::IsSameActor(x.m_Actor, x.m_Id))
+                    coop::game::HideModel(x.m_Actor);
                 if (const auto frame = s_Frames - x.m_Since; (frame == 5 || frame == 15) && coop::game::IsSameActor(x.m_Actor, x.m_Id)) {
                     float m[12];
                     coop::game::GetActorMtx(x.m_Actor, m);
@@ -169,7 +173,7 @@ namespace coop::bombs {
 
         /* Kopie van de partner aansteken zoals de tablet (NOTES 6.22), of direct als dat geweigerd wordt. 0 : hij gaat af en
            wordt hierboven verder gevolgd. */
-        int Ignite(std::uintptr_t actor, bool& detonated) {
+        int Ignite(std::uintptr_t actor, bool& detonated, bool hidden = false) {
             int rc = coop::game::DetonateRemoteBomb(actor);
             detonated = rc == 0;
             if (!detonated)
@@ -187,15 +191,15 @@ namespace coop::bombs {
             }
             if (slot->m_Actor != 0 && coop::game::IsSameActor(slot->m_Actor, slot->m_Id))
                 coop::game::DeleteActor(slot->m_Actor);
-            *slot = Exploding { actor, coop::game::GetActorId(actor), s_Frames, detonated, 0 };
+            *slot = Exploding { actor, coop::game::GetActorId(actor), s_Frames, detonated, 0, hidden };
             MarkDying(actor); /* jamais reprise comme notre bombe */
             return 0;
         }
 
         /*
-         * Bommen voor de inslag van een bompijl van de partner (arrows.cpp). Het ontploffingseffect van de pijl zelf blijft op een
-         * kopie onzichtbaar, en ook een bom onder een eigen naam (proeven 23-12-2026) ; een echte RemoteBomb is altijd te zien. Ze
-         * wachten onder de grond, want maken duurt te lang. Ze horen niet bij s_Copies : ze worden nooit gemeld en hebben geen nummer.
+         * Alleen in de testbouw gevraagd (PrepareBlasts) : de tweede manier voor de inslag van een bompijl van de partner. Een
+         * onzichtbare RemoteBomb ontploft daar echt, met beeld en geluid van de pijl. Ze wachten onder de grond, want maken duurt
+         * te lang. Ze horen niet bij s_Copies : ze worden nooit gemeld en hebben geen nummer.
          */
         struct Spare {
             CopyState m_State = CopyState::None;
@@ -205,6 +209,7 @@ namespace coop::bombs {
             std::uint64_t m_Since = 0;
             int m_Step = -1;            /* beelden op de plek van de inslag, -1 : wacht nog */
             float m_At[3] = {};
+            std::uintptr_t m_Look = 0;  /* pijl van de partner */
         };
         constexpr int SpareCount = 3;
         constexpr int IgniteStep = 3;   /* eerst even op zijn plek, zoals de bom van de partner die hier al lag */
@@ -262,9 +267,9 @@ namespace coop::bombs {
                         s_SpareFailures = 0;
                         if (Log())
                             Logging.Log("[botw-coop] bom voor een bompijl van de partner : GEMAAKT na %lu frames", s_Frames - b.m_Since);
-                    } else if (s_SpareHandles[i].m_Failed || status == 3 || status == 5 || s_Frames - b.m_Since > RequestTimeout) {
+                    } else if (const bool failed = s_SpareHandles[i].m_Failed || status == 3 || status == 5; failed || s_Frames - b.m_Since > RequestTimeout) {
                         RemoveSpare(i);
-                        s_SpareFailures++;
+                        s_SpareFailures += failed; /* alleen traag : gewoon opnieuw vragen */
                         if (Log())
                             Logging.Log("[botw-coop] bom voor een bompijl van de partner : aanmaken mislukt (status %d, %d/3)", status, s_SpareFailures);
                     }
@@ -276,6 +281,7 @@ namespace coop::bombs {
                 if (seen != coop::leftovers::Seen::Here)
                     continue;
                 coop::game::DisableActorAttention(b.m_Actor); /* niet op te pakken, zie BlockGrab */
+                coop::game::HideModel(b.m_Actor);
                 if (b.m_Step < 0) {
                     HoldSpare(b, { s_SparePark[0] + 1.5f * static_cast<float>(i), s_SparePark[1], s_SparePark[2] });
                     continue;
@@ -285,7 +291,10 @@ namespace coop::bombs {
                     continue;
                 }
                 bool detonated = false;
-                const int rc = Ignite(b.m_Actor, detonated);
+#ifdef COOP_TEST_KIT
+                coop::champion_fx::RedirectExplosion(b.m_Actor, b.m_Look);
+#endif
+                const int rc = Ignite(b.m_Actor, detonated, true);
                 if (Log())
                     Logging.Log("[botw-coop] bompijl van de partner : ontploft op (%.1f, %.1f, %.1f), %s (rc=%d)", static_cast<double>(b.m_At[0]),
                         static_cast<double>(b.m_At[1]), static_cast<double>(b.m_At[2]), rc != 0 ? "niet te zien" : detonated ? "bom aangestoken" : "bom direct ontploft", rc);
@@ -747,20 +756,23 @@ namespace coop::bombs {
         }
     }
 
+#ifdef COOP_TEST_KIT
     void PrepareBlasts(int count, const float (&park)[3]) {
         s_SparesWanted = count;
         std::memcpy(s_SparePark, park, sizeof(s_SparePark));
     }
 
-    bool StartBlast(const float (&at)[3]) {
+    bool StartBlast(const float (&at)[3], std::uintptr_t look) {
         for (Spare& b : s_Spares)
             if (b.m_State == CopyState::Alive && b.m_Step < 0 && b.m_Missing == 0) {
                 std::memcpy(b.m_At, at, sizeof(b.m_At));
+                b.m_Look = look;
                 b.m_Step = 0;
                 return true;
             }
         return false;
     }
+#endif
 
     const char* KindName(std::uint32_t kind) { return kind < KindCount ? Names[kind] : nullptr; }
 

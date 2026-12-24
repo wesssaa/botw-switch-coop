@@ -32,6 +32,8 @@ static class UpdateTest
 
     static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == ControllerScan.Option)
+            return ControllerScan.Helper(args);   // de test start zichzelf als hulpproces, net als de launcher
         if (args.Length == 2 && args[0] == "--echte-ryujinx")
             return RyujinxOnlineTest.RealAsync(Path.GetFullPath(args[1])).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--snelkoppelingen")
@@ -61,8 +63,14 @@ static class UpdateTest
             // Een venster maken zet een berichtenlus-context op deze draad; zonder lus zou elke await daarna blijven hangen.
             SynchronizationContext.SetSynchronizationContext(null);
             NewGameTest.Run(Check, s_dir);
+            SettingsBackupTest.Run(Check, s_dir);
+            PerformanceTest.Run(Check, s_dir);
             RyujinxSetupTest.Run(Check, s_dir);
+            ControlsTest.Run(Check, s_dir);
+            GameListTest.Run(Check, s_dir);
             RelayStartTest.Run(Check, s_dir).GetAwaiter().GetResult();
+            StartScreenTest.Run(Check, Path.Combine(s_dir, "beginscherm"));
+            PartnerHudPanelTest.Run(Check, Path.Combine(s_dir, "vriend-in-beeld"));
             RyujinxOnlineTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
         }
         catch (Exception e)
@@ -229,6 +237,8 @@ static class UpdateTest
         Check("modarchief aangeboden", info is { NewerMod: true });
 
         await MissingModAsync();
+        await NamesAsync();
+        await WhenPlayingAsync();
 
         Console.WriteLine("uitleg bij fouten");
         Check("virusscanner", Net.Explain(new IOException("x", unchecked((int)0x800700E1))).Contains("virusscanner") && !Net.Temporary(new IOException("x", unchecked((int)0x800700E1))));
@@ -251,6 +261,82 @@ static class UpdateTest
         Check("hoogstens 6 regels van 90 tekens en \"…\"", lines.Length == 7 && lines.Take(6).All(l => l.Length == 90 && l.EndsWith('…')) && lines[6] == "…");
         info = await Case("tekst komt mee", new Offer { Body = "# Kop\n- punt" });
         Check("in het aanbod", info.Notes == "Kop\n• punt");
+    }
+
+    const string V11 = "v1.1-nl.10.1", V714 = "v1.0.0-rc.5-nl.7.14";
+
+    /// <summary>Gewone versienamen (V1.1) naast de oude (v1.0.0-rc.5-nl.7.14).</summary>
+    static async Task NamesAsync()
+    {
+        Console.WriteLine("versienamen");
+        foreach (var (name, shown) in new[] { (V11, "V1.1"), ("v1.1", "V1.1"), ("v1.1.0", "V1.1"), ("V1.2.3", "V1.2.3"), ("v1.10-nl.10.10", "V1.10"), (V714, "V0.7.14"),
+            ("v1.0.0-rc.5-nl.6", "V0.6"), ("v1.0.0-rc.5-nl.7.11.1", "V0.7.11.1"), ("local", "local"), ("v1.0.0-rc.5", "v1.0.0-rc.5"), ("", ""), (null, null) })
+            Check($"{name ?? "null"} heet {shown ?? "null"}", SelfUpdate.Show(name) == shown);
+        Check("launcher 1.1.0.0 heet V1.1", SelfUpdate.Show(new Version(1, 1, 0, 0)) == "V1.1" && SelfUpdate.Show(new Version(0, 99, 4, 0)) == "V0.99.4");
+        var order = new[] { "v1.0.0-rc.5-nl.6", OldMod, "v1.0.0-rc.5-nl.7.10", V714, "v1.0.0-rc.5-nl.99.9", V11, "v1.1.1", "v1.2-nl.10.2", "v1.10", "v2.0" };
+        Check("volgorde", Enumerable.Range(0, order.Length).All(i => Enumerable.Range(0, order.Length).All(j => SelfUpdate.IsNewerMod(order[i], order[j]) == i > j)));
+        Check("met en zonder staart is gelijk", !SelfUpdate.IsNewerMod("v1.1", V11) && !SelfUpdate.IsNewerMod(V11, "v1.1.0")
+            && PartnerMod.Compare("v1.1", V11) == PartnerMod.Diff.Same && PartnerMod.Compare(V714, V11) == PartnerMod.Diff.MineOlder && PartnerMod.Compare(V11, V714) == PartnerMod.Diff.TheirsOlder);
+        Check("naam past in het bericht aan de server", PartnerMod.IsVersion(V11));
+        Check("launcher 1.1.0 is nieuwer dan 0.99.4 en niet nieuwer dan zichzelf", Version.Parse("1.1.0") > new Version(0, 99, 4, 0) && !(Version.Parse("1.1.0") > new Version(1, 1, 0, 0)));
+
+        // Zo vergelijken de launchers van nl.7.11 en nl.7.14 (niet aanpassen: die staan bij spelers).
+        static Version Old(string x)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(x, @"-nl\.(\d+(?:\.\d+){0,3})");
+            return m.Success ? Version.Parse(m.Groups[1].Value.Contains('.') ? m.Groups[1].Value : m.Groups[1].Value + ".0") : null;
+        }
+        Check("oude launchers vinden V1.1 nieuwer dan nl.7.14, en V1.2 nieuwer dan V1.1", Old(V11) > Old(V714) && Old("v1.2-nl.10.2") > Old(V11) && Old("v1.1") == null);
+
+        var info = await Case("V1.1 aanbieden aan nl.7.14", new Offer { Mod = V11, Zip = MakeZip(V11), Launcher = Setup.LauncherVersion.ToString(3) });
+        info = await Latest(V714);
+        Check("mod wel, eigen launcher niet nog eens", info is { NewerMod: true, NewerLauncher: false });
+        Check("bijgewerkt", await SelfUpdate.UpdateModAsync(info, s_zip, null) == V11 && Setup.ZipVersion(s_zip) == V11);
+        Check("daarna niets meer", await Latest(V11) is { NewerMod: false, NewerLauncher: false });
+
+        // Bewaarde versies: van oud naar nieuw, en terug te zetten.
+        var s = new Settings();
+        File.WriteAllBytes(s_zip, MakeZip(V714));
+        Setup.RememberInstalledZip(s, s_zip, V714);
+        s.InstalledVersion = V714;
+        File.WriteAllBytes(s_zip, MakeZip(V11));
+        Setup.RememberInstalledZip(s, s_zip, V11);
+        s.InstalledVersion = V11;
+        Check("vorige versie bewaard met de oude naam", s.PreviousVersion == V714 && Setup.CanRollback(s) && Setup.ZipVersion(s.PreviousModZip) == V714);
+        Setup.RememberInstalledZip(s, s.PreviousModZip, V714);   // dit doet terugzetten
+        Check("terug naar de oude: de nieuwe blijft bewaard", s.PreviousVersion == V11 && Setup.ZipVersion(s.PreviousModZip) == V11 && Setup.ZipVersion(s.InstalledModZip) == V714);
+    }
+
+    /// <summary>Kort online kijken bij « Spelen »: nooit ophouden, en alleen als het nodig is.</summary>
+    static async Task WhenPlayingAsync()
+    {
+        var limit = TimeSpan.FromSeconds(1);
+        await Case("bij Spelen: er is iets nieuws", new Offer());
+        Check("gevonden", await SelfUpdate.QuickLatestAsync(OldMod, TimeSpan.FromSeconds(8)) is { NewerMod: true, NewerLauncher: true });
+        await Case("bij Spelen: GitHub geeft een fout", new Offer { ApiStatus = 503 });
+        Check("geen fout, gewoon spelen", await SelfUpdate.QuickLatestAsync(OldMod, limit) == null);
+        await Case("bij Spelen: GitHub is traag", new Offer { Send = (_, data, stream) => { Thread.Sleep(5000); stream.Write(data); } });
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Check("wacht niet langer dan de grens", await SelfUpdate.QuickLatestAsync(OldMod, limit) == null && clock.Elapsed < TimeSpan.FromSeconds(3));
+        var now = new DateTime(2026, 1, 1, 12, 0, 0);
+        Check("alleen als de vorige keer lang genoeg geleden is", SelfUpdate.CheckDue(default, now) && SelfUpdate.CheckDue(now.AddMinutes(-6), now)
+            && !SelfUpdate.CheckDue(now.AddMinutes(-2), now) && SelfUpdate.CheckDue(now.AddHours(1), now));
+        var o = new Setup.Options { Settings = new Settings { InstalledVersion = V714 }, LocalModZip = s_zip };
+        File.WriteAllBytes(s_zip, MakeZip(V11));
+        Check("andere versie klaar: bijwerken", Setup.NeedsUpdate(o));
+        o.Settings.HoldVersion = true;
+        Check("teruggezet: niet bijwerken", !Setup.NeedsUpdate(o));
+        o.Settings = new Settings { InstalledVersion = V11 };
+        Check("zelfde versie: niet bijwerken", !Setup.NeedsUpdate(o));
+        var kept = s_zip + ".bewaard";
+        File.Copy(s_zip, kept, true);
+        o.Settings.InstalledModZip = kept;
+        Check("zelfde versie en zelfde inhoud: niet bijwerken", !Setup.NeedsUpdate(o));
+        File.AppendAllText(kept, "x");
+        Check("zelfde versie, andere inhoud: bijwerken", Setup.ZipVersion(kept) == V11 && Setup.NeedsUpdate(o));
+        o.Settings.HoldVersion = true;
+        Check("andere inhoud, maar teruggezet: niet bijwerken", !Setup.NeedsUpdate(o));
+        File.Delete(kept);
     }
 
     /// <summary>Alleen de exe gedownload: het modarchief ontbreekt en wordt zelf opgehaald.</summary>
@@ -291,13 +377,13 @@ static class UpdateTest
         await Only("mod online te oud voor deze launcher", new Offer());
         var min = SelfUpdate.MinMod;
         SelfUpdate.MinMod = "v1.0.0-rc.5-nl.7.10";
-        await Says("geweigerd met uitleg", "nl.7.10", () => Fetch());
+        await Says("geweigerd met uitleg", "V0.7.10", () => Fetch());
         Check("ook niet als gewone update aangeboden", await Latest(OldMod) is { NewerMod: false, TooOld: true });
         SelfUpdate.MinMod = NewMod;
         Check("precies de oudste die mag: wel", await Fetch() == NewMod);
         SelfUpdate.MinMod = min;
         File.Delete(s_zip);
-        await Says("ouder dan wat er al staat: niet terug", "nl.7.12", () => Fetch("v1.0.0-rc.5-nl.7.12"));
+        await Says("ouder dan wat er al staat: niet terug", "V0.7.12", () => Fetch("v1.0.0-rc.5-nl.7.12"));
         Nothing();
 
         await Only("gestart vanuit een zipprogramma", new Offer());

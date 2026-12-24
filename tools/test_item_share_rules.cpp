@@ -10,6 +10,7 @@ static_assert(!SharedKeyItem("Weapon_Sword_044") && !SharedKeyItem("Item_Ore_A")
 static_assert(!SharedKeyItem("Obj_DungeonClearSeal") && !SharedKeyItem("Obj_KorokNuts") && !SharedKeyItem("Obj_HeroSoul_Rito"));
 static_assert(!SharedKeyItem("PlayerStole2") && !SharedKeyItem("Obj_DRStone_Get") && !SharedKeyItem("Obj_KeySmall") && !SharedKeyItem(nullptr));
 static_assert(!SharedKeyItem("Obj_Magnetglove") && !SharedKeyItem("Obj_Camera") && !SharedKeyItem("Obj_FireArrow_A_01"));
+static_assert(!SharedKeyItem("Obj_Armor_115_Head") && IsArmor("Armor_115_Head"));
 static_assert(SharedKeyItem("Obj_Maracas"));
 
 constexpr std::uint64_t S = 1000000;

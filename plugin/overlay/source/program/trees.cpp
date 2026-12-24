@@ -1,4 +1,5 @@
 #include "trees.hpp"
+#include "moon_sync.hpp"
 
 #include "config.hpp"
 #include "game.hpp"
@@ -12,6 +13,7 @@
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -38,10 +40,6 @@ namespace coop::trees {
         constexpr std::uint64_t FallTimeout = 60;     /* 2 tot 3 s : staat hij dan nog, dan weggehaald ; normaal is de stronk er na 0,4 s */
         constexpr float         MaxDir = 1000.0f;
         constexpr int           CannotFall = -5;      /* FellTree : deze boom kan niemand omhakken, dus blijft hij staan */
-        constexpr std::uint64_t LoadedSettle = 15;    /* na laden : zo snel mogelijk om, maar niet in het eerste beeld */
-        constexpr std::uint64_t LoadedFrames = 90;    /* lukt het dan nog niet : gewoon weg */
-        constexpr float         FallLength = 25.0f;   /* staat onze speler onder de val, dan valt hij niet */
-        constexpr float         FallWidth = 4.0f;
 
         /*
          * Valrichting. FallStart start de val ; daarna gaat de richting van het boomobject naar de stam (main+0x95163c).
@@ -158,6 +156,12 @@ namespace coop::trees {
         coop::world_list::ListWait s_ListWait;
         StuckTrees s_Stuck;
 
+        /* Lijst van de server binnen : een keer meteen, en nog een keer voor wat er daarna pas geladen is. */
+        constexpr int           SweepRounds = 2;
+        constexpr std::uint64_t SweepDelay = 30, SweepAgain = 300;
+        int           s_Sweeps = 0;
+        std::uint64_t s_SweepAt = 0;
+
         /*
          * Hoe een boom uit s_Gone omging. Na doodgaan of laden zet het spel hem gaaf terug, terwijl de ander een stronk en een
          * stam ziet : dichtbij laten we hem dan opnieuw vallen, dezelfde kant op. De stam gaat meteen weg als die al kapot was.
@@ -166,7 +170,6 @@ namespace coop::trees {
             std::uint32_t m_Hash = 0;
             float         m_Dir[3] = {};
             bool          m_NoTrunk = false;
-            bool          m_Done = false; /* in deze lading al gevallen of geprobeerd */
         };
         Fallen s_Fallen[coop::world_list::HashSet::MaxCount];
         int s_NumFallen = 0;
@@ -179,7 +182,7 @@ namespace coop::trees {
         }
 
         /* In de lijst, met de valrichting. false : vol. */
-        bool AddGone(std::uint32_t hash, const float dir[3], bool done) {
+        bool AddGone(std::uint32_t hash, const float dir[3]) {
             const bool known = s_Gone.Has(hash);
             if (!s_Gone.Add(hash))
                 return false;
@@ -190,7 +193,6 @@ namespace coop::trees {
                 f->m_Hash = hash;
             }
             std::memcpy(f->m_Dir, dir, sizeof(f->m_Dir));
-            f->m_Done |= done;
             return true;
         }
 
@@ -213,7 +215,6 @@ namespace coop::trees {
             float          m_Dir[3] = {};
             std::uint64_t  m_Until = 0;
             std::uintptr_t m_Actor = 0; /* Falling : sleutel in s_Give, nooit gelezen */
-            bool           m_Loaded = false; /* viel eerder al, het spel zette hem bij het laden terug */
             bool           m_Woken = false;  /* sliep, en is door ons gewekt */
             bool           m_Asked = false;  /* had geen acteur : aan het spel gevraagd */
         };
@@ -386,16 +387,6 @@ namespace coop::trees {
             return len > n && std::strcmp(name + len - n, suffix) == 0;
         }
 
-        /* Staat onze speler waar deze boom neerkomt ? Een vallende stam doet pijn. */
-        bool UnderFall(const float pos[3], const float dir[3]) {
-            const float len = std::sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
-            const float dx = s_PlayerPos[0] - pos[0], dz = s_PlayerPos[2] - pos[2];
-            if (len < 0.01f)
-                return dx * dx + dz * dz < FallLength * FallLength; /* richting onbekend */
-            const float along = (dx * dir[0] + dz * dir[2]) / len, side = (dx * dir[2] - dz * dir[0]) / len;
-            return along > -FallWidth && along < FallLength && std::fabs(side) < FallWidth;
-        }
-
         /* Op de plek van een boom die hier voor de partner valt. */
         bool NearFalling(const float pos[3]) {
             for (int i = 0; i < s_NumTrees; i++) {
@@ -404,26 +395,6 @@ namespace coop::trees {
                     return true;
             }
             return false;
-        }
-
-        /* Uit de lijst en net geladen : nog een keer laten vallen, zodat hier ook een stronk en een stam liggen. Een poging. */
-        bool FallAgain(const coop::game::ActorInfo& info, bool asleep) {
-            Fallen* f = FindFallen(info.m_HashId);
-            const float dy = info.m_Pos[1] - s_PlayerPos[1];
-            if (!coop::config::g_TreeFall || f == nullptr || f->m_Done
-                || !(Flat2(info.m_Pos, s_PlayerPos) + dy * dy <= Radius * Radius) || UnderFall(info.m_Pos, f->m_Dir))
-                return false;
-            Entry* e = FindEntry(0);
-            if (e == nullptr || (!asleep && coop::game::FellTree(info.m_Actor, true) != 1)) /* slaapt hij : Serve wekt hem eerst */
-                return false;
-            f->m_Done = true;
-            *e = Entry {};
-            e->m_Hash = info.m_HashId;
-            std::memcpy(e->m_Dir, f->m_Dir, sizeof(e->m_Dir));
-            e->m_Until = s_Frames + LoadedFrames;
-            e->m_Loaded = true;
-            NoteCleared(info.m_Pos); /* zijn fruit is al een keer gevallen : dat komt er niet nog eens bij */
-            return true;
         }
 
         bool OnScan(const coop::game::ActorInfo& info, void*) {
@@ -457,8 +428,6 @@ namespace coop::trees {
                 if (answer != Answer::Remove)
                     return false;
                 const int state = coop::game::GetActorState(info.m_Actor);
-                if ((state == 0 || state == 1) && FallAgain(info, state == 0))
-                    return false; /* de volgende ronde volgen we hem (Serve) */
                 /* Slapend (0) staat hij er ook al : het spel tekent dan zijn vervanger (RemoveMapActor haalt die mee weg). */
                 const int code = coop::game::FellTree(info.m_Actor, true);
                 if (state >= 0 && state <= 2 && code != CannotFall && (code != 0 || s_Stuck.See(info.m_HashId, s_Frames)))
@@ -571,7 +540,7 @@ namespace coop::trees {
             ForgetDirection(s_Own, best->m_Actor);
             const bool queued = g_Outgoing.Push(m);
             best->m_Announced = true;
-            AddGone(best->m_Hash, m.m_Dir, true);
+            AddGone(best->m_Hash, m.m_Dir);
             s_Regrow.Note(best->m_Hash, best->m_Pos);
             if (e == nullptr)
                 e = FindEntry(0);
@@ -619,6 +588,8 @@ namespace coop::trees {
                     if (!in.m_Live) {
                         ClearGone(); /* de relay begint opnieuw : bloedmaan, of zijn hele lijst volgt */
                         s_ListWait.Received();
+                        s_Sweeps = SweepRounds;
+                        s_SweepAt = s_Frames + SweepDelay;
                     }
                     continue;
                 }
@@ -629,12 +600,11 @@ namespace coop::trees {
                     s_Regrow.Forget(in.m_Hash);
                     continue;
                 }
-                const bool again = !in.m_Live && s_Regrow.Keep(in.m_Hash);
-                if (!AddGone(in.m_Hash, in.m_Dir, in.m_Live) && Log())
+                if (!in.m_Live)
+                    s_Regrow.Keep(in.m_Hash);
+                if (!AddGone(in.m_Hash, in.m_Dir) && Log())
                     Logging.Log("[botw-coop] boom : %08x niet onthouden, de lijst is vol (%d)", in.m_Hash, s_Gone.Count());
-                if (Fallen* f = again ? FindFallen(in.m_Hash) : nullptr; f != nullptr)
-                    f->m_Done = false; /* het spel zette hem hier opnieuw neer */
-                /* Uit de lijst van de relay : de volgende ronde beslist (FallAgain, of weg). */
+                /* Uit de lijst van de relay : de volgende ronde haalt hem stil weg. */
                 if (!in.m_Live || !coop::config::g_TreeFall || FindEntry(in.m_Hash) != nullptr)
                     continue;
                 Entry* e = FindEntry(0);
@@ -670,12 +640,10 @@ namespace coop::trees {
                     Remove(t, *e, "viel niet");
                 return;
             }
-            if (e->m_Loaded && s_Frames - t.m_Since < LoadedSettle)
-                return;
             const int state = coop::game::GetActorState(t.m_Actor);
             if (e->m_Asked && state != 0 && state != 1)
                 return; /* in de maak */
-            if ((!e->m_Loaded && !e->m_Asked && s_Frames - t.m_Since < SettleFrames) || (state != 0 && state != 1)) {
+            if ((!e->m_Asked && s_Frames - t.m_Since < SettleFrames) || (state != 0 && state != 1)) {
                 Drop(*e); /* net geladen, of het spel legt hem net te slapen : de volgende ronde haalt hem zonder val weg */
                 return;
             }
@@ -725,8 +693,7 @@ namespace coop::trees {
             }
             t.m_Announced = true;
             if (Log())
-                Logging.Log("[botw-coop] boom : %s %08x %s, %s, richting (%.2f, %.2f, %.2f)", t.m_Name, t.m_Hash,
-                    e->m_Loaded ? "was al omgehakt en stond er na het laden weer" : "omgehakt bij de partner",
+                Logging.Log("[botw-coop] boom : %s %08x omgehakt bij de partner, %s, richting (%.2f, %.2f, %.2f)", t.m_Name, t.m_Hash,
                     fell > 0 ? "valt hier" : "viel hier al", static_cast<double>(e->m_Dir[0]), static_cast<double>(e->m_Dir[1]),
                     static_cast<double>(e->m_Dir[2]));
             if (fell == 0) {
@@ -738,10 +705,37 @@ namespace coop::trees {
             e->m_Until = s_Frames + FallTimeout;
         }
 
+        /* Na het laden staat alles er weer. Wat ver weg alleen getekend is heeft geen acteur, dus OnScan ziet het niet : hier weg. */
+        void SweepGone() {
+            if (s_Sweeps > 0 && s_Frames >= s_SweepAt) {
+                static std::uint32_t s_List[coop::map_objects::MaxSweep];
+                static_assert(coop::world_list::HashSet::MaxCount <= coop::map_objects::MaxSweep);
+                int n = 0;
+                for (int i = 0; i < s_NumFallen; i++)
+                    if (FindEntry(s_Fallen[i].m_Hash) == nullptr && !s_Regrow.MayBeBack(s_Fallen[i].m_Hash))
+                        s_List[n++] = s_Fallen[i].m_Hash;
+                std::sort(s_List, s_List + n);
+                if (n == 0 || coop::map_objects::StartSweep(s_List, n)) {
+                    s_Sweeps--;
+                    s_SweepAt = s_Frames + SweepAgain;
+                }
+            }
+            coop::map_objects::Answer a;
+            while (coop::map_objects::TakeSwept(a)) {
+                s_Regrow.Note(a.m_Hash, a.m_Pos);
+                const float d2 = Flat2(a.m_Pos, s_PlayerPos);
+                if (d2 < FallRadius * FallRadius)
+                    NoteCleared(a.m_Pos);
+                if (s_VictimLogs++ < 80)
+                    Logging.Log("[botw-coop] boom : %08x was al omgehakt, getekende boom stil weggehaald, op %.1f m", a.m_Hash,
+                        static_cast<double>(std::sqrt(d2)));
+            }
+        }
+
         /* Bomen die bij de partner omgaan en hier geen acteur hebben. */
         void ServeDrawn() {
             for (Entry& e : s_Entries) {
-                if (e.m_Hash == 0 || e.m_Step != Step::Waiting || e.m_Loaded || e.m_Woken || e.m_Asked || e.m_Until > s_Frames + LiveFrames - SpawnAfter)
+                if (e.m_Hash == 0 || e.m_Step != Step::Waiting || e.m_Woken || e.m_Asked || e.m_Until > s_Frames + LiveFrames - SpawnAfter)
                     continue;
                 bool listed = false;
                 for (int i = 0; i < s_NumTrees && !listed; i++)
@@ -842,6 +836,7 @@ namespace coop::trees {
         void Reset() {
             s_NumTrees = 0;
             coop::map_objects::Cancel();
+            s_Sweeps = 0;
             s_ListWait.Loading(s_Frames);
             s_Stuck.Clear();
             s_Regrow.Clear();
@@ -855,8 +850,6 @@ namespace coop::trees {
                 c = Cleared {};
             for (Stump& p : s_Stumps)
                 p = Stump {};
-            for (int i = 0; i < s_NumFallen; i++)
-                s_Fallen[i].m_Done = false;
             for (Entry& e : s_Entries)
                 Drop(e); /* na het laden geldt alleen nog de lijst */
             for (Direction& d : s_Own)
@@ -867,6 +860,12 @@ namespace coop::trees {
     void Install() {
         FallStartHook::InstallAtOffset(FallStart);
         coop::map_objects::Install();
+    }
+
+    void OnBloodMoon() {
+        Logging.Log("[botw-coop] boom : bloedmaan, %d omgehakte bomen vergeten", s_Gone.Count());
+        ClearGone();
+        coop::vanish::OnBloodMoon();
     }
 
     namespace {
@@ -882,10 +881,9 @@ namespace coop::trees {
             const float now = world.m_BloodMoonTimer;
             const float time = static_cast<float>(world.m_NumberOfDays) * 360.0f + world.m_Time;
             if (s_MoonTimer >= 2000.0f && now < 360.0f && time >= s_MoonTime) {
-                Logging.Log("[botw-coop] boom : bloedmaan (timer %.0f -> %.0f), %d omgehakte bomen vergeten", static_cast<double>(s_MoonTimer),
-                    static_cast<double>(now), s_Gone.Count());
-                ClearGone();
-                coop::vanish::OnBloodMoon();
+                /* Bij de middernacht ervoor springt de timer al terug ; kent de relay CAP MOON, dan zegt moon_sync.cpp wanneer. */
+                if (!coop::moon_sync::g_Cap.load(std::memory_order_acquire))
+                    OnBloodMoon();
             }
             s_MoonTimer = now;
             s_MoonTime = time;
@@ -978,6 +976,7 @@ namespace coop::trees {
                 i++;
             }
         }
+        SweepGone();
         ServeDrawn();
         ServeTrunks();
         RemoveVictims();

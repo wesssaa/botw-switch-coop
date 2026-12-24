@@ -30,12 +30,13 @@ namespace coop::gear {
     /*
      * Pieces du partenaire, posees sur le pantin. Fil du jeu, chaque image ou le pantin est vivant.
      * sequence : celle que joue le pantin ; restart : vrai si elle vient d'etre (re)lancee.
-     * Renvoie vrai si une piece vient d'apparaitre : l'appelant relance alors la sequence du
-     * pantin pour que corps et armure repartent ensemble.
+     * Renvoie vrai si une piece vient d'etre reveillee : l'appelant relance alors la sequence du
+     * pantin pour que corps et armure repartent ensemble. Het oude stuk blijft staan tot het nieuwe
+     * zijn houding heeft ; pas dan ruilen ze.
      */
-    bool OnFramePuppet(std::uintptr_t puppet, const float mtx[12], const char* sequence, bool restart);
+    bool OnFramePuppet(std::uintptr_t puppet, const float mtx[12], const char* sequence, bool restart, const char* joinWith);
 
-    /* Vrai quand chaque piece voulue par le partenaire est posee (ou abandonnee / inconnue).
+    /* Vrai quand il y a une piece visible a chaque place (ou rien a y mettre : abandonnee, inconnue).
        Le pantin reste cache tant que ce n'est pas le cas : sinon le corps apparait ~0,5-1 s
        sans ses vetements apres chaque recreation (cinematique, Links superposes). */
     bool Dressed();
