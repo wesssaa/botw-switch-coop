@@ -127,6 +127,8 @@ details p { max-width: 40rem; padding-bottom: 1.25rem; color: var(--soft); }
 .foot { display: grid; gap: 1.25rem; padding-block: 2rem 3rem; font-size: 1rem; }
 .foot ul { display: flex; flex-wrap: wrap; gap: .25rem 1.75rem; }
 .foot li a { display: block; padding: .4rem 0; }
+.bar li [aria-current] { box-shadow: inset 0 -2px var(--friend); }
+.answers .qa + .qa { margin-top: 2rem; }
 .foot p { max-width: 48rem; color: var(--soft); }
 
 @media (max-width: 61.99rem) {
@@ -192,3 +194,107 @@ details p { max-width: 40rem; padding-bottom: 1.25rem; color: var(--soft); }
   details[open]::details-content { height: auto; opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* ---- telefoon : vast menu, korte bovenkant, uitklapbare regels ; op een breed scherm verandert er niets ---- */
+.menuknop { display: none; }
+.vouw { all: unset; }
+@media (min-width: 48rem) {
+  .bar ul[popover] { position: static; display: flex; width: auto; height: auto; margin: 0; padding: 0; border: 0; overflow: visible; color: inherit; background: none; }
+}
+@media (max-width: 47.99rem) {
+  :root { --gap: 5rem; }
+  html { scroll-padding-top: 4.75rem; }
+  body { font-size: 1.0625rem; line-height: 1.55; }
+  h2 { font-size: 1.75rem; }
+  h3, .rows dt { font-size: 1.2rem; }
+
+  /* vast menu : ligt over de pagina, dus er verspringt niets bij het openen */
+  .hero { z-index: 5; }
+  .bar { position: fixed; inset: 0 0 auto; width: 100%; height: 3.75rem; padding: 0 .5rem 0 1.25rem; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .name { min-height: 2.75rem; }
+  .menuknop { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; padding: 0 .75rem; border: 0; background: none; color: var(--text); font: 600 1.15rem/1 var(--head); cursor: pointer; }
+  .menuknop::before { content: ""; width: 1.25rem; height: .85rem; border-block: 2px solid; background: linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat; }
+  .bar ul[popover]:not(:popover-open) { display: none; }
+  .bar ul:popover-open { position: fixed; inset: 3.75rem 0 auto; display: block; width: 100%; height: auto; max-height: calc(100dvh - 3.75rem); margin: 0; padding: .25rem 1.25rem .75rem; border: 0; border-bottom: 1px solid var(--line); overflow: auto; background: var(--panel); color: var(--text); box-shadow: 0 1rem 2rem rgb(0 0 0 / .45); }
+  .bar ul::backdrop { inset: 3.75rem 0 0; background: rgb(12 18 15 / .6); }
+  .bar li + li { border-top: 1px solid var(--line); }
+  .bar li a { display: flex; align-items: center; min-height: 3.1rem; padding: 0; font: 600 1.2rem/1.2 var(--head); }
+  .bar li [aria-current] { color: var(--friend); box-shadow: none; }
+
+  /* bovenkant */
+  .pins { display: none; }
+  .hero::before { inset: 0; height: auto; background: url("map-small.webp") 50% 30% / cover; }
+  .hero::after { background: linear-gradient(rgb(24 34 29 / .55), rgb(24 34 29 / .78) 45%, var(--bg)); }
+  .intro { padding: 6.25rem 0 2rem; }
+  h1 { font-size: clamp(2.1rem, 9.6vw, 2.6rem); line-height: 1.08; }
+  .intro > p { margin-top: 1rem; font-size: 1.0625rem; }
+  .go { gap: .25rem 1.5rem; margin-top: 1.5rem; }
+  .button { padding: .9rem 1.25rem; }
+  .go a:not(.button) { display: flex; align-items: center; min-height: 2.75rem; }
+  .intro > .note { margin-top: .75rem; font-size: 1rem; }
+
+  /* onderdelen */
+  .part { gap: 1.25rem; }
+  .part > header p { margin-top: .4rem; }
+  .steps { gap: 1.4rem; }
+  .each { margin-top: 2.25rem; }
+  .side li { padding-block: .5rem; }
+  .fits h3:not(:first-child) { margin-top: 2.25rem; }
+  .play img { max-height: 19rem; object-fit: cover; }
+  .rows:not(.vouwt) > div { padding-block: .85rem; }
+  summary { align-items: center; min-height: 3.25rem; padding-block: .6rem; font-size: 1.2rem; }
+  details:first-child summary { padding-top: .6rem; }
+
+  /* uitklapbare regels (script onderaan de pagina) ; zonder script staat alles open */
+  .open-dicht > h3, .open-dicht > dt, .open-dicht > th { margin: 0; }
+  .vouw { display: flex; justify-content: space-between; align-items: center; gap: 1rem; box-sizing: border-box; width: 100%; min-height: 3.25rem; padding-block: .6rem; cursor: pointer; }
+  .vouw:focus-visible { outline: 3px solid var(--host); outline-offset: 2px; border-radius: 4px; }
+  .vouw::after { content: "+"; flex: none; font-size: 1.6rem; line-height: 1; color: var(--friend); }
+  .vouw[aria-expanded="true"]::after { content: "\2212"; }
+  .open-dicht:not(.open):not(li) > :not(:first-child):not(.blijft) { display: none; }
+  .open-dicht.open { padding-bottom: 1rem; }
+
+  .answers .qa { border-top: 1px solid var(--line); }
+  .answers .qa:first-child { border-top: 0; }
+  .answers .qa:not(.open-dicht) { padding-block: .75rem; }
+  .answers .qa + .qa { margin-top: 0; }
+  .answers .qa p { color: var(--soft); }
+  .rows.vouwt > div { display: block; padding-block: 0; }
+  .rows.vouwt > .open { padding-bottom: 1rem; }
+  .rows.vouwt dd { color: var(--soft); }
+
+  /* wat werkt ermee : naam links, oordeel rechts, uitleg na een tik */
+  .fit li { position: relative; grid-template-columns: minmax(0, 1fr) auto 1rem; align-items: center; gap: 0 .85rem; padding-block: .5rem; min-height: 3.25rem; }
+  .fit li > div { display: contents; }
+  .fit li > span { grid-area: 1 / 2; font-size: 1rem; }
+  .fit strong { grid-area: 1 / 1; display: flex; align-items: center; min-height: 2.25rem; line-height: 1.3; }
+  .fit strong a { display: flex; align-items: center; min-height: 2.75rem; }
+  .fit p { grid-column: 1 / -1; padding-bottom: .4rem; }
+  .fit .vouw { display: block; min-height: 0; padding: 0; }
+  .fit .vouw::before { content: ""; position: absolute; inset: 0; }
+  .fit .vouw::after { position: absolute; right: 0; top: .85rem; }
+  .fit .open-dicht { padding-bottom: .5rem; }
+  .fit .open-dicht:not(.open) p { display: none; }
+
+  /* vergelijking : een kaartje per mod */
+  .compare tbody { display: grid; gap: .75rem; }
+  .compare tbody tr, .compare .ours { padding: .35rem 1.1rem .9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .compare .ours { border-color: var(--friend); box-shadow: none; }
+  .compare tbody th, .compare .ours th { padding: 0; font-size: 1.25rem; box-shadow: none; background: none; }
+  .compare .ours > * { background: none; }
+  .compare td { padding: .35rem 0; font-size: 1.0625rem; }
+  .compare td::before { font-size: .95rem; }
+  .compare .open-dicht > .blijft, .compare .open > td { display: grid; grid-template-columns: 6.9rem minmax(0, 1fr); column-gap: .5rem; padding: .15rem 0; }
+  .compare .open-dicht > td::before { line-height: 1.6; }
+  .compare td[data-l="What it runs on"]::before { content: "Runs on"; }
+  .compare .open > td[data-l="Source"] { display: block; }
+  .compare td[data-l="Source"] a { display: inline-flex; align-items: center; min-height: 2.75rem; margin-right: 1.25rem; }
+  .compare td[data-l="Source"] br { display: none; }
+
+  /* onderkant */
+  .end .wrap { padding-block: 3.5rem 2.5rem; }
+  .foot { padding-top: 1rem; }
+  .foot ul { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.25rem; }
+  .foot li a { display: flex; align-items: center; min-height: 2.75rem; padding: 0; background: none; }
+  .foot p a { padding-block: .3rem; }
+}
