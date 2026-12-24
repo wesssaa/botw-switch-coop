@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BotW co-op troubleshooting: can’t connect or won’t start</title>
+<meta name="claude:search" content="Troubleshooting page of BotW Switch Co-op: install warnings, a game that does not start, a friend who can’t connect, in-game Coop messages, slow play and how to report a problem. Dark green, same style as the landing page.">
+<meta name="description" content="Fix problems with the Breath of the Wild co-op mod on Ryujinx: a friend who can’t connect, a game that won’t start or stops, and messages like version mismatch.">
+<link rel="canonical" href="https://wesssaa.github.io/botw-switch-coop/troubleshooting.html">
+<meta name="theme-color" content="#18221d">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="BotW Switch Co-op">
+<meta property="og:title" content="BotW co-op troubleshooting: can’t connect or won’t start">
+<meta property="og:description" content="Fix problems with the Breath of the Wild co-op mod on Ryujinx: a friend who can’t connect, a game that won’t start or stops, and messages like version mismatch.">
+<meta property="og:url" content="https://wesssaa.github.io/botw-switch-coop/troubleshooting.html">
+<meta property="og:image" content="https://wesssaa.github.io/botw-switch-coop/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A relief map with a blue and an orange pin, joined by a dotted line">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "BotW co-op troubleshooting: can’t connect or won’t start", "description": "Fix problems with the Breath of the Wild co-op mod on Ryujinx: a friend who can’t connect, a game that won’t start or stops, and messages like version mismatch.", "url": "https://wesssaa.github.io/botw-switch-coop/troubleshooting.html", "mainEntityOfPage": "https://wesssaa.github.io/botw-switch-coop/troubleshooting.html", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "datePublished": "2026-12-24", "dateModified": "2026-12-24", "inLanguage": "en", "author": {"@type": "Organization", "name": "BotW Switch Co-op", "url": "https://wesssaa.github.io/botw-switch-coop/"}}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<path id="pin" d="M0 0C-3-9-17-22-17-35a17 17 0 0 1 34 0C17-22 3-9 0 0zM0-42a7 7 0 1 0 0 14a7 7 0 0 0 0-14z"/>
+</defs></svg>
+
+<div class="hero">
+<nav class="bar wrap" aria-label="Main">
+<a class="name" href="./"><img src="icon.svg" alt="" width="32" height="32">BotW Switch Co-op</a>
+<button class="menuknop" type="button" popovertarget="menu">Menu</button>
+<ul id="menu" popover>
+<li><a href="./">Home</a></li>
+<li><a href="setup-guide.html">Setup guide</a></li>
+<li><a href="troubleshooting.html" aria-current="page">Troubleshooting</a></li>
+<li><a href="faq.html">FAQ</a></li>
+<li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+</ul>
+</nav>
+<svg class="pins" viewBox="0 0 480 330" aria-hidden="true" focusable="false">
+<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="480" height="330"><path class="reveal" pathLength="1" d="M110 250C160 120 270 60 385 118"/></mask></defs>
+<path class="route" mask="url(#m)" d="M110 250C160 120 270 60 385 118"/>
+<ellipse cx="110" cy="251" rx="11" ry="4" fill="#0f1612" opacity=".6"/><ellipse cx="385" cy="119" rx="11" ry="4" fill="#0f1612" opacity=".6"/>
+<g class="drop"><use href="#pin" transform="translate(110 250)" fill="#7cc5e8" fill-rule="evenodd"/></g>
+<g class="drop late"><use href="#pin" transform="translate(385 118)" fill="#f4a85b" fill-rule="evenodd"/></g>
+<text x="110" y="283">You</text><text x="385" y="151">Your friend</text>
+</svg>
+<header class="intro wrap">
+<h1>Fix problems with the co-op mod</h1>
+<p>Can’t connect, or does the game not start? Look for the message or the problem you see, and follow the steps.</p>
+<div class="go">
+<a class="button" href="#installing">Find your problem</a>
+<a href="setup-guide.html">Back to the setup guide</a>
+</div>
+</header>
+</div>
+
+<main id="main" class="wrap">
+
+<section class="part" id="find" aria-labelledby="h-find">
+<header><h2 id="h-find">Find your problem</h2></header>
+<ul class="toc">
+<li><a href="#smartscreen">Windows protected your PC</a></li>
+<li><a href="#download">The mod can’t be downloaded</a></li>
+<li><a href="#folder">The launcher can’t write in its folder</a></li>
+<li><a href="#documents">Windows blocks Ryujinx</a></li>
+<li><a href="#nostart">The game doesn’t start</a></li>
+<li><a href="#stops">The game stops after a few minutes</a></li>
+<li><a href="#controller">The game asks for a controller</a></li>
+<li><a href="#connect">My friend can’t connect</a></li>
+<li><a href="#test">What the Test button says</a></li>
+<li><a href="#messages">A “Coop” message in the game</a></li>
+<li><a href="#slow">The game is slow or stutters</a></li>
+<li><a href="#report">Something else</a></li>
+</ul>
+</section>
+
+<section class="part" id="installing" aria-labelledby="h-installing">
+<header><h2 id="h-installing">Installing</h2></header>
+<div class="answers">
+<div class="qa"><h3 id="smartscreen">“Windows protected your PC”</h3>
+<p>Windows SmartScreen doesn’t know the launcher, because it is new and has no paid digital signature. Leave SmartScreen on and check the file:</p>
+<ol class="nums">
+<li>Make sure you got it from <a href="https://github.com/wesssaa/botw-switch-coop/releases">our Releases page</a> and nowhere else.</li>
+<li>Open PowerShell in the folder with the file and run <code class="cmd">Get-FileHash .\BotwCoopLauncher.exe</code></li>
+<li>Compare the result with the SHA-256 value next to the file on the Releases page.</li>
+</ol>
+<p>If they are the same, you have the file we published, and you can choose More info to run it. If they differ, delete the file.</p></div>
+<div class="qa"><h3 id="download">The mod can’t be downloaded</h3>
+<p>Check your internet connection and try again. You can also download <code>botw-coop-mod-nl.zip</code> from <a href="https://github.com/wesssaa/botw-switch-coop/releases/latest">the same release</a> yourself. Put it next to the launcher and don’t unpack it.</p></div>
+<div class="qa"><h3 id="folder">The launcher can’t write in its own folder</h3>
+<p>Put the launcher in a normal folder, such as <code>C:\BOTW Coop</code>. It also can’t work from inside a zip file or a temporary folder.</p></div>
+<div class="qa"><h3 id="documents">Windows blocks Ryujinx from changing files</h3>
+<p>Controlled folder access protects folders such as Documents. If Ryujinx is in there, move it and leave the protection on:</p>
+<ol class="nums">
+<li>Close Ryujinx and the launcher.</li>
+<li>Move the whole Ryujinx folder, for example to <code>%LOCALAPPDATA%\Programs</code>. Don’t use Program Files.</li>
+<li>Choose the moved <code>Ryujinx.exe</code> again in the launcher, under <strong>Settings &gt; Files</strong>.</li>
+</ol>
+<p>You never have to turn off your antivirus or add an exception for this mod.</p></div>
+</div>
+</section>
+
+<section class="part" id="starting" aria-labelledby="h-starting">
+<header><h2 id="h-starting">Starting the game</h2></header>
+<div class="answers">
+<div class="qa"><h3 id="nostart">The launcher doesn’t start the game</h3>
+<p>The launcher says why. These are the usual reasons:</p>
+<ul class="ticks">
+<li><strong>No co-op profile.</strong> Choose or create one. The launcher checks this to protect your other saves.</li>
+<li><strong>Ryujinx is already open.</strong> Close it first. If you don’t see it, look in Task Manager.</li>
+<li><strong>Keys not found.</strong> Ryujinx has to be set up with your own <code>prod.keys</code>. Check that the game starts there without the mod.</li>
+<li><strong>The server’s port is in use.</strong> An older server is still running. Close the other launcher or restart your PC.</li>
+</ul></div>
+<div class="qa"><h3 id="stops">The game stops after a few minutes</h3>
+<p>Turn on <strong>Ignore Missing Services</strong> in the launcher, under <strong>Settings &gt; Files</strong>. Game version 1.9.0 needs it in Ryujinx.</p></div>
+<div class="qa"><h3 id="controller">The game asks for a controller, or closes</h3>
+<p>Choose your controller or keyboard in the launcher, under <strong>Settings &gt; Controls</strong>. In Ryujinx, only set up Player 1. Your friend plays on another PC, so Player 2 and higher have to be off.</p></div>
+</div>
+</section>
+
+<section class="part" id="connecting" aria-labelledby="h-connecting">
+<header><h2 id="h-connecting">Connecting</h2></header>
+<div class="answers">
+<div class="qa"><h3 id="connect">My friend can’t connect</h3>
+<p>Go through this list in order:</p>
+<ol class="nums">
+<li>The host has clicked Play, and the game is running.</li>
+<li>You are both online in the same VPN network and see each other there.</li>
+<li>The host has ticked <strong>Play over the internet with a VPN</strong>, under <strong>Settings &gt; Playing together</strong>, and clicked Play again after that.</li>
+<li>The address and password are exactly right. Copy them again.</li>
+<li>Windows Firewall on the host’s PC allows Python on private networks.</li>
+<li>The friend clicks <strong>Test</strong> in the launcher.</li>
+</ol>
+<p>A VPN that only hides your address doesn’t connect your PCs to each other. <a href="./#works">See which ones do</a></p></div>
+<div class="qa"><h3 id="test">What the Test button says</h3>
+<dl class="rows">
+<div><dt>No answer</dt><dd>The address is wrong, the host hasn’t clicked Play, or the host’s firewall blocks Python.</dd></div>
+<div><dt>Refuses the connection</dt><dd>The address leads to a PC, but the server isn’t running there. The host has to click Play. If you use a VPN, the host also has to tick the VPN setting first.</dd></div>
+<div><dt>Not the BOTW Coop server</dt><dd>Something else answers at that address. Copy the address from the host’s launcher again.</dd></div>
+</dl></div>
+<div class="qa"><h3 id="messages">Messages in the game</h3>
+<dl class="rows">
+<div><dt>Coop: version mismatch, or server too old</dt><dd>You have different versions of the mod. Update both.</dd></div>
+<div><dt>Coop: password rejected by server</dt><dd>Your passwords differ. Type them again.</dd></div>
+<div><dt>Coop: server needs a password</dt><dd>The host has set a password. Ask for it.</dd></div>
+<div><dt>Coop: server is full</dt><dd>Two players are already connected.</dd></div>
+<div><dt>Coop: connection lost, retrying...</dt><dd>Wait a moment, because the mod reconnects by itself. If it stays, check the VPN and ask whether the host is still playing.</dd></div>
+</dl></div>
+<div class="qa"><h3 id="hostgone">The game closed after the host left</h3>
+<p>That is on purpose. When the host stays away, the friend’s game waits five minutes, saves and closes. This is new in V1.1 and hasn’t been tested much yet.</p></div>
+</div>
+</section>
+
+<section class="part" id="playing" aria-labelledby="h-playing">
+<header><h2 id="h-playing">While you play</h2></header>
+<div class="answers">
+<div class="qa"><h3 id="slow">The game is slow or stutters</h3>
+<p>First check how the game runs in Ryujinx without the mod. Then look at <strong>Settings &gt; Performance</strong> in the launcher. The server runs on the host’s PC, so let the stronger PC host.</p></div>
+<div class="qa"><h3 id="jumps">My friend stutters or stands in the wrong place</h3>
+<p>That can happen for a moment, mostly on a slow connection or PC. It is a known weak spot.</p></div>
+<div class="qa"><h3 id="quest">A quest or puzzle is stuck</h3>
+<p>We haven’t played the whole story with this version yet, so this can happen. If you have a backup of your co-op save and the shared progress, you can go back to it. Please <a href="#report">tell us</a> what you both did.</p></div>
+</div>
+</section>
+
+<section class="part" id="still" aria-labelledby="h-still">
+<header><h2 id="h-still">Still stuck</h2></header>
+<div class="answers">
+<div class="qa"><h3 id="report">Report a problem</h3>
+<ol class="nums">
+<li>In the launcher, open <strong>Settings &gt; Other</strong> and click <strong>Make a file</strong>. You get a zip file with logs on your desktop. Nothing is sent by itself.</li>
+<li>Look through it first, because logs can contain player names.</li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Open an issue on GitHub</a>. Write which version you have, and what you both did and saw.</li>
+</ol>
+<p>Issues are public. Never post your address, password, keys, game files or saves. We can’t help with finding the game, updates, firmware or keys.</p>
+<p>Not a problem, but a question? <a href="faq.html">Read the FAQ</a> or go back to the <a href="setup-guide.html">setup guide</a>.</p></div>
+</div>
+</section>
+
+</main>
+
+<div class="end"><div class="wrap"><h2>Nothing here that helps?</h2><a class="button" href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></div></div>
+
+<footer class="foot wrap">
+<ul>
+<li><a href="./">Home</a></li>
+<li><a href="setup-guide.html">Setup guide</a></li>
+<li><a href="troubleshooting.html" aria-current="page">Troubleshooting</a></li>
+<li><a href="faq.html">FAQ</a></li>
+<li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Privacy</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/DISCLAIMER.md">Disclaimer</a></li>
+</ul>
+<p>Made by <a rel="me" href="https://github.com/wesssaa">wesssaa on GitHub</a>.</p>
+<p>This is an unofficial fan project. It is not made, approved or supported by Nintendo or the Ryujinx team. The Legend of Zelda and Breath of the Wild are trademarks of Nintendo. Based on <a href="https://github.com/dorianskyfr/BOTW-COOP-mod">BOTW-COOP-mod by dorianskyfr</a>. The map on this page is computer-made and is not from the game.</p>
+</footer>
+<script>
+// Telefoon : lange stukken worden regels die je open tikt. Op een breed scherm gebeurt dit niet
+const phone = matchMedia("(max-width: 47.99rem)");
+function fold() {
+  if (!phone.matches || document.querySelector(".vouw")) return;
+  const items = [[".answers > .qa", "h3"], [".fit > li", "strong"], [".rows.vouwt > div", "dt"], [".compare tbody > tr", "th"]];
+  for (const [box, head] of items) for (const el of document.querySelectorAll(box)) {
+    const h = el.querySelector(head);
+    if (h.querySelector("a")) continue;
+    const b = document.createElement("button"), t = document.createElement("span");
+    b.type = "button"; b.className = "vouw"; b.setAttribute("aria-expanded", "false");
+    t.append(...h.childNodes); b.append(t); h.append(b);
+    if (head === "th") for (const td of el.querySelectorAll('[data-l="What it runs on"], [data-l="Players"]')) td.classList.add("blijft");
+    el.classList.add("open-dicht");
+    b.onclick = () => b.setAttribute("aria-expanded", el.classList.toggle("open"));
+  }
+}
+function toHash() {
+  const el = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+  const b = el && el.matches(".qa > h3") && el.querySelector(".vouw");
+  if (b && b.getAttribute("aria-expanded") === "false") { b.click(); el.scrollIntoView(); }
+}
+fold(); toHash();
+phone.addEventListener("change", fold);
+addEventListener("hashchange", toHash);
+// Onderdelen komen zacht in beeld ; zonder IntersectionObserver of script staat alles er meteen
+if ("IntersectionObserver" in window) {
+  const seen = new IntersectionObserver(list => {
+    for (const e of list) if (e.isIntersecting) { e.target.classList.add("seen"); seen.unobserve(e.target); }
+  }, { rootMargin: "0px 0px -8% 0px" });
+  for (const el of document.querySelectorAll(".part > header, .rows > div, .fit > li, .steps > li, .side, .shot, .controls, .each > h3, .answers > .qa, .fits > h3, .after, details, .end h2")) {
+    el.classList.add("in"); seen.observe(el);
+  }
+  document.documentElement.classList.add("js");
+}
+</script>
+</body>
+</html>

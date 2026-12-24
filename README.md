@@ -17,7 +17,7 @@ You both walk around in the same Hyrule, see each other, fight the same enemies 
 does the installing for you.
 
 This is not the well-known Breath of the Wild multiplayer mod for the Wii U version and Cemu. It is a separate
-project, and the two do not work together. See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/#questions).
+project, and the two do not work together. See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/faq.html).
 Looking for another way to play together? We [compare the Breath of the Wild multiplayer mods](https://wesssaa.github.io/botw-switch-coop/botw-multiplayer-switch.html),
 including the ones for Cemu, split screen and the PC version.
 
@@ -28,7 +28,9 @@ including the ones for Cemu, split screen and the PC version.
 > or keys, and we don't help with pirated copies.
 
 **[Download the latest release](https://github.com/wesssaa/botw-switch-coop/releases/latest)** ·
-**[Website and FAQ](https://wesssaa.github.io/botw-switch-coop/)** · [What it works with](#what-it-works-with) ·
+**[Setup guide](https://wesssaa.github.io/botw-switch-coop/setup-guide.html)** ·
+**[Troubleshooting](https://wesssaa.github.io/botw-switch-coop/troubleshooting.html)** ·
+**[FAQ](https://wesssaa.github.io/botw-switch-coop/faq.html)** · [What it works with](#what-it-works-with) ·
 [Install it](#installing-step-by-step) · [Play together](#playing-together) · [Fix a problem](#fixing-problems) ·
 [Privacy](PRIVACY.md) · [Disclaimer](DISCLAIMER.md)
 
@@ -99,7 +101,7 @@ You must both use **the same version** of this mod.
 | One player on Ryujinx, the other on Eden | **Might work**, not tested | The server makes no difference between them. |
 | Kenji-NX on Windows | **Might work**, not tested | It is based on Ryujinx. It may also use the same data folder, so back up your saves first. |
 | Any emulator on Linux, Mac or Steam Deck | **Probably not** | The launcher is for Windows only. |
-| Citron, Sudachi, Suyu, Torzu and other emulators based on yuzu | **Probably not** | The launcher doesn't know them, and most of them have stopped. |
+| Citron, Sudachi, Suyu, Torzu and other emulators based on yuzu | **Probably not** | The launcher doesn't know them, and we haven't tried them. |
 | Emulators on Android | **Probably not** | Not made for it and never tried. |
 | A real Nintendo Switch | **No** | Not made for it. |
 | Cemu | **No** | Cemu runs the Wii U version, which is a different program. |
@@ -112,7 +114,7 @@ You must both use **the same version** of this mod.
 | The same home network, by cable or Wi-Fi | **Should work** | The mod is made for it, but we haven't played with two PCs in one house yet. |
 | [ZeroTier](https://www.zerotier.com/) or [Tailscale](https://tailscale.com/) | **Might work**, not tested | The launcher recognizes both. |
 | Hamachi, or your own WireGuard or OpenVPN | **Probably not** | The launcher doesn't recognize these, so the host's server doesn't listen on them. |
-| A VPN for privacy, such as CyberGhost or NordVPN | **No** | It hides your address, but doesn't put you and your friend in one network. |
+| A VPN that only hides your address | **No** | It doesn't put you and your friend in one network. |
 | Opening a port in your router, or a tunnel such as ngrok or playit.gg | **No** | Please don't. The server is not made to face the open internet. |
 | Nintendo Switch Online or the LDN multiplayer in Ryujinx | **No** | The mod uses its own server. |
 
@@ -374,7 +376,7 @@ you.
 
 ## Fixing problems
 
-Other questions? See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/#questions).
+Other questions? See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/faq.html).
 
 ### Windows protected your PC
 

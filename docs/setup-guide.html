@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to play BotW co-op on Ryujinx: setup guide</title>
+<meta name="claude:search" content="Setup guide of BotW Switch Co-op: what both players need, installing with the launcher, connecting with Radmin VPN or a home network, and starting as host or friend. Dark green, same style as the landing page.">
+<meta name="description" content="Set up two-player online co-op for Zelda: Breath of the Wild on Ryujinx, step by step: install the launcher, connect with Radmin VPN and start playing.">
+<link rel="canonical" href="https://wesssaa.github.io/botw-switch-coop/setup-guide.html">
+<meta name="theme-color" content="#18221d">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="BotW Switch Co-op">
+<meta property="og:title" content="How to play BotW co-op on Ryujinx: setup guide">
+<meta property="og:description" content="Set up two-player online co-op for Zelda: Breath of the Wild on Ryujinx, step by step: install the launcher, connect with Radmin VPN and start playing.">
+<meta property="og:url" content="https://wesssaa.github.io/botw-switch-coop/setup-guide.html">
+<meta property="og:image" content="https://wesssaa.github.io/botw-switch-coop/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A relief map with a blue and an orange pin, joined by a dotted line">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "How to play BotW co-op on Ryujinx: setup guide", "description": "Set up two-player online co-op for Zelda: Breath of the Wild on Ryujinx, step by step: install the launcher, connect with Radmin VPN and start playing.", "url": "https://wesssaa.github.io/botw-switch-coop/setup-guide.html", "mainEntityOfPage": "https://wesssaa.github.io/botw-switch-coop/setup-guide.html", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "datePublished": "2026-12-24", "dateModified": "2026-12-24", "inLanguage": "en", "author": {"@type": "Organization", "name": "BotW Switch Co-op", "url": "https://wesssaa.github.io/botw-switch-coop/"}}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<path id="pin" d="M0 0C-3-9-17-22-17-35a17 17 0 0 1 34 0C17-22 3-9 0 0zM0-42a7 7 0 1 0 0 14a7 7 0 0 0 0-14z"/>
+</defs></svg>
+
+<div class="hero">
+<nav class="bar wrap" aria-label="Main">
+<a class="name" href="./"><img src="icon.svg" alt="" width="32" height="32">BotW Switch Co-op</a>
+<button class="menuknop" type="button" popovertarget="menu">Menu</button>
+<ul id="menu" popover>
+<li><a href="./">Home</a></li>
+<li><a href="setup-guide.html" aria-current="page">Setup guide</a></li>
+<li><a href="troubleshooting.html">Troubleshooting</a></li>
+<li><a href="faq.html">FAQ</a></li>
+<li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+</ul>
+</nav>
+<svg class="pins" viewBox="0 0 480 330" aria-hidden="true" focusable="false">
+<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="480" height="330"><path class="reveal" pathLength="1" d="M110 250C160 120 270 60 385 118"/></mask></defs>
+<path class="route" mask="url(#m)" d="M110 250C160 120 270 60 385 118"/>
+<ellipse cx="110" cy="251" rx="11" ry="4" fill="#0f1612" opacity=".6"/><ellipse cx="385" cy="119" rx="11" ry="4" fill="#0f1612" opacity=".6"/>
+<g class="drop"><use href="#pin" transform="translate(110 250)" fill="#7cc5e8" fill-rule="evenodd"/></g>
+<g class="drop late"><use href="#pin" transform="translate(385 118)" fill="#f4a85b" fill-rule="evenodd"/></g>
+<text x="110" y="283">You</text><text x="385" y="151">Your friend</text>
+</svg>
+<header class="intro wrap">
+<h1>How to set up Breath of the Wild co-op</h1>
+<p>From a working game in Ryujinx to walking through Hyrule together. You both install the mod once, one of you hosts, and the other joins.</p>
+<div class="go">
+<a class="button" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download the launcher</a>
+<a href="#before">Start the guide</a>
+</div>
+</header>
+</div>
+
+<main id="main" class="wrap">
+
+<section class="part" id="before" aria-labelledby="h-before">
+<header><h2 id="h-before">Before you start</h2></header>
+<div>
+<p>You both need all of this, each on your own PC.</p>
+<ul class="ticks">
+<li>Windows 10 or 11, 64-bit</li>
+<li>Ryujinx, set up with your own keys (<code>prod.keys</code>) and firmware</li>
+<li>Your own dump of the Switch version of Breath of the Wild, as an <code>.nsp</code> or <code>.xci</code> file</li>
+<li>Your own dump of update 1.9.0, as an <code>.nsp</code> file. Other game versions don’t work.</li>
+<li>A controller or a keyboard</li>
+<li>Internet for the installation, and a VPN such as Radmin VPN if you don’t live in the same home</li>
+</ul>
+<p class="after">Start the game once in Ryujinx without the mod. If it doesn’t run well now, the mod won’t change that. Close Ryujinx when you are done.</p>
+<p class="after soft"><strong>We do not support piracy.</strong> Please buy the game. We don’t share the game, updates, firmware or keys, and we don’t help you find them.</p>
+</div>
+</section>
+
+<section class="part" id="install" aria-labelledby="h-install">
+<header><h2 id="h-install">Install the mod</h2><p>You both do this once.</p></header>
+<div>
+<ol class="steps long">
+<li><h3>Download the launcher</h3><p>Get <strong>BotwCoopLauncher.exe</strong> from the <a href="https://github.com/wesssaa/botw-switch-coop/releases/latest">latest release</a>. You only need that one file.</p></li>
+<li><h3>Give it its own folder</h3><p>Use a normal folder, for example <code>C:\BOTW Coop</code>. Don’t start the launcher from inside a zip file or a temporary folder.</p></li>
+<li><h3>Start it</h3><p>Windows may show a blue warning, because the launcher is new and has no paid digital signature. <a href="troubleshooting.html#smartscreen">Check the file first</a>. With EN | NL you choose English or Dutch.</p></li>
+<li><h3>Let it fetch the mod</h3><p>The launcher offers to download <code>botw-coop-mod-nl.zip</code>. Choose Yes. Leave the zip next to the launcher and don’t unpack it.</p></li>
+<li><h3>Choose your files</h3><p>Open <strong>Settings</strong> and go to <strong>Files</strong>. Pick <code>Ryujinx.exe</code>, your game and the 1.9.0 update. Leave Ignore Missing Services on, because the game needs it in Ryujinx. Click Save.</p></li>
+<li><h3>Make a co-op profile</h3><p>The launcher asks for a separate Ryujinx profile. Take <strong>Create new profile</strong>. Your own Zelda game stays where it is, and co-op starts with an empty game.</p></li>
+<li><h3>Install</h3><p>Click <strong>Install / update</strong>. The launcher reads what it needs from your own game, without changing it, and builds the mod on your PC. The first time takes a few minutes.</p></li>
+</ol>
+<p class="warn"><strong>Don’t pick the profile with your own Zelda game.</strong> Co-op would start from a copy of it and share everything in it with your friend. You can’t undo that.</p>
+</div>
+</section>
+
+<section class="part" id="connect" aria-labelledby="h-connect">
+<header><h2 id="h-connect">Connect to each other</h2></header>
+<div>
+<p>One of you hosts. The mod’s server runs on that PC, so there is no account and nothing to rent. Let the player with the stronger PC host.</p>
+<h3 class="sub">In the same home</h3>
+<p>You need nothing extra. The mod is made for a home network, but we haven’t played with two PCs in one house yet.</p>
+<h3 class="sub">Over the internet, with Radmin VPN</h3>
+<p>A VPN like this puts your two PCs in one private network. We play with <a href="https://www.radmin-vpn.com/">Radmin VPN</a>, which is free.</p>
+<ol class="nums">
+<li>You both install Radmin VPN.</li>
+<li>The host creates a network with a name and a strong password.</li>
+<li>The friend joins it with the same name and password. You now see each other in Radmin VPN.</li>
+<li>In the launcher, the host opens <strong>Settings &gt; Playing together</strong> and ticks <strong>Play over the internet with a VPN</strong>.</li>
+</ol>
+<p class="after soft">Only let people you trust into that network. Don’t open a port in your router: the server is not made to face the open internet. <a href="./#works">See the other ways to connect</a></p>
+</div>
+</section>
+
+<section class="part" id="play" aria-labelledby="h-play">
+<header><h2 id="h-play">Start playing</h2></header>
+<div>
+<div class="two" style="margin-top:0">
+<div class="side host"><h3><svg viewBox="-17 -52 34 52" aria-hidden="true"><use href="#pin" fill-rule="evenodd"/></svg>The host</h3>
+<ol class="nums"><li>Start your VPN, if you use one.</li><li>Choose <strong>I’m hosting</strong> and fill in your name.</li><li>Make up a game password, without accents or spaces.</li><li>Click <strong>Copy</strong> next to your address. Send it to your friend in a private message, with the password.</li><li>Click <strong>Play</strong>. If Windows asks about Python, allow it on private networks.</li></ol></div>
+<div class="side friend"><h3><svg viewBox="-17 -52 34 52" aria-hidden="true"><use href="#pin" fill-rule="evenodd"/></svg>The friend</h3>
+<ol class="nums"><li>Start your VPN, if you use one.</li><li>Choose <strong>I’m joining a friend</strong>.</li><li>Fill in the host’s address, the same password and your own name.</li><li>Wait until the host has clicked Play, then click <strong>Test</strong>.</li><li>Click <strong>Play</strong>.</li></ol></div>
+</div>
+<p class="after">The first time, you both choose <strong>New Game</strong>. Later you both continue your co-op save. In the world you see “Coop: connected”, and a little later you see each other.</p>
+<p class="after soft">Never post your address or password in public. If you stream, cover the address on your screen.</p>
+</div>
+</section>
+
+<section class="part" id="first" aria-labelledby="h-first">
+<header><h2 id="h-first">Good to know in the game</h2></header>
+<div>
+<dl class="rows">
+<div><dt>Go to your friend</dt><dd>Hold the left stick in for 1.5 seconds. Your friend has to agree.</dd></div>
+<div><dt>Ask them to come</dt><dd>Hold the right stick in for 1.5 seconds.</dd></div>
+<div><dt>Answer a question</dt><dd>Hold the left stick for yes or the right stick for no.</dd></div>
+<div><dt>Give an item</dt><dd>Press A on it in your bag and choose Give to.</dd></div>
+<div><dt>Stop playing</dt><dd>Save first. When the host is gone, the friend’s game waits five minutes, saves and closes.</dd></div>
+<div><dt>Update</dt><dd>The launcher tells you when there is a new version. Update together, because two different versions can’t connect.</dd></div>
+</dl>
+<p class="after"><strong>Make a backup now and then.</strong> The mod is young, so expect bugs. <a href="https://github.com/wesssaa/botw-switch-coop#your-saves-and-backups">How to back up your co-op save</a></p>
+<p class="after">Stuck? <a href="troubleshooting.html">Find your problem</a>, or read the <a href="faq.html">questions people ask</a>.</p>
+</div>
+</section>
+
+</main>
+
+<div class="end"><div class="wrap"><h2>Got everything ready?</h2><a class="button" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download the launcher</a></div></div>
+
+<footer class="foot wrap">
+<ul>
+<li><a href="./">Home</a></li>
+<li><a href="setup-guide.html" aria-current="page">Setup guide</a></li>
+<li><a href="troubleshooting.html">Troubleshooting</a></li>
+<li><a href="faq.html">FAQ</a></li>
+<li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Privacy</a></li>
+<li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/DISCLAIMER.md">Disclaimer</a></li>
+</ul>
+<p>Made by <a rel="me" href="https://github.com/wesssaa">wesssaa on GitHub</a>.</p>
+<p>This is an unofficial fan project. It is not made, approved or supported by Nintendo or the Ryujinx team. The Legend of Zelda and Breath of the Wild are trademarks of Nintendo. Based on <a href="https://github.com/dorianskyfr/BOTW-COOP-mod">BOTW-COOP-mod by dorianskyfr</a>. The map on this page is computer-made and is not from the game.</p>
+</footer>
+<script>
+// Telefoon : lange stukken worden regels die je open tikt. Op een breed scherm gebeurt dit niet
+const phone = matchMedia("(max-width: 47.99rem)");
+function fold() {
+  if (!phone.matches || document.querySelector(".vouw")) return;
+  const items = [[".answers > .qa", "h3"], [".fit > li", "strong"], [".rows.vouwt > div", "dt"], [".compare tbody > tr", "th"]];
+  for (const [box, head] of items) for (const el of document.querySelectorAll(box)) {
+    const h = el.querySelector(head);
+    if (h.querySelector("a")) continue;
+    const b = document.createElement("button"), t = document.createElement("span");
+    b.type = "button"; b.className = "vouw"; b.setAttribute("aria-expanded", "false");
+    t.append(...h.childNodes); b.append(t); h.append(b);
+    if (head === "th") for (const td of el.querySelectorAll('[data-l="What it runs on"], [data-l="Players"]')) td.classList.add("blijft");
+    el.classList.add("open-dicht");
+    b.onclick = () => b.setAttribute("aria-expanded", el.classList.toggle("open"));
+  }
+}
+function toHash() {
+  const el = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+  const b = el && el.matches(".qa > h3") && el.querySelector(".vouw");
+  if (b && b.getAttribute("aria-expanded") === "false") { b.click(); el.scrollIntoView(); }
+}
+fold(); toHash();
+phone.addEventListener("change", fold);
+addEventListener("hashchange", toHash);
+// Onderdelen komen zacht in beeld ; zonder IntersectionObserver of script staat alles er meteen
+if ("IntersectionObserver" in window) {
+  const seen = new IntersectionObserver(list => {
+    for (const e of list) if (e.isIntersecting) { e.target.classList.add("seen"); seen.unobserve(e.target); }
+  }, { rootMargin: "0px 0px -8% 0px" });
+  for (const el of document.querySelectorAll(".part > header, .rows > div, .fit > li, .steps > li, .side, .shot, .controls, .each > h3, .answers > .qa, .fits > h3, .after, details, .end h2")) {
+    el.classList.add("in"); seen.observe(el);
+  }
+  document.documentElement.classList.add("js");
+}
+</script>
+</body>
+</html>

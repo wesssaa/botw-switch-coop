@@ -119,6 +119,27 @@ details[open] summary::after { content: "\2212"; }
 summary:hover { color: var(--friend); }
 details p { max-width: 40rem; padding-bottom: 1.25rem; color: var(--soft); }
 
+/* ---- handleiding, problemen en vragen ---- */
+.steps.long { grid-template-columns: minmax(0, 1fr); }
+.steps.long p { max-width: 40rem; margin-top: .3rem; }
+.sub { margin-top: 2rem; }
+.sub + p { margin-top: .4rem; }
+.nums { counter-reset: n; max-width: 40rem; margin-top: .75rem; }
+.nums li { counter-increment: n; position: relative; padding: .35rem 0 .35rem 1.9rem; }
+.nums li::before { content: counter(n) "."; position: absolute; left: 0; font-weight: 600; color: var(--friend); }
+.side .nums { max-width: none; }
+.ticks { max-width: 40rem; margin-top: .75rem; }
+.ticks li { position: relative; padding: .35rem 0 .35rem 1.9rem; }
+.ticks li::before { content: ""; position: absolute; left: .3rem; top: 1rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--friend); }
+.warn { max-width: 42rem; margin-top: 2.5rem; padding: 1rem 1.25rem; border-left: 4px solid var(--friend); background: var(--panel); }
+.toc { columns: 2; column-gap: 2.5rem; }
+.toc li { break-inside: avoid; padding-block: .4rem; }
+.answers .rows { margin-top: 1rem; }
+.answers .nums + p, .answers .ticks + p, .answers .rows + p { margin-top: 1rem; }
+code { white-space: nowrap; }
+.cmd { white-space: normal; }
+@media (max-width: 47.99rem) { .toc { columns: 1; } .toc li { padding: 0; border-top: 1px solid var(--line); } .toc a { display: flex; align-items: center; min-height: 2.9rem; } }
+
 /* ---- slot ---- */
 .end { position: relative; isolation: isolate; margin-top: calc(var(--gap) / 2); }
 .end::before { content: ""; position: absolute; inset: 0; z-index: -2; background: url("map-end.webp") center / cover; }
@@ -290,6 +311,10 @@ details p { max-width: 40rem; padding-bottom: 1.25rem; color: var(--soft); }
   .compare .open > td[data-l="Source"] { display: block; }
   .compare td[data-l="Source"] a { display: inline-flex; align-items: center; min-height: 2.75rem; margin-right: 1.25rem; }
   .compare td[data-l="Source"] br { display: none; }
+
+  .rows dt > a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+  #find { display: none; }   /* de uitklapbare regels zijn hier zelf het overzicht */
+  #find + .part { border-top: 0; }
 
   /* onderkant */
   .end .wrap { padding-block: 3.5rem 2.5rem; }

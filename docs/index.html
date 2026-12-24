@@ -22,7 +22,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
-<script type="application/ld+json">[{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "BotW Switch Co-op", "alternateName": ["Zelda Breath of the Wild online multiplayer mod", "BotW multiplayer mod for Switch"], "description": "Play Zelda: Breath of the Wild (BotW) in online multiplayer. A free two-player co-op mod for the Switch version, on the Ryujinx emulator for Windows.", "url": "https://wesssaa.github.io/botw-switch-coop/", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "applicationCategory": "GameApplication", "operatingSystem": "Windows 10, Windows 11", "downloadUrl": "https://github.com/wesssaa/botw-switch-coop/releases/latest", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}}, {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Does Zelda: Breath of the Wild have online multiplayer?", "acceptedAnswer": {"@type": "Answer", "text": "Not by itself. The game is made for one player. This free mod adds online co-op for two players to the Switch version, and you play it on a PC with the Ryujinx emulator."}}, {"@type": "Question", "name": "Is this the Cemu multiplayer mod from the news?", "acceptedAnswer": {"@type": "Answer", "text": "No. That is a different project for the Wii U version of the game. This one is for the Switch version, and the two can’t play together. Compare the multiplayer mods"}}, {"@type": "Question", "name": "Does it have split screen?", "acceptedAnswer": {"@type": "Answer", "text": "No, this mod has no split screen. You each play on your own PC. Our comparison lists the mods that do have it."}}, {"@type": "Question", "name": "Does it work on a real Switch?", "acceptedAnswer": {"@type": "Answer", "text": "No. It is made for an emulator on a PC, and isn’t tested or supported on a console."}}, {"@type": "Question", "name": "Can I use another emulator, or play on Linux or a Mac?", "acceptedAnswer": {"@type": "Answer", "text": "Ryujinx on Windows is the only one we play on. This list shows what else might work."}}, {"@type": "Question", "name": "Can we play with three or more?", "acceptedAnswer": {"@type": "Answer", "text": "No, two players is the maximum."}}, {"@type": "Question", "name": "Do we both need the game?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Each player needs their own legal copy, dumped by themselves."}}, {"@type": "Question", "name": "Is there voice chat?", "acceptedAnswer": {"@type": "Answer", "text": "Not in the mod. Use any voice app you like."}}, {"@type": "Question", "name": "What happens to my own Zelda save?", "acceptedAnswer": {"@type": "Answer", "text": "Create a separate co-op profile, as the launcher recommends, and your own game stays where it is. If you pick a profile that already has a Zelda game, co-op starts from a copy and shares its progress with your friend."}}, {"@type": "Question", "name": "Windows warns me about the launcher. Why?", "acceptedAnswer": {"@type": "Answer", "text": "The launcher is new and has no paid digital signature. Leave your protection on, download it only from our GitHub page, and check the file first."}}, {"@type": "Question", "name": "Is it safe?", "acceptedAnswer": {"@type": "Answer", "text": "The source code is public, and the launcher checks what it downloads. Still, nobody can promise that software has no mistakes. Download it only from our GitHub page."}}, {"@type": "Question", "name": "What can my friend see about me?", "acceptedAnswer": {"@type": "Answer", "text": "Your player name and what you do in the game. The host can also see the friend’s network address. There is no account and no tracking. Read about privacy"}}, {"@type": "Question", "name": "Can you send me the game or the keys?", "acceptedAnswer": {"@type": "Answer", "text": "No. We do not support piracy. You need your own copy of the game, dumped by yourself, and your own keys. Please don’t ask for these files or share links to them in our issues. Such posts will be removed."}}, {"@type": "Question", "name": "Is it legal?", "acceptedAnswer": {"@type": "Answer", "text": "The mod contains no game files or keys, and you need your own copy of the game. Laws about emulators and dumping games differ per country, so check your own. This is not legal advice."}}, {"@type": "Question", "name": "Does it cost anything?", "acceptedAnswer": {"@type": "Answer", "text": "No. The mod is free and the source code is public."}}, {"@type": "Question", "name": "How do I remove it?", "acceptedAnswer": {"@type": "Answer", "text": "In the launcher, open Settings > Other and click Uninstall. Then delete the launcher’s folder. Its working files stay in %LOCALAPPDATA%\\BotwCoop. You can delete that folder too, but on the host’s PC it also contains your shared progress."}}]}]</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "BotW Switch Co-op", "alternateName": ["Zelda Breath of the Wild online multiplayer mod", "BotW multiplayer mod for Switch"], "description": "Play Zelda: Breath of the Wild (BotW) in online multiplayer. A free two-player co-op mod for the Switch version, on the Ryujinx emulator for Windows.", "url": "https://wesssaa.github.io/botw-switch-coop/", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "applicationCategory": "GameApplication", "operatingSystem": "Windows 10, Windows 11", "downloadUrl": "https://github.com/wesssaa/botw-switch-coop/releases/latest", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -37,6 +37,9 @@
 <button class="menuknop" type="button" popovertarget="menu">Menu</button>
 <ul id="menu" popover>
 <li><a href="./" aria-current="page">Home</a></li>
+<li><a href="setup-guide.html">Setup guide</a></li>
+<li><a href="troubleshooting.html">Troubleshooting</a></li>
+<li><a href="faq.html">FAQ</a></li>
 <li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
 </ul>
@@ -118,7 +121,7 @@
 <div class="side friend"><h3><svg viewBox="-17 -52 34 52" aria-hidden="true"><use href="#pin" fill-rule="evenodd"/></svg>The friend</h3>
 <ol><li>Choose I’m joining a friend.</li><li>Fill in the address and the password.</li><li>Click Play once the host has started.</li></ol></div>
 </div>
-<p class="after soft">The first time, you both choose New Game. A little later you see each other in the world. <a href="https://github.com/wesssaa/botw-switch-coop#installing-step-by-step">Read the full guide</a></p>
+<p class="after soft">The first time, you both choose New Game. A little later you see each other in the world. <a href="setup-guide.html">Read the setup guide</a></p>
 </div>
 </div>
 </section>
@@ -171,22 +174,14 @@
 <section class="part" id="questions" aria-labelledby="h-questions">
 <header><h2 id="h-questions">Questions</h2></header>
 <div>
-<details><summary>Does Zelda: Breath of the Wild have online multiplayer?</summary><p>Not by itself. The game is made for one player. This free mod adds online co-op for two players to the Switch version, and you play it on a PC with the Ryujinx emulator.</p></details>
-<details><summary>Is this the Cemu multiplayer mod from the news?</summary><p>No. That is a different project for the Wii U version of the game. This one is for the Switch version, and the two can’t play together. <a href="botw-multiplayer-switch.html">Compare the multiplayer mods</a></p></details>
-<details><summary>Does it have split screen?</summary><p>No, this mod has no split screen. You each play on your own PC. <a href="botw-multiplayer-switch.html#compare">Our comparison</a> lists the mods that do have it.</p></details>
-<details><summary>Does it work on a real Switch?</summary><p>No. It is made for an emulator on a PC, and isn’t tested or supported on a console.</p></details>
-<details><summary>Can I use another emulator, or play on Linux or a Mac?</summary><p>Ryujinx on Windows is the only one we play on. <a href="#works">This list</a> shows what else might work.</p></details>
 <details><summary>Can we play with three or more?</summary><p>No, two players is the maximum.</p></details>
+<details><summary>Does it work on a real Switch?</summary><p>No. It is made for an emulator on a PC.</p></details>
+<details><summary>Is this the Cemu multiplayer mod from the news?</summary><p>No. That is a different project for the Wii U version, and the two can’t play together. <a href="botw-multiplayer-switch.html">Compare the multiplayer mods</a></p></details>
 <details><summary>Do we both need the game?</summary><p>Yes. Each player needs their own legal copy, dumped by themselves.</p></details>
-<details><summary>Is there voice chat?</summary><p>Not in the mod. Use any voice app you like.</p></details>
-<details><summary>What happens to my own Zelda save?</summary><p>Create a separate co-op profile, as the launcher recommends, and your own game stays where it is. If you pick a profile that already has a Zelda game, co-op starts from a copy and shares its progress with your friend.</p></details>
-<details><summary>Windows warns me about the launcher. Why?</summary><p>The launcher is new and has no paid digital signature. Leave your protection on, download it only from our GitHub page, and <a href="https://github.com/wesssaa/botw-switch-coop#windows-protected-your-pc">check the file first</a>.</p></details>
-<details><summary>Is it safe?</summary><p>The source code is public, and the launcher checks what it downloads. Still, nobody can promise that software has no mistakes. Download it only from our GitHub page.</p></details>
-<details><summary>What can my friend see about me?</summary><p>Your player name and what you do in the game. The host can also see the friend’s network address. There is no account and no tracking. <a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Read about privacy</a></p></details>
-<details><summary>Can you send me the game or the keys?</summary><p>No. We do not support piracy. You need your own copy of the game, dumped by yourself, and your own keys. Please don’t ask for these files or share links to them in our issues. Such posts will be removed.</p></details>
-<details><summary>Is it legal?</summary><p>The mod contains no game files or keys, and you need your own copy of the game. Laws about emulators and dumping games differ per country, so check your own. This is not legal advice.</p></details>
-<details><summary>Does it cost anything?</summary><p>No. The mod is free and the source code is public.</p></details>
-<details><summary>How do I remove it?</summary><p>In the launcher, open Settings &gt; Other and click Uninstall. Then delete the launcher’s folder. Its working files stay in <code>%LOCALAPPDATA%\BotwCoop</code>. You can delete that folder too, but on the host’s PC it also contains your shared progress.</p></details>
+<details><summary>What happens to my own Zelda save?</summary><p>Create a separate co-op profile, as the launcher recommends, and your own game stays where it is.</p></details>
+<details><summary>Windows warns me about the launcher. Why?</summary><p>It is new and has no paid digital signature. <a href="troubleshooting.html#smartscreen">Check the file first</a></p></details>
+<p class="after"><a href="faq.html">Read all questions and answers</a></p>
+<p class="soft">Something not working? <a href="troubleshooting.html">Go to troubleshooting</a></p>
 </div>
 </section>
 
@@ -197,9 +192,11 @@
 <footer class="foot wrap">
 <ul>
 <li><a href="./" aria-current="page">Home</a></li>
+<li><a href="setup-guide.html">Setup guide</a></li>
+<li><a href="troubleshooting.html">Troubleshooting</a></li>
+<li><a href="faq.html">FAQ</a></li>
 <li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
-<li><a href="https://github.com/wesssaa/botw-switch-coop#readme">Full guide</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Privacy</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/DISCLAIMER.md">Disclaimer</a></li>
