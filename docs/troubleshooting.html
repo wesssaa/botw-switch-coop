@@ -20,7 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "BotW co-op troubleshooting: can’t connect or won’t start", "description": "Fix problems with the Breath of the Wild co-op mod on Ryujinx: a friend who can’t connect, a game that won’t start or stops, and messages like version mismatch.", "url": "https://wesssaa.github.io/botw-switch-coop/troubleshooting.html", "mainEntityOfPage": "https://wesssaa.github.io/botw-switch-coop/troubleshooting.html", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "datePublished": "2026-12-24", "dateModified": "2026-12-24", "inLanguage": "en", "author": {"@type": "Organization", "name": "BotW Switch Co-op", "url": "https://wesssaa.github.io/botw-switch-coop/"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "BotW co-op troubleshooting: can’t connect or won’t start", "description": "Fix problems with the Breath of the Wild co-op mod on Ryujinx: a friend who can’t connect, a game that won’t start or stops, and messages like version mismatch.", "url": "https://wesssaa.github.io/botw-switch-coop/troubleshooting.html", "mainEntityOfPage": "https://wesssaa.github.io/botw-switch-coop/troubleshooting.html", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "datePublished": "2026-12-24", "dateModified": "2026-12-25", "inLanguage": "en", "author": {"@type": "Organization", "name": "BotW Switch Co-op", "url": "https://wesssaa.github.io/botw-switch-coop/"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -32,6 +32,7 @@
 <div class="hero">
 <nav class="bar wrap" aria-label="Main">
 <a class="name" href="./"><img src="icon.svg" alt="" width="32" height="32">BotW Switch Co-op</a>
+<a class="laadknop" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download</a>
 <button class="menuknop" type="button" popovertarget="menu">Menu</button>
 <ul id="menu" popover>
 <li><a href="./">Home</a></li>
@@ -39,7 +40,9 @@
 <li><a href="troubleshooting.html" aria-current="page">Troubleshooting</a></li>
 <li><a href="faq.html">FAQ</a></li>
 <li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="versions.html">What’s new</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+<li class="alleen-klein"><a href="zelda-samen-spelen.html" lang="nl" hreflang="nl">Nederlands</a></li>
 </ul>
 </nav>
 <svg class="pins" viewBox="0 0 480 330" aria-hidden="true" focusable="false">
@@ -194,7 +197,9 @@
 <li><a href="troubleshooting.html" aria-current="page">Troubleshooting</a></li>
 <li><a href="faq.html">FAQ</a></li>
 <li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="versions.html">What’s new</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+<li><a href="zelda-samen-spelen.html" lang="nl" hreflang="nl">Nederlands</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Privacy</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/DISCLAIMER.md">Disclaimer</a></li>
@@ -221,6 +226,7 @@ function fold() {
 }
 function toHash() {
   const el = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+  if (el && el.closest("details")) { el.closest("details").open = true; el.scrollIntoView(); }
   const b = el && el.matches(".qa > h3") && el.querySelector(".vouw");
   if (b && b.getAttribute("aria-expanded") === "false") { b.click(); el.scrollIntoView(); }
 }

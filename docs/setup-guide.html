@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How to play BotW co-op on Ryujinx: setup guide</title>
+<title>How to play BotW co-op on Ryujinx: multiplayer setup guide</title>
 <meta name="claude:search" content="Setup guide of BotW Switch Co-op: what both players need, installing with the launcher, connecting with Radmin VPN or a home network, and starting as host or friend. Dark green, same style as the landing page.">
-<meta name="description" content="Set up two-player online co-op for Zelda: Breath of the Wild on Ryujinx, step by step: install the launcher, connect with Radmin VPN and start playing.">
+<meta name="description" content="Set up two-player online multiplayer for Zelda: Breath of the Wild on Ryujinx, step by step: install the co-op mod, connect with Radmin VPN and start playing.">
 <link rel="canonical" href="https://wesssaa.github.io/botw-switch-coop/setup-guide.html">
 <meta name="theme-color" content="#18221d">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="BotW Switch Co-op">
-<meta property="og:title" content="How to play BotW co-op on Ryujinx: setup guide">
-<meta property="og:description" content="Set up two-player online co-op for Zelda: Breath of the Wild on Ryujinx, step by step: install the launcher, connect with Radmin VPN and start playing.">
+<meta property="og:title" content="How to play BotW co-op on Ryujinx: multiplayer setup guide">
+<meta property="og:description" content="Set up two-player online multiplayer for Zelda: Breath of the Wild on Ryujinx, step by step: install the co-op mod, connect with Radmin VPN and start playing.">
 <meta property="og:url" content="https://wesssaa.github.io/botw-switch-coop/setup-guide.html">
 <meta property="og:image" content="https://wesssaa.github.io/botw-switch-coop/share.png">
 <meta property="og:image:width" content="1200">
@@ -20,7 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "How to play BotW co-op on Ryujinx: setup guide", "description": "Set up two-player online co-op for Zelda: Breath of the Wild on Ryujinx, step by step: install the launcher, connect with Radmin VPN and start playing.", "url": "https://wesssaa.github.io/botw-switch-coop/setup-guide.html", "mainEntityOfPage": "https://wesssaa.github.io/botw-switch-coop/setup-guide.html", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "datePublished": "2026-12-24", "dateModified": "2026-12-24", "inLanguage": "en", "author": {"@type": "Organization", "name": "BotW Switch Co-op", "url": "https://wesssaa.github.io/botw-switch-coop/"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "How to play BotW co-op on Ryujinx: multiplayer setup guide", "description": "Set up two-player online multiplayer for Zelda: Breath of the Wild on Ryujinx, step by step: install the co-op mod, connect with Radmin VPN and start playing.", "url": "https://wesssaa.github.io/botw-switch-coop/setup-guide.html", "mainEntityOfPage": "https://wesssaa.github.io/botw-switch-coop/setup-guide.html", "image": "https://wesssaa.github.io/botw-switch-coop/share.png", "datePublished": "2026-12-24", "dateModified": "2026-12-25", "inLanguage": "en", "author": {"@type": "Organization", "name": "BotW Switch Co-op", "url": "https://wesssaa.github.io/botw-switch-coop/"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -32,6 +32,7 @@
 <div class="hero">
 <nav class="bar wrap" aria-label="Main">
 <a class="name" href="./"><img src="icon.svg" alt="" width="32" height="32">BotW Switch Co-op</a>
+<a class="laadknop" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download</a>
 <button class="menuknop" type="button" popovertarget="menu">Menu</button>
 <ul id="menu" popover>
 <li><a href="./">Home</a></li>
@@ -39,7 +40,9 @@
 <li><a href="troubleshooting.html">Troubleshooting</a></li>
 <li><a href="faq.html">FAQ</a></li>
 <li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="versions.html">What’s new</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+<li class="alleen-klein"><a href="zelda-samen-spelen.html" lang="nl" hreflang="nl">Nederlands</a></li>
 </ul>
 </nav>
 <svg class="pins" viewBox="0 0 480 330" aria-hidden="true" focusable="false">
@@ -51,16 +54,26 @@
 <text x="110" y="283">You</text><text x="385" y="151">Your friend</text>
 </svg>
 <header class="intro wrap">
-<h1>How to set up Breath of the Wild co-op</h1>
-<p>From a working game in Ryujinx to walking through Hyrule together. You both install the mod once, one of you hosts, and the other joins.</p>
+<h1>How to play Breath of the Wild co-op on Ryujinx</h1>
+<p>BotW multiplayer on Ryujinx works with a mod. This guide takes you from a working game to walking through Hyrule together. You both install the mod once, one of you hosts, and the other joins.</p>
 <div class="go">
 <a class="button" href="https://github.com/wesssaa/botw-switch-coop/releases/latest">Download the launcher</a>
 <a href="#before">Start the guide</a>
 </div>
+<p class="note alleen-klein">On a phone or tablet? You install it on a Windows PC, so open this page there.</p>
 </header>
 </div>
 
 <main id="main" class="wrap">
+
+<nav class="inhoud" aria-labelledby="h-inhoud"><h2 id="h-inhoud">On this page</h2>
+<ul>
+<li><a href="#before">Before you start</a></li>
+<li><a href="#install">Install the mod</a></li>
+<li><a href="#connect">Connect</a></li>
+<li><a href="#play">Start playing</a></li>
+<li><a href="#first">In the game</a></li>
+</ul></nav>
 
 <section class="part" id="before" aria-labelledby="h-before">
 <header><h2 id="h-before">Before you start</h2></header>
@@ -154,7 +167,9 @@
 <li><a href="troubleshooting.html">Troubleshooting</a></li>
 <li><a href="faq.html">FAQ</a></li>
 <li><a href="botw-multiplayer-switch.html">Compare mods</a></li>
+<li><a href="versions.html">What’s new</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop">GitHub</a></li>
+<li><a href="zelda-samen-spelen.html" lang="nl" hreflang="nl">Nederlands</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/issues">Report a problem</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/PRIVACY.md">Privacy</a></li>
 <li><a href="https://github.com/wesssaa/botw-switch-coop/blob/main/DISCLAIMER.md">Disclaimer</a></li>
@@ -181,6 +196,7 @@ function fold() {
 }
 function toHash() {
   const el = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+  if (el && el.closest("details")) { el.closest("details").open = true; el.scrollIntoView(); }
   const b = el && el.matches(".qa > h3") && el.querySelector(".vouw");
   if (b && b.getAttribute("aria-expanded") === "false") { b.click(); el.scrollIntoView(); }
 }
