@@ -5,6 +5,7 @@
 #include "game.hpp"
 #include "give_count.hpp"
 #include "net_probe.hpp"
+#include "players.hpp"
 #include "session.hpp"
 #include "transfers.hpp"
 
@@ -82,7 +83,7 @@ namespace coop::menu_give {
         }
 
         bool HasPartner() {
-            return coop::session::g_Remote.Id() != 0;
+            return coop::session::g_Remote.Id() != 0 || coop::players::Many();
         }
 
         /* ---- Inventarisscherm ---- */
@@ -110,8 +111,8 @@ namespace coop::menu_give {
             reinterpret_cast<void (*)()>(Base() + FillEnd)();
         }
 
-        void Push(const coop::game::PouchEntry& item, int count) {
-            if (!coop::transfers::PushMenuPick({ item, count }))
+        void Push(const coop::game::PouchEntry& item, int count, int to) {
+            if (!coop::transfers::PushMenuPick({ item, count, to }))
                 Logging.Log("[botw-coop] geven in het menu : wachtrij vol, %s niet aangeboden", item.m_Name);
         }
 
@@ -166,6 +167,8 @@ namespace coop::menu_give {
 
         /* De knop is smal (ongeveer 16 tekens) : lange bijnaam zonder "geven", en zo nodig afgekapt. */
         int ButtonLabel(char16_t (&out)[24]) {
+            if (coop::players::Many())
+                return ToUtf16(Tr("Geven aan...", "Give to..."), out, 24);
             const auto name = coop::net_probe::Name(coop::session::g_Remote.Id());
             char16_t name16[24];
             const int length = ToUtf16(name.c, name16, 13);
@@ -232,6 +235,22 @@ namespace coop::menu_give {
         std::atomic<bool> s_StickTaken { false };
         int s_ShownValue = 0, s_ShownMax = 0;
 
+        /* Met drie of vier spelers eerst "< P3 Naam >" : s_Value is dan de plaats in s_Who. */
+        std::atomic<bool> s_Choosing { false };
+        int s_Who[coop::players::Max] = {};
+        int s_To = 0;
+
+        /* Iedereen op volgorde van nummer ; geeft het aantal terug. */
+        int ListPlayers() {
+            int n = 0;
+            for (int id = coop::players::g_Table.Next(0); id != 0 && n < coop::players::Max; id = coop::players::g_Table.Next(id)) {
+                if (n > 0 && id == s_Who[0])
+                    break;
+                s_Who[n++] = id;
+            }
+            return n;
+        }
+
         /* Hoeveel er van het gekozen voorwerp weg kan ; 0 : het gaat niet (meer). */
         int Limit(coop::game::PouchEntry& entry) {
             return HasPartner() && coop::game::ReadPouchItem(s_WindowItem, entry) && coop::transfers::WhyNotGive(entry) == nullptr
@@ -259,9 +278,12 @@ namespace coop::menu_give {
                 Virtual<const char*>(window, 0x210, value > s_ShownValue ? "mc_ShopCountUp" : "mc_ShopCountDown");
             s_ShownValue = value;
             s_ShownMax = max;
-            char text[24];
+            char text[64];
             char16_t label[24];
-            std::snprintf(text, sizeof(text), "< %d / %d >", value, max);
+            if (s_Choosing.load(std::memory_order_relaxed))
+                std::snprintf(text, sizeof(text), "< %s >", coop::net_probe::ShortName(s_Who[value - 1], 12).c);
+            else
+                std::snprintf(text, sizeof(text), "< %d / %d >", value, max);
             SetLine(window, s_Button, label, ToUtf16(text, label, 24));
         }
 
@@ -282,18 +304,24 @@ namespace coop::menu_give {
                     return;   /* A is net ingedrukt */
                 coop::game::PouchEntry entry;
                 const int limit = Limit(entry);
-                if (limit < 1) {   /* vriend weg, of het voorwerp is op : menu dicht, zoals met B */
+                const bool choosing = s_Choosing.load(std::memory_order_relaxed);
+                /* De gekozen speler, of een uit de rij, viel weg. */
+                bool gone = !choosing && !coop::net_probe::Online(s_To);
+                for (int i = 0; choosing && i < max; i++)
+                    gone |= !coop::net_probe::Online(s_Who[i]);
+                if (limit < 1 || gone) {   /* vriend weg, of het voorwerp is op : menu dicht, zoals met B */
                     s_Max.store(0, std::memory_order_relaxed);
                     reinterpret_cast<bool (*)(std::uintptr_t, bool)>(Base() + PressButton)(Button(self, 0), false);
                     return;
                 }
                 if (back) {
                     s_Max.store(0, std::memory_order_relaxed);
+                    s_Choosing.store(false, std::memory_order_relaxed);
                     SetGiveLine(self, s_Button);
                     Virtual<const char*>(self, 0x210, "mc_Cancel");
                     return;
                 }
-                if (limit != max)
+                if (!choosing && limit != max)
                     CountFrom(s_Value.load(std::memory_order_relaxed), limit);
                 ShowCount(self);
             }
@@ -332,6 +360,7 @@ namespace coop::menu_give {
                 if (known && s_Window == self && s_Button > 1)
                     SetVisible(Button(self, s_Button), false);
                 s_Max.store(0, std::memory_order_relaxed);
+                s_Choosing.store(false, std::memory_order_relaxed);
                 s_Window = 0;
                 s_Button = 0;
                 Orig(self, mode, unknown, item);
@@ -348,17 +377,36 @@ namespace coop::menu_give {
                 if (button == Button(self, s_Button)) {
                     coop::game::PouchEntry entry;
                     const int limit = Limit(entry);
-                    if (max == 0 && limit > 1) {
+                    const bool chosen = max != 0 && s_Choosing.exchange(false, std::memory_order_relaxed);
+                    if (chosen)
+                        s_To = s_Who[s_Value.load(std::memory_order_relaxed) - 1];
+                    else if (max == 0 && limit > 0) {
+                        const int players = coop::players::Many() ? ListPlayers() : 0;
+                        s_To = coop::session::g_Remote.Id();
+                        if (players > 1) {
+                            int at = 1;   /* de maat eerst : meestal staat die naast je */
+                            for (int i = 0; i < players; i++)
+                                if (s_Who[i] == s_To)
+                                    at = i + 1;
+                            s_ShownMax = 0;
+                            s_Choosing.store(true, std::memory_order_relaxed);
+                            CountFrom(at, players);
+                            ShowCount(self);
+                            *InputFlags(self) |= 2;
+                            return;
+                        }
+                    }
+                    if ((max == 0 || chosen) && limit > 1) {
                         s_ShownMax = 0;
                         CountFrom(1, limit);
                         ShowCount(self);
                         *InputFlags(self) |= 2;   /* het menu blijft open */
                         return;
                     }
-                    const int count = max == 0 ? 1 : s_Value.load(std::memory_order_relaxed);
+                    const int count = max == 0 || chosen ? 1 : s_Value.load(std::memory_order_relaxed);
                     s_Max.store(0, std::memory_order_relaxed);
                     if (limit > 0)
-                        Push(entry, count < limit ? count : limit);
+                        Push(entry, count < limit ? count : limit, s_To);
                     /* Voor het spel is dit "annuleren" : het keuzemenu gaat dicht en er gebeurt verder niets. */
                     return Orig(self, Button(self, 0));
                 }
@@ -404,7 +452,9 @@ namespace coop::menu_give {
     bool HelpText(char* out, std::size_t cap) {
         if (!Counting(coop::clock::NowMs()))
             return false;
-        std::snprintf(out, cap, "%s", Tr("Links/rechts: 1 \xc2\xb7 Omhoog/omlaag: 10 \xc2\xb7 A: geven \xc2\xb7 B: terug",
+        std::snprintf(out, cap, "%s", s_Choosing.load(std::memory_order_relaxed)
+            ? Tr("Links/rechts: aan wie \xc2\xb7 A: kiezen \xc2\xb7 B: terug", "Left/right: to whom \xc2\xb7 A: choose \xc2\xb7 B: back")
+            : Tr("Links/rechts: 1 \xc2\xb7 Omhoog/omlaag: 10 \xc2\xb7 A: geven \xc2\xb7 B: terug",
                                          "Left/right: 1 \xc2\xb7 Up/down: 10 \xc2\xb7 A: give \xc2\xb7 B: back"));
         return true;
     }

@@ -33,22 +33,27 @@ static class ProfileSetup
     /// bis\user wordt alleen gekeken of de map bestaat. Lukt het lezen niet, dan is het antwoord « onbekend ».
     /// </summary>
     public static Zelda HasZeldaSave(string dataDir, string userId)
+        => SaveFolders(dataDir, userId) is { } found ? found.Count > 0 ? Zelda.Yes : Zelda.No : Zelda.Unknown;
+
+    /// <summary>De bestaande mappen in bis\user\save met de Zelda-save van dit profiel; null als de index niet te lezen is.</summary>
+    public static List<string> SaveFolders(string dataDir, string userId)
     {
         try
         {
             var index = Path.Combine(dataDir, "bis", "system", "save", "8000000000000000");
             var files = new[] { "0", "1" }.Select(x => Path.Combine(index, x, "imkvdb.arc")).Where(File.Exists).ToList();
             if (files.Count == 0 || !UInt128.TryParse(userId, System.Globalization.NumberStyles.HexNumber, null, out var user))
-                return Zelda.Unknown;
+                return null;
+            var found = new List<string>();
             foreach (var file in files)
                 foreach (var save in Saves(File.ReadAllBytes(file), user))
-                    if (Directory.Exists(Path.Combine(dataDir, "bis", "user", "save", save.ToString("x16"))))
-                        return Zelda.Yes;
-            return Zelda.No;
+                    if (save.ToString("x16") is var name && !found.Contains(name) && Directory.Exists(Path.Combine(dataDir, "bis", "user", "save", name)))
+                        found.Add(name);
+            return found;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            return Zelda.Unknown;
+            return null;
         }
     }
 

@@ -22,7 +22,7 @@ sealed class PartnerHudPanel : Panel
     readonly Func<int, int> S;
     readonly Action<string> _log;
     readonly List<Line> _lines = new();
-    readonly Font _head = Theme.Display(11.5f), _title = Theme.Font(10f, semibold: true), _what = Theme.Font(9f);
+    Font _head = Theme.Display(11.5f), _title = Theme.Font(10f, semibold: true), _what = Theme.Font(9f);
     // Slepen en typen: niet bij elke stap het bestand opnieuw schrijven.
     readonly System.Windows.Forms.Timer _later = new() { Interval = 300 };
     bool _reading;
@@ -74,7 +74,7 @@ sealed class PartnerHudPanel : Panel
         Head(L.T("Los venstertje over het spel", "Separate window over the game"));
         Switch(L.T("Tonen tijdens het spel", "Show while playing"),
             L.T("Afstand, richting en harten van je vriend. Zet dit aan om de naam, grootte en plek te kiezen.", "Your friend's distance, direction and hearts. Turn this on to choose its name, size and place."),
-            () => _s.EdenPartnerHud, v => { _s.EdenPartnerHud = v; Arrange(); });
+            () => _s.EdenPartnerHud, v => { _s.EdenPartnerHud = v; Anim.Over(this, Arrange); });
         bool Window() => _s.EdenPartnerHud;
         Field(L.T("Naam van je vriend", "Your friend's name"),
             L.T("Leeg: de naam die je vriend zelf koos.", "Empty: the name your friend chose."), 32,
@@ -185,6 +185,17 @@ sealed class PartnerHudPanel : Panel
 
     int _width;
 
+    /// <summary>Alles is groter of kleiner geworden (Theme.Zoom).</summary>
+    public void Rescale()
+    {
+        foreach (var old in new[] { _head, _title, _what })
+            old.Dispose();
+        (_head, _title, _what) = (Theme.Display(11.5f), Theme.Font(10f, semibold: true), Theme.Font(9f));
+        foreach (var combo in Controls.OfType<DarkCombo>())
+            combo.ItemHeight = S(26);
+        Arrange();
+    }
+
     void Arrange()
     {
         if (_lines.Count == 0 || Width < S(300))
@@ -290,9 +301,12 @@ sealed class Toggle : CheckBox
 {
     readonly Func<int, int> S;
     bool _hover;
+    readonly Tint _fill, _edge, _knob, _ink;
+    readonly Glide _at;
 
     public Toggle(Func<int, int> scale)
     {
+        (_fill, _edge, _knob, _ink, _at) = (new(this), new(this), new(this), new(this), new(this, Anim.PageMs));
         S = scale;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AutoSize = false;
@@ -324,17 +338,17 @@ sealed class Toggle : CheckBox
         var alpha = Enabled ? 255 : 110;
         var grey = _hover ? Theme.Muted : Color.FromArgb(0x4A, 0x58, 0x4F);
         using (var path = Theme.Round(new RectangleF(x, y, w, h), h / 2))
-        using (var fill = new SolidBrush(Color.FromArgb(alpha, Checked ? Theme.Sheikah : Theme.Surface2)))
-        using (var edge = new Pen(Color.FromArgb(alpha, Checked ? Theme.Sheikah : grey)))
+        using (var fill = new SolidBrush(_fill.To(Color.FromArgb(alpha, Checked ? Theme.Sheikah : Theme.Surface2))))
+        using (var edge = new Pen(_edge.To(Color.FromArgb(alpha, Checked ? Theme.Sheikah : grey))))
         {
             g.FillPath(fill, path);
             g.DrawPath(edge, path);
         }
         float d = h - S(8);
-        using (var knob = new SolidBrush(Color.FromArgb(alpha, Checked ? Theme.Bg : Theme.Muted)))
-            g.FillEllipse(knob, Checked ? x + w - d - S(4) : x + S(4), y + S(4), d, d);
+        using (var knob = new SolidBrush(_knob.To(Color.FromArgb(alpha, Checked ? Theme.Bg : Theme.Muted))))
+            g.FillEllipse(knob, x + S(4) + (w - d - S(8)) * _at.To(Checked ? 1 : 0), y + S(4), d, d);
         TextRenderer.DrawText(g, Checked ? L.T("Aan", "On") : L.T("Uit", "Off"), Font, new Rectangle(0, 0, (int)x - S(9), Height),
-            Checked && Enabled ? Theme.Text : Theme.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            _ink.To(Checked && Enabled ? Theme.Text : Theme.Muted), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         if (!Focused || !ShowFocusCues)
             return;
         using var focus = new Pen(Theme.Text, S(2) * 0.75f);
@@ -350,12 +364,13 @@ sealed class Slider : Painted
     readonly int _min, _max;
     int _value;
     bool _hover, _drag;
+    readonly Glide _size;
 
     public event Action ValueChanged;
 
     public Slider(Func<int, int> scale, int min, int max)
     {
-        (S, _min, _max, _value) = (scale, min, max, min);
+        (S, _min, _max, _value, _size) = (scale, min, max, min, new(this));
         SetStyle(ControlStyles.Selectable, true);
         TabStop = true;
         Cursor = Cursors.Hand;
@@ -451,7 +466,7 @@ sealed class Slider : Painted
             using var path = Theme.Round(new RectangleF(TrackLeft, mid - thick / 2, at - TrackLeft, thick), thick / 2);
             g.FillPath(brush, path);
         }
-        float r = S(_hover || _drag ? 9 : 8);
+        float r = _size.To(S(_hover || _drag ? 9 : 8));
         g.FillEllipse(brush, at - r, mid - r, 2 * r, 2 * r);
         if (Focused)
         {

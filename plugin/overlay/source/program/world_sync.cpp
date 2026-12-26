@@ -3,6 +3,7 @@
 #include "clock.hpp"
 #include "flags.hpp"
 #include "game.hpp"
+#include "minigame_guard.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -226,6 +227,9 @@ namespace coop::world_sync {
 
     void OnFrame() {
         s_Frames++;
+        /* In een minigame is het hier altijd elf uur (minigame_sky) : tijd, dagen en weer van de server wachten tot erna. */
+        if (coop::minigame_guard::Isolated())
+            return;
 
 #ifdef COOP_TEST_TIME
         TestTimeRequest();

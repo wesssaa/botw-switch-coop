@@ -110,6 +110,35 @@ namespace coop::arrow_rules {
     }
 
     /*
+     * Ontploft een bompijl ? Uit main 1.9.0 : de pijl (main+0x92d998) gaat pas over op ontploffen als zijn chemische vorm in
+     * toestand 4 staat. Daar komt hij alleen via vuur (toestand 2), en natte pijlen krijgen of houden geen vuur
+     * (main+0x10f1184 en main+0x10f0f90) : dan blijft hij als gewone pijl steken. Zo ook in water.
+     */
+    enum BombLook : int { BombUnread = -1, BombLive, BombExploded, BombDud };
+    struct BombShape {
+        std::uint8_t m_State = 0, m_Asked = 0;  /* toestand nu en gevraagd : 0 gewoon, 2 brandt, 4 ontploft */
+        float m_Rain = 0.0f, m_Wet = 0.0f;      /* regen nu, en hoe nat hij al is (0 tot 1) */
+        float m_Water = 0.0f;                   /* hoe diep in water of ander nat */
+        std::uint8_t m_WaterKind = 0;           /* 2 : iets dat vuur niet dooft */
+    };
+    constexpr BombLook LookBomb(const BombShape& s) {
+        if (s.m_State == 4 || s.m_Asked == 4)
+            return BombExploded;
+        const bool lit = s.m_State == 2 || s.m_Asked == 2;
+        return s.m_Wet > 0.75f || s.m_Rain > (lit ? 0.09f : 0.0f) || (s.m_Water > (lit ? 0.3f : 0.2f) && s.m_WaterKind != 2) ? BombDud : BombLive;
+    }
+    /* Na de ontploffing ruimt het spel hem in 16 beelden op. Zagen we die toestand niet, dan telt een droge pijl die zo kort
+       na zijn laatste beweging weg is ook ; een pijl die blijft liggen is niet ontploft. */
+    constexpr std::uint64_t BombGoneMs = 1500;
+    constexpr bool BlastWhenGone(BombLook look, std::uint64_t stillMs) { return look != BombDud && stillMs < BombGoneMs; }
+
+    /* Een inslag zonder ontploffing reist als Impact met snelheid 0 : een echte inslag heeft altijd zijn laatste snelheid, en
+       de server en een oudere mod kijken daar bij een inslag niet naar (die laat hem dan ontploffen, zoals voorheen). */
+    constexpr bool DudImpact(std::uint32_t kind, const float (&velocity)[3]) {
+        return kind == Bomb && velocity[0] == 0.0f && velocity[1] == 0.0f && velocity[2] == 0.0f;
+    }
+
+    /*
      * De weg van de kopie. Onderweg komen er 20 plekken per seconde met een snelheid ; daartussen vliegt hij door en een
      * verschil met de vorige schatting verdwijnt in FixMs. Bij de inslag vliegt hij het laatste stuk nog af.
      */

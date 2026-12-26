@@ -105,7 +105,7 @@ namespace coop::gyro {
         void Scan() {
             for (Tracked& t : s_Tracked)
                 t.m_Seen = false;
-            coop::game::ForEachListedActor(OnScan, nullptr);
+            coop::game::ForEachNamedActor([](const char* name) { return std::strncmp(name, "DungeonRotateTagGyro", 20) == 0; }, OnScan, nullptr);
             for (Tracked& t : s_Tracked)
                 if (t.m_Actor != 0 && !t.m_Seen)
                     t = Tracked {};

@@ -7,9 +7,12 @@
 #include "leftovers.hpp"
 #include "log_budget.hpp"
 #include "player_damage.hpp"
+#include "player_rows.hpp"
+#include "players.hpp"
+#include "pops.hpp"
 #include "pvp.hpp"
-#include "remote_actor.hpp"
 #include "session.hpp"
+#include "test_switch.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -44,15 +47,15 @@ namespace coop::bombs {
             int            m_Failures = 0;
         };
 
-        Copy s_Copies[Slots];
+        Copy s_Copies[CopySlots];
         /* Poignees de creation (relecture Codex et Gemini : la copie etait retrouvee par son nom pres du point de
            creation, et pouvait etre confondue avec notre propre bombe). En memoire statique, hors de Copy : le jeu
            ecrit dedans jusqu'a ce que l'acteur soit pret (game.hpp). */
-        coop::game::ActorHandle s_Handles[Slots];
+        coop::game::ActorHandle s_Handles[CopySlots];
 
-        State         s_LastRemote[Slots];
-        std::uint32_t s_RemoteCount[Slots] = {};
-        std::uint64_t s_RemoteChanged[Slots] = {};
+        State         s_LastRemote[CopySlots];
+        std::uint32_t s_RemoteCount[CopySlots] = {};
+        std::uint64_t s_RemoteChanged[CopySlots] = {};
         std::uint64_t s_Frames = 0;
 
         /* Nos bombes : acteur reconnu et numero annonce (change a chaque nouvelle bombe). */
@@ -64,15 +67,15 @@ namespace coop::bombs {
         constexpr int  ExplodeConfirmScans = 5;
         int            s_ExplodeScans[Slots] = {};
         /* Derniere bombe du partenaire dont l'explosion a ete montree (une seule fois par bombe). */
-        std::uint32_t  s_ShownExplosion[Slots] = {};
+        std::uint32_t  s_ShownExplosion[CopySlots] = {};
         coop::log_budget::Budget s_Logs { 80 };
 
         bool Log() { return s_Logs.Allow(); }
 
         /* De plek komt 10 keer per seconde binnen : elk beeld een tussenstand, anders rolt en vliegt de kopie in stapjes. */
-        coop::horse_follow::Glide s_Glide[Slots];
-        float s_GlideLast[Slots][3] = {};
-        std::uint64_t s_GlideMs[Slots] = {};
+        coop::horse_follow::Glide s_Glide[CopySlots];
+        float s_GlideLast[CopySlots][3] = {};
+        std::uint64_t s_GlideMs[CopySlots] = {};
 
         void PlaceCopy(int s, std::uint64_t now) {
             float at[12], velocity[3] = {};
@@ -98,7 +101,7 @@ namespace coop::bombs {
             std::uintptr_t m_Actor = 0;
             std::uint64_t  m_Since = 0;
         };
-        Dying s_Dying[8];
+        Dying s_Dying[12];
 
         void MarkDying(std::uintptr_t actor) {
             Dying* slot = &s_Dying[0];
@@ -125,7 +128,7 @@ namespace coop::bombs {
             std::uint32_t  m_Blast = 0;         /* blast_rules.hpp */
             bool           m_Hidden = false;    /* bom voor een bompijl */
         };
-        Exploding s_Exploding[4];
+        Exploding s_Exploding[6];
         int s_DetonateLogs = 0;
 
         void CheckExplosions() {
@@ -330,13 +333,14 @@ namespace coop::bombs {
         constexpr float ChainRadius = 10.0f;
         std::uint32_t s_ShieldHits[coop::game::ShieldedBombs] = {};
 
-        /* Plaatsen 0..1 : kopieen, altijd beschermd. Plaatsen 2..3 : onze bommen, alleen zolang er vlakbij een kopie
+        /* Eerst de kopieen, altijd beschermd. Daarna onze bommen, alleen zolang er vlakbij een kopie
            ontploft ; een straal of antiek wapen in onze wereld werkt verder zoals altijd. */
         void UpdateShields() {
-            static_assert(coop::game::ShieldedBombs == 2 * Slots);
+            static_assert(coop::game::ShieldedBombs == CopySlots + Slots);
             std::uintptr_t shielded[coop::game::ShieldedBombs] = {};
-            for (int s = 0; s < Slots; s++) {
+            for (int s = 0; s < CopySlots; s++)
                 shielded[s] = s_Copies[s].m_Actor;
+            for (int s = 0; s < Slots; s++) {
                 if (s_Own[s] == 0 || !coop::game::IsActorListed(s_Own[s]))
                     continue;
                 float own[3];
@@ -348,7 +352,7 @@ namespace coop::bombs {
                     coop::game::GetActorPos(x.m_Actor, at);
                     const float dx = at[0] - own[0], dy = at[1] - own[1], dz = at[2] - own[2];
                     if (dx * dx + dy * dy + dz * dz <= ChainRadius * ChainRadius)
-                        shielded[Slots + s] = s_Own[s];
+                        shielded[CopySlots + s] = s_Own[s];
                 }
             }
             coop::game::SetShieldedBombs(shielded);
@@ -359,8 +363,8 @@ namespace coop::bombs {
                 if (hits == s_ShieldHits[i])
                     continue;
                 if ((s_LastHit[i] == 0 || s_Frames - s_LastHit[i] > 30) && Log())
-                    Logging.Log("[botw-coop] bom : treffer op %s genegeerd, %s", i < Slots ? "de kopie van de partner" : "onze eigen bom",
-                        i < Slots ? "alleen de eigenaar laat hem ontploffen" : "de ontploffing kwam van de bom van de partner");
+                    Logging.Log("[botw-coop] bom : treffer op %s genegeerd, %s", i < CopySlots ? "de kopie van de partner" : "onze eigen bom",
+                        i < CopySlots ? "alleen de eigenaar laat hem ontploffen" : "de ontploffing kwam van de bom van de partner");
                 s_LastHit[i] = s_Frames;
                 s_ShieldHits[i] = hits;
             }
@@ -460,8 +464,9 @@ namespace coop::bombs {
                rendue par sa poignee. On attend la fin de la creation pour le classer (relecture Codex). Une bombe deja
                reconnue comme la notre le reste. */
             const bool known = info.m_Actor == s_Own[s];
-            if (!known && s_Copies[s].m_State == CopyState::Requested)
-                return false;
+            for (int r = 0; r < coop::players::Max; r++)
+                if (!known && s_Copies[r * Slots + s].m_State == CopyState::Requested)
+                    return false;
             if (!known && s == 0)
                 for (const Spare& b : s_Spares)
                     if (b.m_State == CopyState::Requested)
@@ -525,26 +530,35 @@ namespace coop::bombs {
            zijn eigen reactie, maar die komt pas na het netwerk. Zoals bij een zwaard- of pijltreffer speelt de pop de
            klap hier meteen (pvp.cpp) ; de late reactie van de partner wordt dan niet nog eens gespeeld. */
         constexpr float BlastRadius = 4.0f, BlastHeavy = 2.5f;
-        void PredictBlast(const float* mtx) {
-            if (!coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed))
-                return;
+        void PredictBlastOn(int id, const float bomb[3]) {
             float feet[3];
-            if (!coop::remote_actor::PuppetPos(feet))
+            if (!coop::pops::PosOf(id, feet))
                 return;
-            const float bomb[3] = { mtx[3], mtx[7], mtx[11] };
             const float dx = feet[0] - bomb[0], dy = feet[1] + 0.8f - bomb[1], dz = feet[2] - bomb[2];
             const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (d > BlastRadius)
                 return;
-            coop::remote_actor::PredictHitReaction(d <= BlastHeavy ? 2 : 1, bomb, 3500); /* zijn eigen schade-code kan pas na de ontploffing komen */
+            coop::pops::Hit(id, d <= BlastHeavy ? 2 : 1, bomb, 3500); /* zijn eigen schade-code kan pas na de ontploffing komen */
             if (Log())
-                Logging.Log("[botw-coop] bom : ontploft op %.1f m van de partner, pop reageert (%s)", static_cast<double>(d),
+                Logging.Log("[botw-coop] bom : ontploft op %.1f m van J%d, pop reageert (%s)", static_cast<double>(d), id,
                     d <= BlastHeavy ? "neer" : "middel");
+        }
+
+        void PredictBlast(const float* mtx) {
+            if (!coop::pvp::g_FriendlyFire.load(std::memory_order_relaxed))
+                return;
+            const float bomb[3] = { mtx[3], mtx[7], mtx[11] };
+            const int mate = coop::session::g_Remote.Id();
+            PredictBlastOn(mate, bomb);
+            coop::players::Info info;
+            for (int i = 0; coop::players::Many() && i < coop::players::Max; i++)
+                if (coop::players::g_Table.At(i, info) && info.m_Id != mate)
+                    PredictBlastOn(info.m_Id, bomb);
         }
 
         void ScanLocal(std::uint64_t stageRevision) {
             ScanResult r;
-            coop::game::ForEachListedActor(ScanOne, &r);
+            coop::game::ForEachNamedActor([](const char* name) { return std::strncmp(name, "RemoteBomb", 10) == 0; }, ScanOne, &r);
             for (int s = 0; s < Slots; s++) {
 #ifdef COOP_TEST_BOMB_TRACE
                 {
@@ -586,7 +600,8 @@ namespace coop::bombs {
                     if (s_ExplodeScans[s] >= ExplodeConfirmScans) {
                         st.m_Exploded = 1;
                         if (!s_OwnExploded[s] && Log())
-                            Logging.Log("[botw-coop] bom : onze %s nr.%u begint te exploderen", Names[r.m_Kind[s]], s_OwnSerial[s]);
+                            Logging.Log("[botw-coop] bom : onze %s nr.%u begint te exploderen op (%.2f, %.2f, %.2f)", Names[r.m_Kind[s]], s_OwnSerial[s],
+                                static_cast<double>(st.m_Mtx[3]), static_cast<double>(st.m_Mtx[7]), static_cast<double>(st.m_Mtx[11]));
                         if (!s_OwnExploded[s])
                             PredictBlast(st.m_Mtx);
                         s_OwnExploded[s] = true;
@@ -774,6 +789,56 @@ namespace coop::bombs {
     }
 #endif
 
+#ifdef COOP_TEST_KIT
+    namespace {
+        /* Proef : een echte vierkante bom van onszelf, zonder het runemenu, 6 m voor Link (die blijft dan buiten de knal). ScanOne
+           herkent hem als onze eigen bom, dus alles daarna (melden, schade bij de anderen) loopt zoals in het spel. Een ronde bom
+           rolde van de helling weg voordat hij ontplofte. */
+        void RunTestCommand(const coop::game::PlayerState& st) {
+            static coop::game::ActorHandle s_Handle;
+            static std::uintptr_t s_Bomb = 0;
+            static int s_Settle = 0;
+            const int command = coop::test_switch::g_Command.exchange(coop::test_switch::Nothing, std::memory_order_acq_rel);
+            if (command == coop::test_switch::MakeBomb && s_Handle.m_Unit == 0) {
+                float m[12];
+                coop::game::GetActorMtx(st.m_PlayerActor, m);
+                const float at[3] = { m[3] + m[2] * 6.0f, m[7] + 1.0f, m[11] + m[10] * 6.0f };
+                s_Bomb = 0;
+                const bool ok = coop::game::RequestCreateActor("RemoteBombCube", at, s_Handle);
+                Logging.Log("[botw-coop] test : vierkante bom %s op (%.2f, %.2f, %.2f)", ok ? "gevraagd" : "GEWEIGERD", static_cast<double>(at[0]),
+                    static_cast<double>(at[1]), static_cast<double>(at[2]));
+            }
+            if (s_Handle.m_Unit != 0)
+                if (const int status = coop::game::GetHandleStatus(s_Handle); s_Handle.m_Failed || status == 2 || status == 3 || status == 5) {
+                    s_Bomb = status == 2 ? coop::game::ReleaseAndWakeActor(s_Handle) : 0;
+                    s_Handle = coop::game::ActorHandle {};
+                    if (s_Bomb != 0)
+                        coop::leftovers::Forget(s_Bomb);
+                    Logging.Log("[botw-coop] test : vierkante bom %s", s_Bomb != 0 ? "gemaakt" : "niet gemaakt");
+                    s_Settle = s_Bomb != 0 ? 40 : 0;
+                }
+            /* Na het vallen de echte plek melden : daar zet het proefscript de spelers omheen. */
+            if (s_Settle > 0 && --s_Settle == 0 && coop::game::IsActorListed(s_Bomb)) {
+                float m[12];
+                coop::game::GetActorMtx(s_Bomb, m);
+                Logging.Log("[botw-coop] test : vierkante bom ligt op (%.2f, %.2f, %.2f)", static_cast<double>(m[3]), static_cast<double>(m[7]),
+                    static_cast<double>(m[11]));
+            }
+            if (command == coop::test_switch::BlowBomb) {
+                const int rc = s_Bomb != 0 && coop::game::IsActorListed(s_Bomb) ? coop::game::DetonateRemoteBomb(s_Bomb) : -50;
+                Logging.Log("[botw-coop] test : vierkante bom ontsteken (rc=%d)", rc);
+            }
+            if (command == coop::test_switch::EquipBombArrow) {
+                int before = 0, after = 0;
+                bool ok = coop::game::EquipArrow("BombArrow_A");
+                if (!ok)
+                    ok = coop::game::AddInventoryItem("BombArrow_A", 10, before, after) && coop::game::EquipArrow("BombArrow_A");
+                Logging.Log("[botw-coop] test : bompijl %s", ok ? "uitgerust" : "NIET uitgerust");
+            }
+        }
+    }
+#endif
+
     const char* KindName(std::uint32_t kind) { return kind < KindCount ? Names[kind] : nullptr; }
 
     void OnFrame() {
@@ -810,6 +875,9 @@ namespace coop::bombs {
         CheckExplosions();
         UpdateSpares();
         PruneDying();
+#ifdef COOP_TEST_KIT
+        RunTestCommand(st);
+#endif
         if (s_Frames % ScanEvery == 0)
             ScanLocal(stage.m_Revision);
 #ifdef COOP_TEST_BOMB_WATCH
@@ -859,9 +927,8 @@ namespace coop::bombs {
             }
         }
 #endif
-        const auto peerStage = coop::session::g_Remote.ScopeInStage(stage);
-        for (int s = 0; s < Slots; s++)
-            ApplyRemote(s, st.m_Pos, peerStage);
+        for (int s = 0; s < CopySlots; s++)
+            ApplyRemote(s, st.m_Pos, coop::players::RowScope(s / Slots, stage));
         PublishPartnerBombs();
         PublishBlasts();
         UpdateShields();

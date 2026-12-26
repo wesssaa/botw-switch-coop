@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pvp_rules.hpp"
+#include "pvp_swings.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -10,9 +11,10 @@
  * voit donc pas les coups qui le touchent. Ce module les reconnait chez celui qui frappe, avec les valeurs du jeu
  * (botw-coop/combat-stats.txt, lues dans la RomFS du joueur par tools/build_combat_stats.py) :
  *
- * - coup d'arme (sequences Cut* du joueur, anim_state) : partenaire a portee de l'arme equipee (epee 2,2 m, grande
- *   epee 2,7 m, lance 3,3 m), devant Link (tout autour pour l'attaque tournoyante) ; puissance de l'arme + bonus
- *   d'attaque, x2 pour l'attaque tournoyante chargee (CutSF) ;
+ * - slag (reeksen Cut* van Link, anim_state) : alleen in de beelden waarin het wapen in het spel ook raakt, binnen zijn bereik en in
+ *   de hoek die het doorloopt (pvp_swings.hpp), en niet door een muur ; te paard en op de motor alleen aan de kant van de slag. Kracht
+ *   van het wapen + bonus, x2 voor een draaiaanval. Een slag raakt iedereen die erin staat, ieder een keer ;
+ * - aanrijden met paard of motor : alleen hard genoeg (RamPower), en daarna even niet meer ;
  * - fleche (acteurs NormalArrow, FireArrow, ...) : trajectoire entre deux images qui traverse le corps du
  *   partenaire ; puissance de l'arc + bonus, +10 pour une fleche elementaire, 50 pour une fleche bombe ;
  * - objet lance, lache ou projete (magnetisme, Stasis, arme jetee) : objet de notre monde qui entre dans le corps
@@ -22,6 +24,9 @@
  *
  * Les bombes de la tablette ne passent pas par ici : la copie de la bombe explose dans le monde de l'autre et le jeu
  * applique lui-meme ses degats (NOTES 6.04, essai bs3).
+ *
+ * PVPE <element> <zwaarte> gaat vlak voor PVP uit : vuur, ijs of stroom, en hoe hard hij wankelt. Een oudere relay of mod negeert die
+ * regel ; dan is er alleen schade. Zo hoeft PVP zelf niet te veranderen.
  *
  * Celui qui frappe envoie PVP <genre> <attaque> ; celui qui est touche retire max(1, attaque - defense) quarts de
  * coeur, defense = somme des pieces d'armure portees (comme le jeu : un quart de coeur par point, au moins un).
@@ -44,6 +49,9 @@ namespace coop::pvp {
         std::int32_t m_Kind = 0;
         std::int32_t m_Amount = 0;  /* attaque avant defense, en quarts de coeur */
         std::int32_t m_From = 0;    /* recu : joueur qui a frappe */
+        std::int32_t m_To = 0;      /* verstuurd : wie er geraakt is */
+        std::int32_t m_Level = -1;  /* reactie : 0 licht, 1 middel, 2 neer ; -1 onbekend (oudere mod) : volgt uit de schade */
+        std::int32_t m_Element = 0; /* swings::Element */
     };
 
     class Queue {

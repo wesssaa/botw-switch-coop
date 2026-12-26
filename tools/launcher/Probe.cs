@@ -114,25 +114,61 @@ static class Probe
         ApplicationConfiguration.Initialize();
         var suffix = L.En ? "-en" : "";
         StartSplash.RenderForTest(dir);
-        // --scale 1.5 : alleen de vensters over de besturing, getekend als op 150 %.
+        // --scale 1.5 : getekend als op een scherm op 150 %.
         if (Array.IndexOf(args, "--scale") is >= 0 and var at && at + 1 < args.Length)
         {
             var zoom = float.Parse(args[at + 1], System.Globalization.CultureInfo.InvariantCulture);
             using (var g = Graphics.FromHwnd(IntPtr.Zero))
                 Theme.TestZoom = zoom * 96 / g.DpiX;
-            RenderControls(dir, $"-{zoom * 100:F0}{suffix}", v => (int)Math.Round(v * zoom));
-            return 0;
+            suffix = $"-{zoom * 100:F0}{suffix}";
         }
 
         float k = 1f;
-        using (var form = new MainForm(null, Path.Combine(AppContext.BaseDirectory, Setup.LocalModZipName)))
+        // Verzonnen profielen en instellingen: nooit die van deze pc in beeld.
+        var fake = Path.Combine(Path.GetTempPath(), "botwcoop-render-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(fake, "system"));
+        File.WriteAllText(Path.Combine(fake, "system", "Profiles.json"), """{"profiles":[{"user_id":"00000000000000010000000000000000","name":"RyuPlayer"},{"user_id":"00000000000000020000000000000000","name":"Zelda co-op"}],"last_opened":"00000000000000010000000000000000"}""");
+        File.WriteAllText(Path.Combine(fake, "Config.json"), """{"version":73,"res_scale":1,"max_anisotropy":-1,"graphics_backend":"Vulkan","anti_aliasing":"None","scaling_filter":"Bilinear","enable_vsync":true,"vsync_mode":"Switch","enable_shader_cache":true,"enable_ptc":true,"enable_low_power_ptc":false,"backend_threading":"Auto","memory_manager_mode":"HostMappedUnchecked","dram_size":"MemoryConfiguration4GiB","enable_texture_recompression":false,"enable_macro_hle":true,"input_config":[]}""");
+        // --alleen groot : alleen het venster op alle maten.
+        if (Array.IndexOf(args, "--alleen") >= 0 && Settings.WorkDirOverride != null)
+        {
+            MainForm.RoomForTest = int.MaxValue;
+            using (var form = new MainForm(fake, Path.Combine(AppContext.BaseDirectory, Setup.LocalModZipName)))
+                k = Theme.Scale(form);
+            RenderSizes(fake, dir, suffix, k);
+            Directory.Delete(fake, true);
+            return 0;
+        }
+        // Een scherm waar het venster net niet op past (1920x1080 op 150 %): alleen de kop is lager.
+        MainForm.RoomForTest = (int)(660 * (Theme.TestZoom == 0 ? 1 : Theme.TestZoom)) - 30;
+        using (var form = new MainForm(fake, Path.Combine(AppContext.BaseDirectory, Setup.LocalModZipName)))
+        {
+            CreateHidden(form);
+            form.ShowRoleForTest(true, "", "192.168.1.20");
+            form.ShowPageForTest("main");
+            Save(form, Path.Combine(dir, $"main-laag-scherm{suffix}.png"));
+        }
+        MainForm.RoomForTest = int.MaxValue;   // beelden: altijd even hoog, wat het scherm van deze pc ook is
+        using (var form = new MainForm(fake, Path.Combine(AppContext.BaseDirectory, Setup.LocalModZipName)))
         {
             form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(-32000, -32000);
             form.ShowInTaskbar = false;
             CreateHidden(form);
-            k = form.DeviceDpi / 96f;
+            k = Theme.Scale(form);
+            form.ShowRoleForTest(true, "", "192.168.1.20");
+            form.ShowPageForTest("main");
             Save(form, Path.Combine(dir, $"main{suffix}.png"));
+            foreach (var guests in new[] { 1, 2, 3, 0 })
+            {
+                form.Guests(guests);
+                if (guests > 0)
+                    Save(form, Path.Combine(dir, $"main-{guests + 1}-spelers{suffix}.png"));
+            }
+            form.HostGoneForTest(true);
+            Save(form, Path.Combine(dir, $"main-host-weg{suffix}.png"));
+            form.HostGoneForTest(false);
+            RenderRoles(form, dir, suffix);
             for (int section = 0; section < form.SectionsForTest; section++)
             {
                 form.ShowSectionForTest(section);
@@ -149,16 +185,168 @@ static class Probe
                 RenderFolds(form, dir, suffix);
             form.RenderProfileDropDownForTest(Path.Combine(dir, $"dropdown{suffix}.png"));
         }
+        if (Settings.WorkDirOverride != null)
+            RenderSizes(fake, dir, suffix, k);
+        Directory.Delete(fake, true);
         RenderLoading(dir, suffix);
-        using (var guide = ControlsGuide.Build(v => (int)Math.Round(v * k)))
-        {
-            guide.StartPosition = FormStartPosition.Manual;
-            guide.Location = new Point(-32000, -32000);
-            guide.ShowInTaskbar = false;
-            Save(guide, Path.Combine(dir, $"controls{suffix}.png"));
-        }
+        RenderProfiles(dir, suffix, v => (int)Math.Round(v * k));
+        foreach (var wide in new[] { 789, 1100 })
+            using (var guide = new ControlsGuide.Picture(v => (int)Math.Round(v * k)) { BackColor = Theme.Surface })
+            {
+                guide.Fit((int)Math.Round(wide * k));
+                Save(guide, Path.Combine(dir, $"besturing-coop-knoppen-{wide}{suffix}.png"));
+            }
         RenderControls(dir, suffix, v => (int)Math.Round(v * k));
         return 0;
+    }
+
+    /// <summary>Het venster groter, gemaximaliseerd op 1920x1080 en 2560x1440, en zo groot als een laptop van 1920x1200 op 125 %.</summary>
+    static void RenderSizes(string fake, string dir, string suffix, float k)
+    {
+        var exe = Path.Combine(fake, "Ryujinx.exe");
+        File.WriteAllText(exe, "");
+        PadDevice xbox = new("0-00000003-045e-0000-0000-000000000001", "Xbox Series X Controller", PadKind.Xbox) { Motion = false };
+        void Use(PadDevice device)
+        {
+            // Wat er verder in staat blijft: de pagina Prestaties leest het ook.
+            var file = Path.Combine(fake, "Config.json");
+            var config = File.Exists(file) ? System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject() : new();
+            config["input_config"] = new System.Text.Json.Nodes.JsonArray(RyujinxInput.Default(device, true));
+            RyujinxSession.WriteJson(file, config);
+        }
+#if UPDATE_TEST
+        RyujinxProfiles.RunningForTest = false;
+#endif
+        // Een venster voor alle maten: dan is ook te zien of het teruggaan klopt.
+        using var form = new MainForm(fake, Path.Combine(AppContext.BaseDirectory, Setup.LocalModZipName));
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-32000, -32000);
+        form.ShowInTaskbar = false;
+        CreateHidden(form);
+        form.ShowRoleForTest(true, "", "192.168.1.20");
+        var model = new ControlsModel(exe, fake, new Settings { RyujinxExe = exe }, _ => { });
+        form.ModelForTest = model;
+        var panel = form.ControlsForTest;
+        // De maat van het scherm in beeldpunten, zonder titelbalk (31 bij 100 %).
+        foreach (var (name, w, h) in new[] { ("1920x1080", 1920, 1080 - (int)(31 * k)), ("F11", 1920, 1080), ("scherm", (int)(1536 * k), (int)(960 * k)), ("2560x1440", 2560, 1440 - (int)(31 * k)), ("laptop", (int)(1536 * k), (int)(929 * k)), ("half", (int)(1250 * k), (int)(760 * k)), ("terug", (int)Math.Round(1060 * k), (int)Math.Round(660 * k)) })
+        {
+            if (w < 1060 * k || h < 600 * k)
+                continue;
+            form.SizeForTest(w, h);
+            void Shot(string what) => Save(form, Path.Combine(dir, $"groot-{name}-{what}{suffix}.png"));
+            form.ShowPageForTest("main");
+            Shot("begin");
+            form.ShowPageForTest("log");
+            Shot("logboek");
+            form.DialogForTest = d => { using (d) Save(d, Path.Combine(dir, $"groot-{name}-venster-{(d.Controls.OfType<InputBox>().First().Box.MaxLength == 32 ? "profielnaam" : "ontwikkelaar")}{suffix}.png")); };
+            form.ShowDialogsForTest(developer: false);
+            form.DialogForTest = null;
+            for (int section = 0; section < form.SectionsForTest; section++)
+            {
+                form.ShowSectionForTest(section);
+                if (section != 1)
+                    Shot("instellingen-" + (section + 1));
+            }
+            form.ShowSectionForTest(1);
+            Use(PadDevice.Keyboard);
+            model.Choose(PadDevice.KeyboardMouse, []);
+            panel.Found([xbox]);
+            Shot("besturing");
+            panel.RoomyForTest(again: true);
+            Shot("besturing-vanzelf");
+            panel.ClickEditForTest(true);
+            panel.FoldForTest.Set(true, animate: false);
+            Shot("toetsenbord");
+            panel.ClickEditForTest(false);
+            panel.FoldForTest.Set(true, animate: false);
+            Shot("controller");
+            panel.FoldForTest.Set(false, animate: false);
+            panel.HelpFoldForTest.Set(true, animate: false);
+            Shot("coop-knoppen");
+            panel.HelpFoldForTest.Set(false, animate: false);
+        }
+        form.ModelForTest = null;
+    }
+
+    /// <summary>Host en gast in alle standen, de regels over de mod, het logboek en de kleine vensters.</summary>
+    static void RenderRoles(MainForm form, string dir, string suffix)
+    {
+        void Shot(string name) => Save(form, Path.Combine(dir, $"{name}{suffix}.png"));
+        form.ShowRoleForTest(false, "", null);
+        Shot("gast-leeg");
+        form.ShowRoleForTest(false, "192.168.1.20", null);
+        Shot("gast-adres");
+        form.ShowRoleForTest(true, "", null);
+        Shot("host-geen-netwerk");
+        form.ShowRoleForTest(true, "", null, vpn: true);
+        Shot("host-geen-vpn");
+        form.ShowRoleForTest(true, "", "192.168.1.20");
+        form.FriendlyFireForTest(true);
+        Shot("host-friendly-fire");
+        form.FriendlyFireForTest(false);
+        // Lange versienamen: die regels zijn het langst.
+        foreach (var (name, change, zip) in new (string, Action<Settings>, string)[]
+        {
+            ("status-geen-bestanden", s => s.InstalledVersion = "", null),
+            ("status-half", s => { s.InstalledVersion = "0.6.0-rc5-nl.7.14"; s.InstallPending = true; }, "0.6.0-rc5-nl.7.14"),
+            ("status-behouden", s => { s.InstallPending = false; s.HoldVersion = true; }, "0.6.0-rc5-nl.7.15"),
+            ("status-nieuwer", s => s.HoldVersion = false, "0.6.0-rc5-nl.7.15"),
+        })
+        {
+            form.ShowStatusForTest(change, zip);
+            Shot(name);
+        }
+        form.DialogForTest = d => { using (d) Save(d, Path.Combine(dir, $"venster-{(d.Controls.OfType<InputBox>().First().Box.MaxLength == 32 ? "profielnaam" : "ontwikkelaar")}{suffix}.png")); };
+        form.ShowDialogsForTest(developer: false);
+        form.DialogForTest = d => { using (d) Save(d, Path.Combine(dir, $"venster-ontwikkelaar-aan{suffix}.png")); };
+        form.ShowDialogsForTest(developer: true);
+        Shot("host-ontwikkelaar");
+        form.DialogForTest = d => d.Dispose();
+        form.ShowDialogsForTest(developer: false);
+        form.DialogForTest = null;
+        form.ShowStatusForTest(s => s.InstalledVersion = "", null);
+        form.LogForTest(L.T("Voorbeeldregel in het logboek.", "Sample line in the log."));
+        form.ShowPageForTest("log");
+        Shot("logboek");
+        form.ShowPageForTest("main");
+    }
+
+    /// <summary>« Profiel voor co-op » en de vraag erna, met verzonnen profielen.</summary>
+    static void RenderProfiles(string dir, string suffix, Func<int, int> S)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "botwcoop-render-" + Guid.NewGuid().ToString("N"));
+        void Shot(Form form, string name)
+        {
+            using (form)
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-32000, -32000);
+                Save(form, Path.Combine(dir, $"profiel-{name}{suffix}.png"));
+            }
+        }
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(temp, "system"));
+            File.WriteAllText(Path.Combine(temp, "system", "Profiles.json"), """{"profiles":[{"user_id":"00000000000000010000000000000000","name":"RyuPlayer"}],"last_opened":"00000000000000010000000000000000"}""");
+            Form Build(string exe, string profile, bool language = false) => ProfileSetup.Build(new Settings { RyujinxExe = exe, RyujinxProfile = profile }, temp, S, _ => "", _ => "", language);
+            Shot(Build("Ryujinx.exe", "", true), "kiezen");
+            var error = Build("Ryujinx.exe", "Zelda co-op");
+            error.Controls.Find("fout", true)[0].Text = Message(() => RyujinxProfiles.Create(temp, "RyuPlayer"));
+            Shot(error, "weg-en-fout");
+            Shot(Build("eden.exe", ""), "eden");
+            foreach (var save in Enum.GetValues<ProfileSetup.Zelda>())
+                Shot(ProfileSetup.BuildConfirm("RyuPlayer", save, S), "zeker-" + save);
+        }
+        finally
+        {
+            Directory.Delete(temp, true);
+        }
+    }
+
+    static string Message(Action action)
+    {
+        try { action(); return ""; }
+        catch (Exception e) { return e.Message; }
     }
 
     /// <summary>Het onderdeel Besturing en wat erbij hoort, met verzonnen controllers en een eigen lege gegevensmap.</summary>
@@ -175,6 +363,9 @@ static class Probe
         try
         {
             Settings.WorkDirOverride = Path.Combine(temp, "werk");
+#if UPDATE_TEST
+            RyujinxProfiles.RunningForTest = false;   // ook als er net een spel loopt dezelfde beelden
+#endif
             var exe = Path.Combine(temp, "ryujinx", "Ryujinx.exe");
             Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
             File.WriteAllText(exe, "");
@@ -200,12 +391,34 @@ static class Probe
                 panel.Found([xbox, second, ps]);
                 panel.OnPressed(new PadState(second.Id, ["A"], 0, 0, 0, 0));
                 Shot(host, "drie-controllers");
+                model.Add(ps, [xbox, ps]);
+                panel.Found([xbox]);
+                foreach (var (name, state, near) in new[] { ("toevoegen", "On", """{"nearby":[{"number":1,"name":"Stadia Test Controller"},{"number":2,"name":"Xbox Wireless Controller"}]}"""), ("toevoegen-zoeken", "On", ""), ("toevoegen-uit", "Off", "") })
+                {
+                    PadDevice extra = new("0-00000003-1234-0000-5678-000000000003", "Test Gamepad", PadKind.Other);
+                    panel.Found(near == "" ? [xbox] : [xbox, extra]);
+                    var radio = new BluetoothScan(start: false);
+                    var add = panel.AddingForTest(radio);
+                    radio.Line($$"""{"radio":"{{state}}"}""");
+                    radio.Line(near);
+                    Save(add.Window, Path.Combine(dir, $"besturing-{name}{suffix}.png"));
+                    Shot(host, name + "-pagina");
+                }
+                panel.AddFoldForTest.Set(false, animate: false);
                 panel.Found([xbox, ps]);
-                using var buttons = new ButtonsWindow(model, panel, S);
-                Shot(buttons, "knoppen-net-open");
+                panel.HelpFoldForTest.Set(true, animate: false);
+                Shot(host, "coop-knoppen-open");
+                panel.HelpFoldForTest.Set(false, animate: false);
+                panel.ClickEditForTest(true);
+                Shot(host, "andere-kaart");
+                Save(panel.LayoutHostForTest, Path.Combine(dir, $"besturing-andere-indeling{suffix}.png"));
+                panel.ClickEditForTest(false);
+                Shot(host, "knoppen-net-open");
+                var buttons = panel.LayoutForTest;
                 buttons.OnPressed(new PadState(xbox.Id, ["RightTrigger"], 0.6f, -0.5f, 0, 0));
                 buttons.Wait(RyujinxInput.PadSlots.First(x => x.Key == "A"));
-                Shot(buttons, "knoppen");
+                Save(buttons, Path.Combine(dir, $"besturing-knoppen{suffix}.png"));
+                panel.FoldForTest.Set(false, animate: false);
                 model.Choose(ps, [xbox, second, ps]);
                 panel.Found([xbox, second, ps]);
                 Shot(host, "beweging");
@@ -215,6 +428,9 @@ static class Probe
             using (var owner = new Form { ClientSize = new Size(S(900), S(600)) })
             using (var notice = new ControlsNotice(owner, S, model, xbox, true, _ => { }))
                 Shot(notice, "melding");
+            using (var owner = new Form { ClientSize = new Size(S(900), S(600)) })
+            using (var notice = ControlsNotice.New(owner, S, ps, () => { }))
+                Shot(notice, "melding-nieuw");
             using (var question = ControlsQuestion.Build(S, ControlsWatch.MissingTitle, ControlsWatch.MissingText(xbox.Title), ControlsWatch.MissingAnswers, _ => { }))
                 Shot(question, "geen-controller");
             Use(PadDevice.Keyboard);
@@ -222,11 +438,54 @@ static class Probe
             {
                 panel.Found([]);
                 Shot(host, "toetsenbord");
+                panel.ClickEditForTest(false);
+                Save(panel.LayoutHostForTest, Path.Combine(dir, $"besturing-gewone-controller{suffix}.png"));
+                panel.FoldForTest.Set(false, animate: false);
+                panel.ScrollForTest(10000);
+                Shot(host, "toetsenbord-onder");
+                panel.ScrollForTest(0);
                 panel.Found([ps]);
                 Shot(host, "toetsenbord-met-controller");
-                using var buttons = new ButtonsWindow(model, panel, S);
-                Shot(buttons, "toetsen");
+                PadDevice unsure = new("0-00000003-1234-0000-0000-000000000003", "Test Gamepad", PadKind.Other);
+                model.Choose(unsure, []);
+                panel.Found([]);
+                Shot(host, "sensor-niet-zeker");
+                Use(PadDevice.Keyboard);
+                panel.Found([ps]);
+                panel.ClickEditForTest(true);
+                panel.FoldForTest.Set(true, animate: false);
+                Save(panel.LayoutForTest, Path.Combine(dir, $"besturing-toetsen{suffix}.png"));
             }
+            model.Choose(PadDevice.KeyboardMouse, []);
+            using (var host = Host(out var panel))
+            {
+                panel.Found([]);
+                Shot(host, "muis");
+                panel.ScrollForTest(10000);
+                Shot(host, "muis-onder");
+                panel.ScrollForTest(0);
+                foreach (var side in new[] { false, true })
+                {
+                    var mouse = KeyMouse.Default();
+                    mouse.Side = side;
+                    model.SaveMouse(mouse);
+                    panel.FoldForTest.Set(true, animate: false);
+                    if (side)
+                        Shot(host, "muis-open");
+                    Save(panel.MouseLayoutForTest, Path.Combine(dir, $"besturing-muis-{(side ? "zijknoppen" : "gewoon")}{suffix}.png"));
+                    if (side)
+                        continue;
+                    var layout = panel.MouseLayoutForTest;
+                    layout.PointForTest("ZL");
+                    Save(layout, Path.Combine(dir, $"besturing-muis-aangewezen{suffix}.png"));
+                    layout.Wait("R");
+                    layout.Take("E");
+                    Save(layout, Path.Combine(dir, $"besturing-muis-dubbel{suffix}.png"));
+                    panel.FoldForTest.Set(false, animate: false);
+                }
+            }
+            using (var question = ControlsQuestion.Build(S, ControlsWatch.MouseTitle, ControlsWatch.MouseText, ControlsWatch.MouseAnswers, _ => { }))
+                Shot(question, "muis-vraag");
         }
         finally
         {
@@ -249,7 +508,7 @@ static class Probe
         Shot("2-halverwege");
         fold.Frame(1);
         Shot("3-open");
-        var area = Inside(form).OfType<ScrollArea>().First();
+        var area = Inside(form).OfType<ScrollArea>().First(a => Inside(a).Contains(fold));
         area.Offset = area.ContentHeight;
         Shot("4-onderaan");
         Inside(fold).OfType<Toggle>().Skip(3).First().Checked = true;   // het losse venstertje, met alles wat erbij hoort

@@ -57,12 +57,28 @@ namespace coop::host_wait {
         svcExitProcess();
     }
 
+    /* Na elke opslag, van het spel of van ons : is de kopie waaruit het spel opslaat weer los ? Zo niet, dan schrijft elke
+       volgende opslag oude inhoud. Vast telt pas na een seconde : dan is het geen opslag die net begint. */
+    static void WatchSaves(std::uint64_t now) {
+        static bool s_WasActive = false;
+        static std::uint64_t s_CheckAt = 0;
+        const bool active = coop::game::ReadSaveActivity().m_Active;
+        if (s_WasActive && !active)
+            s_CheckAt = now + 1000;
+        s_WasActive = active;
+        if (active || s_CheckAt == 0 || now < s_CheckAt)
+            return;
+        s_CheckAt = 0;
+        Logging.Log("[botw-coop] opslag klaar : %s", coop::game::SaveSnapshotStuck() ? "kopie staat nog VAST (fout)" : "kopie is weer los");
+    }
+
     void OnFrame() {
         static Rules s_Rules;
         const std::uint64_t now = coop::clock::NowMs();
         const bool connected = g_Connected.load(std::memory_order_acquire);
         if (!coop::game::IsSupported())
             return;
+        WatchSaves(now);
         if (!s_Rules.Away(now, connected, g_Host.load(std::memory_order_relaxed), coop::config::g_RoleGuest)) {
             Resume();
             return;

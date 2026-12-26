@@ -60,6 +60,7 @@ namespace coop::puzzle_names {
         /* Doornranken, oude tonnen, bomvaten, houten schilden en rotsdeksels in de open wereld : geen eigen spelvlag. */
         static constexpr const char* Prefixes[] = {
             "Obj_Plant_IvyBurn", "Obj_BarrelOld", "BarrelBomb", "Obj_ShieldFenceWood", "Obj_RockCover",
+            "Obj_DLC_ShieldFenceSnow", "TwnObj_HyruleCastleObject_Stanchion", "TwnObj_HyruleCastleObject_Wallcrack_Before",
         };
         for (const char* p : Prefixes)
             if (std::strncmp(name, p, std::strlen(p)) == 0)
@@ -79,6 +80,28 @@ namespace coop::puzzle_names {
             return true;
         const char* ball = std::strstr(name, "Ball");
         return ball != nullptr && std::strncmp(ball, "Balloon", 7) != 0;
+    }
+
+    /*
+     * Hoort bij het eigen verhaal : dit kapotmaken start in dat spel een gesprek of filmpje, of zet een vlag die niet gedeeld wordt
+     * (links in de kaart van 1.9.0). Haalden we het weg omdat de ander het brak, dan gebeurde dat hier niet meer.
+     */
+    constexpr bool IsStoryObject(unsigned hash) {
+        constexpr unsigned Hashes[] = {
+            0x355bac9cu, /* rots voor Yunobo in de noordgroeve (Demo346_0) */
+            0xd0176fcfu, 0x1bc52e27u, 0xa71c6569u, /* rots, steiger en schedelrots daar (Fire_Relic_Storage_*) */
+            0x45b02830u, /* doek in de schuilplaats van de Yiga (SDemo_B-6) */
+            0x4d52a8c4u, 0x5abd46d1u, /* flessenpost (Bottle_Break) */
+        };
+        for (const unsigned h : Hashes)
+            if (h == hash)
+                return true;
+        return false;
+    }
+
+    /* Vast decor dat ook van verder weg gevolgd wordt (vanish.cpp) : een bompijl reikt ver. Eerst de goedkoopste vergelijking. */
+    constexpr bool IsFarDecor(const char* name) {
+        return std::strncmp(name, "FldObj_", 7) == 0 || IsExtraDestructible(name);
     }
 
     /*
@@ -114,6 +137,8 @@ namespace coop::puzzle_names {
         static constexpr const char* Prefixes[] = {
             "FldObj_HangedLamp", "FldObj_SignboardWood", "FldObj_ScaffoldWood", "FldObj_EnemyLookoutBanana",
             "FldObj_FenceWoodDamage", "FldObj_SheepFence", "DgnObj_BoardWood", "DgnObj_HangedLamp",
+            /* Gebarsten muren in een schrijn : zonder eigen spelvlag, dus na doodgaan of later binnenkomen stonden ze er weer. */
+            "DgnObj_WallCrack", "DgnObj_BlockCrack", "DgnObj_PillarCrack",
         };
         for (const char* p : Prefixes)
             if (std::strncmp(name, p, std::strlen(p)) == 0)

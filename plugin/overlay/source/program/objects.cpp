@@ -1,4 +1,5 @@
 #include "objects.hpp"
+#include "objects_rules.hpp"
 
 #include "cutscene.hpp"
 #include "enemy_life.hpp"
@@ -19,6 +20,7 @@ namespace coop::objects {
         constexpr int MaxPending = 512;
         std::uint32_t s_Pending[MaxPending];
         std::uint64_t s_Expiry[MaxPending];
+        bool s_Again[MaxPending]; /* hier al eens weggehaald, nog even kijken of het spel hem opnieuw maakt */
         bool s_Saved[MaxPending]; /* uit de opgeslagen stand : geen wachttijd voor buit */
         int s_NumPending = 0;
         std::uint64_t s_Frames = 0;
@@ -27,7 +29,7 @@ namespace coop::objects {
         /* ~60 s a 30 images/s. Mesure (essai c5) : la branche est apparue dans la liste
            27 s apres la reception de l'etat, pendant le chargement du monde. */
         constexpr std::uint64_t KeepFrames = 1800;
-        constexpr std::uint64_t RetryEveryFrames = 60;  /* ~2 s */
+        constexpr std::uint64_t RetryEveryFrames = coop::objects_rules::RetryEveryFrames;  /* ~2 s */
         std::uint64_t s_Dropped = 0, s_Deleted = 0, s_Walks = 0;
 
         /* CRC32 standard (polynome 0xEDB88320), celui des noms de drapeaux du jeu. */
@@ -166,6 +168,15 @@ namespace coop::objects {
                         crc = crcs[j];
                 if (crc == 0)
                     continue;
+                if (s_Again[i] && coop::flags::Query(crc) >= 0 && (coop::flags::Query(crc) & 1) == 0)
+                    break; /* vlag staat (nog) uit : volgende keer weer kijken */
+                /* Eigen exemplaar per speler : wie nog bezig is, mag het afmaken. Staat de vlag intussen weer op 0 (bloedmaan),
+                   dan is dit een teruggekeerde vijand en vervalt het bericht. */
+                if (coop::enemy_life::KeepOwn(info, s_Saved[i])) {
+                    const int flag = coop::flags::Query(crc);
+                    s_Expiry[i] = flag >= 0 && (flag & 1) == 0 ? s_Frames : s_Frames + KeepFrames;
+                    break;
+                }
                 /* Buit voor allebei : onze kopie sterft eerst zelf. De vlag blijft in de wacht tot dat klaar is. */
                 if (coop::enemy_life::KeepForLoot(info, s_Saved[i] ? KeepFrames : s_Frames + KeepFrames - s_Expiry[i])) {
                     if (s_Expiry[i] < s_Frames + 2 * RetryEveryFrames)
@@ -234,6 +245,7 @@ namespace coop::objects {
             s_Pending[s_NumPending] = hash;
             s_Expiry[s_NumPending] = s_Frames + KeepFrames;
             s_Saved[s_NumPending] = saved;
+            s_Again[s_NumPending] = false;
             s_NumPending++;
             s_WalkNow = true;
         } else {
@@ -320,9 +332,18 @@ namespace coop::objects {
             /* Ce drapeau est traite : on le sort de la liste. */
             for (int k = 0; k < s_NumPending; k++) {
                 if (s_Pending[k] == v.m_Flag) {
+                    /* In hetzelfde beeld weg als zijn vlag : na een Game Over maakt het spel hem soms meteen opnieuw, zichtbaar maar
+                       niet te pakken (gezien bij BOTW-COOP-PC). Nog twee keer kijken dus. */
+                    if (coop::objects_rules::LookAgain(v.m_Name)) {
+                        if (!s_Again[k])
+                            s_Expiry[k] = coop::objects_rules::LookUntil(s_Frames);
+                        s_Again[k] = true;
+                        break;
+                    }
                     s_Pending[k] = s_Pending[s_NumPending - 1];
                     s_Expiry[k] = s_Expiry[s_NumPending - 1];
                     s_Saved[k] = s_Saved[s_NumPending - 1];
+                    s_Again[k] = s_Again[s_NumPending - 1];
                     s_NumPending--;
                     break;
                 }
@@ -335,6 +356,7 @@ namespace coop::objects {
                 s_Pending[k] = s_Pending[s_NumPending - 1];
                 s_Expiry[k] = s_Expiry[s_NumPending - 1];
                 s_Saved[k] = s_Saved[s_NumPending - 1];
+                s_Again[k] = s_Again[s_NumPending - 1];
                 s_NumPending--;
             } else {
                 k++;

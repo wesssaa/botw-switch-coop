@@ -69,14 +69,11 @@ sealed class PerformancePage : Panel
         base.Dispose(disposing);
     }
 
-    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-    static extern int SetWindowTheme(IntPtr window, string app, string ids);
-
     // Pas vullen als het onderdeel in beeld komt : dat houdt het opstarten kort, en Ryujinx kan intussen iets veranderd hebben.
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        SetWindowTheme(Handle, "DarkMode_Explorer", null);   // donkere schuifbalk
+        Theme.DarkBars(this);
         Fill();
     }
 
@@ -85,6 +82,40 @@ sealed class PerformancePage : Panel
         base.OnVisibleChanged(e);
         if (Visible && IsHandleCreated)
             Fill();
+    }
+
+    Anim.Move _move;
+    int _goal;
+
+    /// <summary>Met het wiel schuift de lijst zacht mee.</summary>
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (!Anim.On || !VerticalScroll.Visible)
+        {
+            base.OnMouseWheel(e);
+            return;
+        }
+        int from = -AutoScrollPosition.Y;
+        _goal = Math.Clamp((_move is { Running: true } ? _goal : from) - e.Delta * S(66) / 120, 0, Math.Max(0, DisplayRectangle.Height - ClientSize.Height));
+        _move?.Stop();
+        _move = Anim.Run(this, Anim.PageMs, at => AutoScrollPosition = new Point(0, from + (int)Math.Round((_goal - from) * Anim.Ease(at))));
+        if (e is HandledMouseEventArgs handled)
+            handled.Handled = true;
+    }
+
+    /// <summary>Zo groot als de pagina. Verandert de breedte of de schaal, dan komt de lijst opnieuw, op dezelfde plek.</summary>
+    public void Place(bool scaled)
+    {
+        var again = scaled || Width != Parent.Width;
+        SetBounds(0, S(62), Parent.Width, Parent.Height - S(62));
+        if (!again)
+            return;
+        _stamp = null;   // staat hij niet in beeld, dan vult hij zich als hij aan de beurt is
+        if (!IsHandleCreated || !Visible && FindForm()?.Visible == true)
+            return;
+        var at = -AutoScrollPosition.Y / (double)Math.Max(1, DisplayRectangle.Height);
+        Fill();
+        AutoScrollPosition = new Point(0, (int)(at * DisplayRectangle.Height));
     }
 
     void Fill()
@@ -96,6 +127,7 @@ sealed class PerformancePage : Panel
         if (stamp == _stamp && where == _shown)
             return;   // niets veranderd : lijst en plek laten staan
         (_shown, _stamp) = (where, stamp);
+        _move?.Stop();
         SuspendLayout();
         AutoScrollPosition = Point.Empty;
         _rows.Clear();
@@ -127,9 +159,21 @@ sealed class PerformancePage : Panel
             ResumeLayout(true);
             return;
         }
-        int switchW = S(340);
+        // Breed: elke groep zijn eigen kolom, naast elkaar.
+        int columns = width >= S(900) ? 2 : 1, first = left, all = width;
+        width = (all - (columns - 1) * S(36)) / columns;
+        int switchW = columns > 1 ? S(276) : S(340);
+        var ends = Enumerable.Repeat(y, columns).ToArray();
+        int column = 0;
         foreach (var group in groups)
         {
+            if (columns > 1)
+            {
+                // In de kolom die het kortst is.
+                column = Array.IndexOf(ends, ends.Min());
+                left = first + column * (width + S(36));
+                y = ends[column];
+            }
             Say(group.Title, Theme.Display(12.5f), Theme.Text, width);
             y += S(8);
             foreach (var item in group.Items)
@@ -142,10 +186,12 @@ sealed class PerformancePage : Panel
                 control.Chosen = index => Choose(item, control, index);
                 Controls.Add(control);
                 _rows.Add((item, control));
-                y += S(14);
+                y += S(columns > 1 ? 10 : 14);
             }
             y += S(8);
+            ends[column] = y;
         }
+        (left, y, width) = (first, ends.Max(), all);
         Say(Performance.PcSummary(), Theme.Font(9.5f), Theme.Muted, width);
         Controls.Add(new Panel { BackColor = BackColor, Bounds = new Rectangle(left, y, 1, S(10)) });   // ruimte onder de laatste regel
         ResumeLayout(true);
@@ -189,7 +235,7 @@ sealed class PerformancePage : Panel
             var g = e.Graphics;
             Theme.Smooth(g);
             g.Clear(BackColor);
-            float s = DeviceDpi / 96f, d = 6 * s;
+            float s = Theme.Scale(this), d = 6 * s;
             using var font = Theme.Font(9f);
             var text = L.T("aanrader voor deze pc", "recommended for this PC");
             var size = TextRenderer.MeasureText(text, font);
@@ -209,10 +255,14 @@ sealed class PerformancePage : Panel
         readonly string[] _options;
         readonly int _recommended;
         int _selected, _hover = -1;
+        readonly Glide _at;
+        readonly Tint[] _fills;
 
         public Switch(string[] options, int selected, int recommended)
         {
+            _at = new(this, Anim.PageMs);
             _options = options;
+            _fills = options.Select(_ => new Tint(this)).ToArray();
             _selected = selected;
             _recommended = recommended;
             Cursor = Cursors.Hand;
@@ -283,34 +333,34 @@ sealed class PerformancePage : Panel
             var g = e.Graphics;
             Theme.Smooth(g);
             g.Clear(Parent?.BackColor ?? Theme.Surface);
-            float s = DeviceDpi / 96f, radius = 7 * s;
+            float s = Theme.Scale(this), radius = 7 * s;
             var outer = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using var frame = Theme.Round(outer, radius);
             using (var fill = new SolidBrush(Theme.Bg))
                 g.FillPath(fill, frame);
             var oldClip = g.Clip;
             g.SetClip(frame, CombineMode.Intersect);
-            float w = outer.Width / _options.Length;
+            float w = outer.Width / _options.Length, at = _at.To(_selected);
+            for (int i = 0; i < _options.Length; i++)
+                if (_fills[i].To(i == _hover && i != _selected ? Theme.Surface2 : Theme.Bg) is var under && under.ToArgb() != Theme.Bg.ToArgb())
+                {
+                    using var b = new SolidBrush(under);
+                    g.FillRectangle(b, outer.X + i * w, outer.Y, w, outer.Height);
+                }
+            // De keuze schuift naar zijn nieuwe plek.
+            using (var b = new SolidBrush(Color.FromArgb(0x2B, 0x40, 0x48)))
+                g.FillRectangle(b, outer.X + at * w, outer.Y, w, outer.Height);
+            using (var mark = new SolidBrush(Theme.Sheikah))
+                g.FillRectangle(mark, outer.X + (at + 0.25f) * w, outer.Bottom - 3 * s, w * 0.5f, 2.5f * s);
             for (int i = 0; i < _options.Length; i++)
             {
                 var r = new RectangleF(outer.X + i * w, outer.Y, w, outer.Height);
-                bool on = i == _selected;
-                if (on || i == _hover)
-                {
-                    using var b = new SolidBrush(on ? Color.FromArgb(0x2B, 0x40, 0x48) : Theme.Surface2);
-                    g.FillRectangle(b, r);
-                }
-                if (on)
-                {
-                    using var mark = new SolidBrush(Theme.Sheikah);
-                    g.FillRectangle(mark, r.X + r.Width * 0.25f, r.Bottom - 3 * s, r.Width * 0.5f, 2.5f * s);
-                }
                 if (i > 0)
                 {
                     using var div = new Pen(Theme.Border, 1f);
                     g.DrawLine(div, r.X, r.Y + 6 * s, r.X, r.Bottom - 6 * s);
                 }
-                TextRenderer.DrawText(g, _options[i], Font, Rectangle.Round(r), on ? Theme.Text : Theme.Muted,
+                TextRenderer.DrawText(g, _options[i], Font, Rectangle.Round(r), Anim.Mix(Theme.Text, Theme.Muted, Math.Min(1, Math.Abs(i - at))),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 if (i == _recommended)
                 {

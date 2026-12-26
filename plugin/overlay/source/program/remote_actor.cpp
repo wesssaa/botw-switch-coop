@@ -14,9 +14,12 @@
 #include "weapons.hpp"
 #include "parked.hpp"
 #include "puppet_look.hpp"
+#include "puppet_fall.hpp"
 #include "puppet_pose.hpp"
+#include "pops.hpp"
 #include "session.hpp"
 #include "status.hpp"
+#include "warp_look.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -86,7 +89,8 @@ namespace coop::remote_actor {
          * mouvement.
          */
         /* Pantin cache le temps de poser ses vetements (gear::Dressed). */
-        constexpr std::uint64_t DressWaitFrames = 120; /* vlak na een laadscherm duurden de kleren 80 beelden */
+        std::uint64_t s_DressFrame = ~0ull, s_DressMs = 0; /* voor de pop van s_AliveSince wachten we sinds dan */
+        bool s_WasDressed = false;                          /* had hij alles al eens aan, dan verdwijnt hij niet meer */
         constexpr float DressHideDepth = 30.0f;
         bool s_Dressing = false;
         /* De vertraging volgt het gemeten ontvangstritme (interp.hpp) : gemiddelde tussentijd + 2x de
@@ -234,6 +238,9 @@ namespace coop::remote_actor {
         coop::puppet_pose::Input s_LastMove;
         std::uint64_t s_ShotUntil = 0, s_DrawUntil = 0, s_LoadUntil = 0; /* boog : net geschoten / gespannen / pijl gepakt (spel-ms) */
         int s_Lean = 0, s_Slope = 0, s_Curve = 0, s_Rise = 0; /* bocht en helling van het vorige beeld (puppet_pose.hpp) */
+        int s_Pitch = 0; /* boog omhoog of omlaag (puppet_pose.hpp, BowPitch) */
+        int s_Aim = 0; /* waar hij rijdend heen richt (puppet_pose.hpp, AimSector) */
+        bool s_FrozeLow = false; /* hurkte toen hij bevroor */
         bool s_PredictedGuard = false; /* laatste eigen treffer als GuardHit voorspeld */
 
         /* Snelheid van de partner over ~150 ms historie (vlak en verticaal, m/s). Sinds nl.7.5 komen de poses in pakketjes :
@@ -256,6 +263,8 @@ namespace coop::remote_actor {
             const float dx = newest.m_Mtx[3] - older.m_Mtx[3];
             const float dy = newest.m_Mtx[7] - older.m_Mtx[7];
             const float dz = newest.m_Mtx[11] - older.m_Mtx[11];
+            if (coop::interp::Jumped(std::sqrt(dx * dx + dy * dy + dz * dz), newest.m_TimeMs - older.m_TimeMs))
+                return false;
             flat = std::sqrt(dx * dx + dz * dz) / dt;
             vy = dy / dt;
             if (dxOut != nullptr)
@@ -276,7 +285,7 @@ namespace coop::remote_actor {
 
         /* Vaste tekst voor een samengestelde reeksnaam : UpdateSequence en horse.cpp vergelijken adressen. */
         const char* Intern(const coop::puppet_pose::Pose& pose) {
-            constexpr int Names = 1024, Size = 24;
+            constexpr int Names = 1536, Size = 24;
             static char s_Names[Names][Size] = {};
             static int s_Count = 0, s_Last = 0;
             char name[Size];
@@ -291,6 +300,13 @@ namespace coop::remote_actor {
                 return "Wait";
             std::memcpy(s_Names[s_Count], name, Size);
             return s_Names[s_Last = s_Count++];
+        }
+
+        [[maybe_unused]] void LogPitch(int level, float up) {
+            static int s_Count = 0;
+            if (++s_Count <= 20)
+                Logging.Log("[botw-coop] pop : boog %s (stand %d, boog wijst %.0f graden)", level > 0 ? "omhoog" : "omlaag", level,
+                    static_cast<double>(std::asin(std::fmax(-1.0f, std::fmin(1.0f, up))) * 57.29578f));
         }
 
         const char* WantedSequence() {
@@ -335,6 +351,40 @@ namespace coop::remote_actor {
             in.m_Shot = GameMs() < s_ShotUntil;
             in.m_Drawing = GameMs() < s_DrawUntil;
             in.m_Loading = GameMs() < s_LoadUntil;
+            {
+                const bool riding = coop::puppet_pose::Riding(told) || told == coop::anim_state::ZoraRide;
+                float bow[3], dir[3];
+                bool inHand = false;
+                if (!in.m_Drawing && !in.m_Shot && in.m_Hold != coop::anim_state::HoldRideAim && in.m_Hold != coop::anim_state::HoldSurfAim
+                    && in.m_Hold != coop::anim_state::HoldAirAim && told != coop::anim_state::Aim && told != coop::anim_state::SneakAim) {
+                    s_Aim = s_Pitch = 0;
+                } else if (coop::weapons::RemoteBowAt(bow, dir, inHand)) {
+                    /* Tijdens het schot zwaait de boog zelf : dan blijft de hoek van het richten. */
+                    if (!in.m_Shot && inHand) {
+                        const int before = s_Pitch;
+                        s_Pitch = coop::puppet_pose::BowPitch(before, std::asin(std::fmax(-1.0f, std::fmin(1.0f, dir[1]))) * 57.29578f);
+                        if (s_Pitch != 0 && before == 0)
+                            LogPitch(s_Pitch, dir[1]);
+                    }
+                    /* Schuin omhoog of omlaag komt zijn hand dichter bij zijn lijf : dan zegt alleen de richting van de boog nog iets. */
+                    if (!riding)
+                        s_Aim = 0;
+                    else if (s_Pitch != 0 && dir[0] * dir[0] + dir[2] * dir[2] > 0.3f * 0.3f)
+                        s_Aim = in.m_Shot ? s_Aim : coop::puppet_pose::AimSector(s_Aim, std::atan2(dir[0], dir[2]) * 57.29578f + coop::puppet_pose::BowAxisRight - 18.0f);
+                    else if (coop::puppet_pose::BowDrawnAt(bow[0], bow[1], bow[2]))
+                        s_Aim = coop::puppet_pose::AimSector(s_Aim, std::atan2(bow[0], bow[2]) * 57.29578f);
+                }
+            }
+            in.m_Aim = s_Aim;
+            in.m_Pitch = s_Pitch;
+            in.m_Low = s_FrozeLow;
+            /* Wij maken een zelfportret en hij staat er gewoon bij : hij doet mee. Alleen bij ons te zien. */
+            if (coop::config::g_Gestures && told == coop::anim_state::Ground && in.m_Hold == coop::anim_state::HoldNone && in.m_Flat < coop::puppet_pose::Still
+                && coop::anim_state::Shown() == coop::anim_state::SelfCam) {
+                coop::game::PlayerState me;
+                if (coop::game::ReadPlayer(me) && std::hypot(last.m_Mtx[3] - me.m_Pos[0], last.m_Mtx[11] - me.m_Pos[2]) < 5.0f)
+                    return "PhotoPose";
+            }
             return Intern(coop::puppet_pose::Choose(in));
 #endif
         }
@@ -342,6 +392,12 @@ namespace coop::remote_actor {
         /* Action ponctuelle du partenaire (attaque, tir, saut, parade ; NOTES 5.59) en cours de lecture. */
         std::uint32_t s_ActionSeen = 0;
         std::uint64_t s_ActionUntilMs = 0; /* in spel-ms (GameMs) : clips lopen per beeld, bij 15 beelden/s half zo snel */
+        /* Zoveel reeksen en acties altijd in het log, daarna alleen nieuwe namen. De testbouw telt mee met animproef.sh. */
+#ifdef COOP_TEST_KIT
+        constexpr std::uint32_t LogAlways = 4000;
+#else
+        constexpr std::uint32_t LogAlways = 50;
+#endif
         std::uint32_t s_ActionsPlayed = 0;
         bool s_HorseRestart = false;       /* paard net verschenen : ruiter en paard samen opnieuw laten beginnen */
 
@@ -353,13 +409,14 @@ namespace coop::remote_actor {
             { "DamageM_F", "DamageM_B", "DamageM_L", "DamageM_R" },
             { "DamageL_F", "DamageL_B", "DamageL_L", "DamageL_R" },
         };
-        [[maybe_unused]] constexpr const char* GetUpNames[4] = { "GetUp_F", "GetUp_B", "GetUp_L", "GetUp_R" };
+        constexpr const char* DownNames[4] = { "Down_F", "Down_B", "Down_L", "Down_R" };
+        constexpr const char* GetUpNames[4] = { "GetUp_F", "GetUp_B", "GetUp_L", "GetUp_R" };
         constexpr const char* DamageBase[3] = { "DamageS", "DamageM", "DamageL" };
         /* Duur van de clips (Player_Animation.sbfres : Nml_Damage_S 18, M 27 beelden), in spel-ms (30 beelden/s). */
         constexpr int HoldMs[3] = { 600, 900, 900 };
-        /* Neergaan (DamageL, Nml_Die) kan de pop niet goed tonen : die clips leunen op de beweging van het
-           lichaam door het spel ; bij de pop bleef Link opgerold staan (speltest 21-12-2026, ook gefilmd). Een zware
-           klap en de dood worden daarom de flinke wankel van DamageM, zonder opstaan. */
+        /* DamageL kan de pop niet goed tonen : die clip leunt op de draaiing van het lichaam door het spel ; bij de pop bleef
+           Link opgerold staan (speltest 21-12-2026, ook gefilmd). Een zware klap begint daarom met de flinke wankel van DamageM ;
+           meldt de partner dat hij echt neergaat (ACT 14), dan valt de pop daaruit (puppet_fall.hpp). */
         constexpr int HeavyLevel = 1;
         constexpr int ActDamageS = 12, ActDamageL = 14, ActDead = 15, ActGetUp = 16;
 
@@ -395,18 +452,20 @@ namespace coop::remote_actor {
             coop::game::PlayerState me;
             if (!coop::session::g_Remote.Snapshot(prev, last, updates) || !coop::game::ReadPlayer(me) || me.m_PlayerActor == 0)
                 return 0;
-            const float dx = me.m_Pos[0] - last.m_Mtx[3], dz = me.m_Pos[2] - last.m_Mtx[11];
+            const float at[3] = { last.m_Mtx[3], last.m_Mtx[7], last.m_Mtx[11] };
+            float from[3] = { me.m_Pos[0], me.m_Pos[1], me.m_Pos[2] };
+            coop::pops::NearestAttacker(at, coop::session::g_Remote.Id(), from);
+            const float dx = from[0] - at[0], dz = from[2] - at[2];
             if (dx * dx + dz * dz > 8.0f * 8.0f)
                 return 0;
-            return HitDirection(last.m_Mtx, me.m_Pos);
+            return HitDirection(last.m_Mtx, from);
         }
 
-        /* Neergaan (21-12-2026) : de clips Nml_Die en Nml_Damage_L_*_Standup hebben de draaiing van het lichaam niet
-           (die geeft het spel aan Link) ; zonder die draaiing stond de pop "opgerold" rechtop (gefilmd). Daarom
-           kantelt de mod de pop zelf : achterover op de grond (TiltLying) en bij het opstaan weer rechtop. Hoek in
-           graden, in speltijd (GameMs). */
+        /* Doodgaan (21-12-2026) : Nml_Die heeft de draaiing van het lichaam niet (die geeft het spel aan Link) ; zonder die
+           draaiing stond de pop "opgerold" rechtop (gefilmd). Daarom kantelt de mod de pop zelf achterover op de grond
+           (TiltLying). Opstaan begint in de clip al liggend : zie puppet_fall::Reviving. Hoek in graden, in speltijd (GameMs). */
         constexpr float TiltLying = 90.0f;
-        constexpr std::uint64_t DieTiltDelayMs = 250, DieTiltMs = 550, GetUpTiltMs = 900, GetUpHoldMs = 1500;
+        constexpr std::uint64_t DieTiltDelayMs = 250, DieTiltMs = 550, GetUpHoldMs = 1500;
         float s_TiltFrom = 0.0f, s_TiltTo = 0.0f, s_Tilt2To = 0.0f;
         std::uint64_t s_TiltStartMs = 0, s_TiltMs = 0, s_Tilt2StartMs = 0, s_Tilt2Ms = 0; /* tweede stap (0 : geen) */
         /* Nml_Die (77 beelden) : valt achterover, het lichaam ligt plat na ~1 s, daarna komt het bovenlijf ~35 graden
@@ -416,6 +475,38 @@ namespace coop::remote_actor {
         bool s_Lying = false; /* de pop ligt (dood) : opstaan met de clip */
 
         void StartTilt(float to, std::uint64_t delayMs, std::uint64_t durationMs, float from);
+
+        /* Zwaar geraakt en opstaan (puppet_fall.hpp). */
+        enum class FallPart : std::uint8_t { None, Falling, Down, Reviving };
+        FallPart s_Fall = FallPart::None;
+        int s_FallDirection = 0, s_FallOffFeet = 0;
+        bool s_FallUpAsked = false; /* de partner staat al op (ACT 16) */
+        std::uint64_t s_FallSince = 0; /* spel-ms */
+        float s_ReviveFrom = 0.0f;
+        coop::puppet_fall::Lean s_LeanFrom {};
+
+        coop::puppet_fall::Lean CurrentLean() {
+            const int ms = static_cast<int>(GameMs() - s_FallSince);
+            switch (s_Fall) {
+                case FallPart::Falling: return coop::puppet_fall::Falling(ms, s_FallDirection);
+                case FallPart::Down: return coop::puppet_fall::Settling(ms, s_FallDirection);
+                case FallPart::Reviving: return coop::puppet_fall::Reviving(ms, s_ReviveFrom);
+                default: return coop::puppet_fall::Letting(ms, s_LeanFrom);
+            }
+        }
+        bool Fallen() { return s_Fall == FallPart::Falling || s_Fall == FallPart::Down; }
+        void SetFall(FallPart part) {
+            if (part == FallPart::None)
+                s_LeanFrom = CurrentLean(); /* vandaar weer recht */
+            s_Fall = part;
+            s_FallSince = GameMs();
+        }
+
+        /* Oplossen en verschijnen bij een teleport (warp_look.hpp). */
+        coop::warp_look::Pop s_Look;
+        bool s_Arrives = false;             /* hij was er niet of sprong van ver : de volgende pop verschijnt met lichtdraden */
+        bool s_HadTarget = false;
+        float s_LastTarget[3] = {};         /* ook zonder pop */
 
         float CurrentTilt() {
             const std::uint64_t now = s_Frames * 1000 / 30;
@@ -448,6 +539,10 @@ namespace coop::remote_actor {
             s_TiltStartMs = s_TiltMs = s_Tilt2StartMs = s_Tilt2Ms = 0;
             s_Tilt2To = 0.0f;
             s_Lying = false;
+            s_Fall = FallPart::None;
+            s_LeanFrom = {};
+            s_FallUpAsked = false;
+            s_FallOffFeet = 0;
         }
 
         /* Draait de 3x3 van mtx om de eigen x-as (rechts), om de voeten : boven gaat naar achteren. */
@@ -502,7 +597,7 @@ namespace coop::remote_actor {
 
         /* Reeksnaam (vaste tekst) voor het eerst gespeeld : een totaalplafond was al op voor het surfen begon. */
         bool FirstPlayed(const char* name) {
-            static const char* s_Played[1024] = {};
+            static const char* s_Played[1536] = {};
             for (const char*& p : s_Played) {
                 if (p == nullptr) {
                     p = name;
@@ -524,6 +619,9 @@ namespace coop::remote_actor {
         bool s_OpeningGlider = false;     /* pakt de paraglider : stopt als hij er alweer mee klaar is */
         bool s_LeavingSaddle = false;     /* stapt af : de clip hangt naast het zadel tot zijn plek naar beneden gaat */
         float s_SaddleY = 0.0f;
+        std::uint8_t s_CutWay = 0;        /* hoogte van de volgende slag in het zadel (puppet_pose.hpp, CutWay) */
+        std::uint64_t s_CutWayUntil = 0;  /* spel-ms */
+        std::uint64_t s_ClimbSince = 0;   /* spel-ms waarop hij de wand greep ; 0 : hangt niet */
         int s_Rush = 0;                   /* hoeveelste slag van de flurry rush */
         std::uint64_t s_RushMs = 0;
         const char* s_StepEnd = "StepEdB"; /* neerkomen aan de kant van de laatste zijsprong */
@@ -543,6 +641,8 @@ namespace coop::remote_actor {
         bool PlayOneShot(std::uintptr_t actor, const char* name, const char* fallback, int holdMs, const char* why) {
             s_ActionUntilMs = GameMs() + static_cast<std::uint64_t>(holdMs);
             s_ActionStanding = s_ActionSoft = s_LeavingSaddle = s_OpeningGlider = false;
+            if (s_Fall != FallPart::None)
+                SetFall(FallPart::None); /* wie valt of opstaat zet dit hierna weer aan */
             bool ok = coop::game::PlayActorSequence(actor, name);
             if (!ok && fallback != nullptr) {
                 name = fallback;
@@ -552,8 +652,63 @@ namespace coop::remote_actor {
             s_Candidate = name;
             s_SequenceRetries = 3;
             s_SequenceFrame = s_Frames;
-            if (s_ActionsPlayed++ < 60 || FirstPlayed(name))
+            if (s_ActionsPlayed++ < LogAlways || FirstPlayed(name))
                 Logging.Log("[botw-coop] externe acteur : actie \"%s\" (%d ms, %s)%s", name, holdMs, why, ok ? "" : " NIET GESTART");
+            return true;
+        }
+
+        /* Hij is weer levend of staat op. Onwaar als er niets begint (hij stond al, of UpdateFall doet het). */
+        bool StandUp(std::uintptr_t actor) {
+            if (Fallen()) {
+                s_FallUpAsked = true;
+                return false;
+            }
+            if (!s_Lying)
+                return false;
+            const float from = CurrentTilt();
+            ResetTilt();
+            PlayOneShot(actor, "GetUp_F", "GetUp", static_cast<int>(GetUpHoldMs), "partner staat op");
+            s_ReviveFrom = from;
+            SetFall(FallPart::Reviving);
+            return true;
+        }
+
+        /* Hij gaat neer. Speelt de wankel van onze eigen treffer nog maar net, dan valt hij daaruit zonder opnieuw te beginnen. */
+        bool FallDown(std::uintptr_t actor, int direction) {
+            const bool staggers = s_Sequence != nullptr && std::strncmp(s_Sequence, DamageBase[HeavyLevel], 7) == 0 && s_Frames - s_SequenceFrame < 15;
+            if (!staggers) {
+                s_LastDirection = direction;
+                PlayOneShot(actor, DamageNames[HeavyLevel][direction], DamageBase[HeavyLevel], HoldMs[HeavyLevel], "partner, gaat neer");
+            }
+            s_FallDirection = s_LastDirection;
+            s_FallUpAsked = false;
+            s_FallOffFeet = 0;
+            SetFall(FallPart::Falling);
+            return !staggers;
+        }
+
+        /* Zolang hij valt of ligt. Waar als er een reeks begon. */
+        bool UpdateFall(std::uintptr_t actor) {
+            const int ms = static_cast<int>(GameMs() - s_FallSince);
+            const std::uint8_t told = coop::anim_state::g_Remote.load();
+            s_FallOffFeet = !s_Down && (coop::puppet_pose::OffFeet(told) || coop::puppet_pose::Riding(told)) ? s_FallOffFeet + 1 : 0;
+            if (s_FallOffFeet >= 5) { /* van een rand gevallen, in het water of alweer in het zadel */
+                SetFall(FallPart::None);
+                s_ActionUntilMs = 0;
+                return false;
+            }
+            if (s_Fall == FallPart::Falling) {
+                if (!coop::puppet_fall::Landed(ms))
+                    return false;
+                PlayOneShot(actor, DownNames[s_FallDirection], nullptr, coop::puppet_fall::LieMs, "partner ligt");
+                SetFall(FallPart::Down);
+                return true;
+            }
+            if (s_Down || ms < 2 * coop::puppet_fall::MorphMs || (!s_FallUpAsked && ms < coop::puppet_fall::LieMs))
+                return false;
+            PlayOneShot(actor, GetUpNames[s_FallDirection], "GetUp", coop::puppet_fall::UpMs, "partner staat op");
+            s_LeanFrom = {};
+            s_ActionStanding = true; /* loopt hij alweer, dan niet liggend meeschuiven */
             return true;
         }
 
@@ -562,8 +717,29 @@ namespace coop::remote_actor {
         /* Actie van de partner (ACT) tonen ; onwaar als er niets te tonen valt. */
         bool PlayAction(std::uintptr_t actor, std::uint8_t code, std::uint64_t nowMs) {
             using coop::anim_state::ActionKind;
+            if (code >= coop::anim_state::ActRideAim && code <= coop::anim_state::ActRideAimLast) {
+                s_CutWay = static_cast<std::uint8_t>(code - coop::anim_state::ActRideAim + 1);
+                s_CutWayUntil = GameMs() + 3500; /* normaal komt de slag in hetzelfde bericht ; bij een proef 2,5 s later */
+                return false;
+            }
+            if (code == coop::anim_state::ActWarpIn) {
+                s_Look.Landed(nowMs);
+                return false;
+            }
+            if (code == coop::anim_state::ActWarpOut) {
+                if (!IsPuppet())
+                    return false;
+                s_Look.Leave(actor, nowMs, coop::warp_look::OutMs);
+                /* Staat hij gewoon, dan ook de houding van het spel. In de lucht, aan een wand of rijdend alleen het licht. */
+                return s_Look.Out() && !s_Down && coop::anim_state::g_Remote.load() == coop::anim_state::Ground
+                    && PlayOneShot(actor, "Warp", nullptr, static_cast<int>(coop::warp_look::OutMs), "partner teleporteert");
+            }
             int holdMs = 0;
             const char* a = coop::anim_state::ActionSequence(code, holdMs);
+            if (a != nullptr && IsPuppet() && std::strcmp(a, "Warp") == 0) {
+                s_Look.Leave(actor, nowMs, coop::warp_look::MapOutMs); /* kaartreis van het spel zelf ; daarna laadt hij */
+                holdMs = 20000; /* tot hij weg is : opgelost blijft hij zo staan */
+            }
             if (code == coop::anim_state::ActShock)
                 coop::puppet_look::Receive(coop::puppet_look::Shock, 700);
             const bool light = code == coop::anim_state::ActHitUpper || code == coop::anim_state::ActHitSneak;
@@ -575,6 +751,8 @@ namespace coop::remote_actor {
                 s_Down = true;
                 s_DownAtMs = nowMs;
                 s_GetUpAtMs = nowMs + DeadDownMs;
+                if (Fallen())
+                    return false; /* de klap was dodelijk : hij blijft liggen */
                 /* Echt neervallen (gebruiker 21-12-2026 : "ging hij niet doodvallen of weer omhoog staan") : Nml_Die en de
                    mod kantelt de pop mee (twee stappen, zie TiltDead) ; hij blijft liggen tot hij weer leeft en staat
                    dan op met Nml_Damage_L_F_Standup. Nml_Damage_L_F eindigde als een bolletje (gefilmd 21-12-2026). */
@@ -594,17 +772,16 @@ namespace coop::remote_actor {
             }
             /* ACT 17 (hij ving onze klap op) alleen overslaan als wij dat al voorspeld hadden ; anders toch tonen. */
             if (a != nullptr && IsPuppet() && (damage || (code == coop::anim_state::ActGuardHit && s_PredictedGuard))
-                && (nowMs < s_OwnReactionUntilMs || s_Down))
+                && ((nowMs < s_OwnReactionUntilMs && code != ActDamageL) || s_Down || Fallen()))
                 a = nullptr; /* zelfde treffer al gespeeld (PredictHitReaction), of dood */
             else if (a != nullptr && IsPuppet() && code == ActGetUp) {
                 s_GetUpAtMs = 0; /* weer levend */
+                if (s_Down)
+                    s_Look.Heal(actor, nowMs);
                 s_Down = false;
-                a = nullptr;
-                if (s_Lying) {
-                    s_Lying = false;
-                    StartTilt(0.0f, 0, GetUpTiltMs, CurrentTilt());
-                    return PlayOneShot(actor, "GetUp_F", "GetUp", static_cast<int>(GetUpHoldMs), "partner staat op");
-                }
+                return StandUp(actor);
+            } else if (a != nullptr && IsPuppet() && damage && coop::puppet_look::InWater(coop::anim_state::g_Remote.load())) {
+                return PlayOneShot(actor, "SwimHit", nullptr, 600, "partner, in het water");
             } else if (a != nullptr && IsPuppet() && (light || code == ActDamageS) && coop::puppet_pose::Riding(coop::anim_state::g_Remote.load())) {
                 return PlayOneShot(actor, RideHit(), nullptr, holdMs, "partner, rijdend"); /* hij blijft zitten */
             } else if (a != nullptr && IsPuppet() && code == coop::anim_state::ActHitUpper && GameMs() < s_ActionUntilMs && s_Sequence != nullptr
@@ -612,6 +789,12 @@ namespace coop::remote_actor {
                 a = nullptr; /* zelfde klap : het hele lijf wankelt al */
             } else if (a != nullptr && IsPuppet() && damage && !light) {
                 const int level = code - ActDamageS == 2 ? HeavyLevel : code - ActDamageS;
+                /* Echt neer (ACT 14), ook als wij de wankel al voorspeld hadden. Rijdend of in de lucht blijft het bij de wankel. */
+                if (const std::uint8_t told = coop::anim_state::g_Remote.load(); code == ActDamageL && !coop::puppet_pose::OffFeet(told)
+                    && !coop::puppet_pose::Riding(told))
+                    return FallDown(actor, DirectionFromLocal());
+                if (nowMs < s_OwnReactionUntilMs)
+                    return false;
                 s_LastDirection = DirectionFromLocal();
                 return PlayOneShot(actor, DamageNames[level][s_LastDirection], DamageBase[level], HoldMs[level], "partner");
             }
@@ -679,19 +862,38 @@ namespace coop::remote_actor {
             const ActionKind kind = coop::anim_state::KindOfAction(code);
             if (kind == ActionKind::ByState)
                 return false;
+            coop::puppet_pose::Input hands; /* wapen of steen in zijn handen : die blijven staan als zijn benen springen */
+            hands.m_State = told;
+            hands.m_Hold = coop::anim_state::g_RemoteHold.load(std::memory_order_relaxed);
+            const char* const drawn = coop::puppet_pose::HoldTail(hands.m_Hold);
+            const bool carries = *coop::puppet_pose::CarryTail(told) != '\0';
             if (code == coop::anim_state::ActLand && told == coop::anim_state::Ground && measured && flat >= coop::puppet_pose::WalkMax)
-                return PlayOneShot(actor, "LandRun", "Land", 270, "partner"); /* rent door */
+                return PlayOneShot(actor, Intern({ "LandRun", drawn }), "Land", 270, "partner"); /* rent door */
+            if (carries && (code == coop::anim_state::ActStair || code == coop::anim_state::ActBrake || code == coop::anim_state::ActTurn))
+                return false; /* de houding zelf laat genoeg zien */
             const bool off = coop::puppet_pose::StepsOff(code);
             if (off || coop::puppet_pose::StepsOn(code) || code == coop::anim_state::ActRideJump) {
                 /* Op- en afstappen en eraf springen : zijn stand (rijden of niet) kan net voor of na de actie binnenkomen. */
             } else if (code == coop::anim_state::ActBikeJump) {
                 if (told == coop::anim_state::Horse)
                     a = "RideJump"; /* module van voor nl.7.12 : meldt van een paard springen zo */
+            } else if (code == coop::anim_state::ActRideCutJump) {
+                /* Springt met een slag van het zadel : hij rijdt al niet meer. */
             } else if (coop::puppet_pose::Riding(told)) {
                 /* Te paard of op de motor : alleen wat rijdend kan, geen staande aanval of sprong. */
                 const bool horse = told == coop::anim_state::Horse;
-                if (kind == ActionKind::RideCut && told != coop::anim_state::Wheelie)
-                    a = Intern({ horse ? coop::puppet_pose::HorseGait(flat) : coop::puppet_pose::BikeGait(flat), coop::puppet_pose::RideCut(melee) });
+                const auto held = coop::anim_state::g_RemoteHeld.load(std::memory_order_relaxed);
+                if (kind == ActionKind::RideCut) {
+                    const auto way = static_cast<coop::puppet_pose::CutWay>(GameMs() < s_CutWayUntil ? s_CutWay : 0);
+                    s_CutWayUntil = 0;
+                    a = Intern(coop::puppet_pose::RideCut(horse, code == coop::anim_state::ActRideCutLeft, melee, way));
+                    if (melee == coop::anim_state::HoldLsword)
+                        holdMs = 1100; /* die clips zijn langer */
+                } else if (code == coop::anim_state::ActToss)
+                    return PlayOneShot(actor, Intern({ horse ? "HorseToss" : "BikeToss", coop::puppet_pose::MeleeTail(melee) }), nullptr, holdMs, "partner, rijdend");
+                else if (code == coop::anim_state::ActEquipOn || code == coop::anim_state::ActEquipOff)
+                    return PlayOneShot(actor, Intern({ horse ? "Horse" : "Bike", code == coop::anim_state::ActEquipOn ? "EquipOn" : "EquipOff",
+                        held == coop::anim_state::HoldNone ? "_S" : coop::puppet_pose::HoldTail(held) }), nullptr, holdMs, "partner, rijdend");
                 else if (code == coop::anim_state::ActRideReady)
                     a = horse ? "RideReady" : "BikeReady";
                 else if (std::strncmp(a, horse ? "Horse" : "Bike", horse ? 5 : 4) != 0)
@@ -708,6 +910,21 @@ namespace coop::remote_actor {
                     a = "BrakeDash";
                     holdMs = 550;
                 }
+            }
+            if (code == coop::anim_state::ActJump) {
+                hands.m_Burning = coop::weapons::RemoteWeaponBurns();
+                a = Intern({ a, coop::puppet_pose::AirTail(hands) });
+            } else if (code == coop::anim_state::ActLand && carries) {
+                a = Intern({ a, coop::puppet_pose::CarryTail(told) });
+            } else if (code == coop::anim_state::ActLand || code == coop::anim_state::ActStair || code == coop::anim_state::ActBrake || code == coop::anim_state::ActTurn
+                       || code == coop::anim_state::ActRideJump || code == coop::anim_state::ActBikeJump) {
+                a = Intern({ a, drawn });
+            } else if (code == coop::anim_state::ActUnfreeze && s_FrozeLow) {
+                a = "SneakThaw";
+            } else if (code == coop::anim_state::ActClimbSlip && (s_ClimbSince == 0 || GameMs() - s_ClimbSince < 400)) {
+                /* Komt net aan de wand : dan is het geen uitglijden, hij grijpt zich vast (Player_ClimbSlip.bas kiest op de vorige reeks). */
+                a = measured && vy < -12.0f ? "WallGrabFast" : "WallGrab";
+                holdMs = 600;
             }
             if (code == coop::anim_state::ActRush) {
                 s_Rush = GameMs() - s_RushMs < 1500 ? s_Rush + 1 : 1;
@@ -736,8 +953,11 @@ namespace coop::remote_actor {
                 case ActionKind::Standing:
                     if (code == coop::anim_state::ActRush)
                         a = Intern(coop::puppet_pose::RushPose(s_Rush, melee));
-                    else if (const char* const tail = coop::puppet_pose::CutTail(a, melee); *tail != '\0')
+                    else if (const char* const tail = coop::puppet_pose::CutTail(a, melee); *tail != '\0') {
                         a = Intern({ a, tail });
+                        if (std::strcmp(a, "CutJustEnd_L") == 0)
+                            holdMs = 1500; /* zijn klap valt pas na 0,7 s */
+                    }
                     break;
                 default:
                     break;
@@ -760,6 +980,31 @@ namespace coop::remote_actor {
             return true;
         }
 
+        /* Nieuwe pop : oude acties, treffers en houdingen niet nog eens afspelen (anders speelde een oude ACT 15 de dood
+           opnieuw ; review 21-12-2026). */
+        void ForgetMoves() {
+            s_ActionSeen = coop::anim_state::g_RemoteActions.load(std::memory_order_acquire);
+            s_HitSeen = s_HitReq.load(std::memory_order_acquire);
+            s_ActionUntilMs = s_GetUpAtMs = s_ShotUntil = s_DrawUntil = s_LoadUntil = s_RanUntil = 0;
+            s_Down = s_ActionStanding = s_ActionSoft = s_LeavingSaddle = s_OpeningGlider = s_FrozeLow = false;
+            s_CutWayUntil = s_ClimbSince = 0;
+            s_Look.Forget();
+            s_Between = s_BetweenTo = nullptr;
+            s_ToldBefore = coop::anim_state::g_Remote.load();
+            s_LastMove = {};
+            s_Lean = s_Slope = s_Curve = s_Rise = s_Aim = s_Pitch = 0;
+            ResetTilt();
+        }
+
+        /* Hoe ver hij is opgelost, ook op zijn kleren en wat hij draagt. */
+        void ApplyLook() {
+            float level = 0.0f;
+            if (!s_Look.Step(s_Actor, coop::clock::NowMs(), level))
+                return;
+            coop::gear::SetDissolve(level);
+            coop::weapons::SetDissolve(level);
+        }
+
         /* true si une sequence a ete (re)lancee a cette image. */
         bool UpdateSequence(std::uintptr_t actor) {
             const std::uint64_t nowMs = coop::clock::NowMs();
@@ -767,7 +1012,7 @@ namespace coop::remote_actor {
                 s_HitSeen = req;
                 coop::session::Sample prev, last;
                 std::uint64_t updates = 0;
-                if (IsPuppet() && !s_Down && coop::session::g_Remote.Snapshot(prev, last, updates)) {
+                if (IsPuppet() && !s_Down && !Fallen() && coop::session::g_Remote.Snapshot(prev, last, updates)) {
                     int level = s_HitLevel.load(std::memory_order_relaxed);
                     level = level < 0 ? 0 : level > 2 ? 2 : level;
                     const float from[3] = { s_HitFrom[0].load(), s_HitFrom[1].load(), s_HitFrom[2].load() };
@@ -805,19 +1050,33 @@ namespace coop::remote_actor {
             /* Fee of opnieuw tot leven zonder ACT 16 (review 21-12-2026) : weer levens, dan niet 8 s blijven negeren. */
             if (s_Down && nowMs >= s_DownAtMs + 1500 && coop::status::g_RemoteLife.load() > 0)
                 s_GetUpAtMs = nowMs;
+            if (s_Down && s_GetUpAtMs != 0 && nowMs >= s_GetUpAtMs
+                && coop::puppet_fall::StaysDead(coop::status::g_RemoteLife.load(), nowMs - s_DownAtMs)) {
+                /* Nog steeds dood : anders stond hij na 8 s op en bleef het genezende licht weg als hij daarna pas gered werd. */
+                s_GetUpAtMs = nowMs + 500;
+                if (s_ActionUntilMs < GameMs() + 1500)
+                    s_ActionUntilMs = GameMs() + 1500;
+            }
             if (s_GetUpAtMs != 0 && nowMs >= s_GetUpAtMs) {
                 s_GetUpAtMs = 0; /* weer levend */
+                if (s_Down && coop::status::g_RemoteLife.load() > 0)
+                    s_Look.Heal(actor, nowMs);
                 s_Down = false;
-                if (!s_Lying)
+                if (!s_Lying && !Fallen())
                     s_ActionUntilMs = 0; /* dood te paard : niets om uit op te staan */
-                if (s_Lying && IsPuppet()) {
-                    s_Lying = false;
-                    StartTilt(0.0f, 0, GetUpTiltMs, CurrentTilt());
-                    return PlayOneShot(actor, "GetUp_F", "GetUp", static_cast<int>(GetUpHoldMs), "partner staat op");
-                }
+                if (IsPuppet() && StandUp(actor))
+                    return true;
             }
             const std::uint8_t toldNow = coop::anim_state::g_Remote.load(), toldBefore = s_ToldBefore;
             s_ToldBefore = toldNow;
+            const bool climbs = toldNow == coop::anim_state::Climb || toldNow == coop::anim_state::ClimbWait;
+            s_ClimbSince = !climbs ? 0 : s_ClimbSince == 0 ? GameMs() + 1 : s_ClimbSince;
+            if (toldNow == coop::anim_state::Frozen && toldBefore != toldNow)
+                s_FrozeLow = toldBefore == coop::anim_state::Sneak || toldBefore == coop::anim_state::SneakAim;
+            else if (toldNow != coop::anim_state::Frozen && toldNow != toldBefore && toldBefore != coop::anim_state::Frozen)
+                s_FrozeLow = false;
+            if (toldBefore == coop::anim_state::Glide && climbs && IsPuppet() && !s_Down)
+                return PlayOneShot(actor, "WallDash", nullptr, 300, "partner grijpt de wand uit de lucht"); /* Player_ClimbMove.bas na ParashawlGlide */
             if (toldBefore == coop::anim_state::SitFire && toldNow == coop::anim_state::Ground && IsPuppet() && !s_Down) {
                 PlayOneShot(actor, "SitEnd", nullptr, 1000, "partner staat op van het vuur");
                 s_ActionStanding = true;
@@ -858,6 +1117,12 @@ namespace coop::remote_actor {
                 s_ActionPlayedMs = nowMs;
                 s_ActionPlayedFrame = s_Frames;
                 return true;
+            }
+            if (Fallen()) {
+                if (UpdateFall(actor))
+                    return true;
+                if (Fallen())
+                    return false;
             }
             if (float flat = 0.0f, vy = 0.0f; s_ActionStanding && s_Frames - s_SequenceFrame > 15 && RemoteVelocity(flat, vy)
                 && flat > (s_ActionSoft ? 0.8f : 2.0f))
@@ -910,7 +1175,7 @@ namespace coop::remote_actor {
                 }
             s_SequenceRetries = want == s_Sequence ? s_SequenceRetries + 1 : 0;
             s_SequenceFrame = s_Frames;
-            if (want != s_Sequence && (s_SequenceChanges++ < 40 || FirstPlayed(want)))
+            if (want != s_Sequence && (s_SequenceChanges++ < LogAlways || FirstPlayed(want)))
                 Logging.Log("[botw-coop] externe acteur : reeks \"%s\" (voor \"%s\")", want, s_Sequence ? s_Sequence : "-");
             s_Sequence = want;
             if (!coop::game::PlayActorSequence(actor, want))
@@ -1007,7 +1272,8 @@ namespace coop::remote_actor {
                 float t = 0.0f;
                 if (render > a.m_TimeMs && b.m_TimeMs > a.m_TimeMs)
                     t = static_cast<float>(render - a.m_TimeMs) / static_cast<float>(b.m_TimeMs - a.m_TimeMs);
-                if (t > 1.0f)
+                const float move[3] = { b.m_Mtx[3] - a.m_Mtx[3], b.m_Mtx[7] - a.m_Mtx[7], b.m_Mtx[11] - a.m_Mtx[11] };
+                if (t > 1.0f || coop::interp::Jumped(std::hypot(move[0], move[1], move[2]), b.m_TimeMs - a.m_TimeMs))
                     t = 1.0f;
 
                 for (int k = 0; k < 12; k++)
@@ -1206,10 +1472,19 @@ namespace coop::remote_actor {
                     static_cast<double>(now[5]));
             }
             ApplyTilt(target, tilt);
+            coop::puppet_fall::Apply(target, CurrentLean(), s_Fall == FallPart::Reviving ? 0 : s_FallDirection);
             std::memcpy(gearTarget, target, sizeof(gearTarget));
             LeanOnBoard(target);
         }
         const float targetPos[3] = { target[3], target[7], target[11] };
+        if (!hasTarget)
+            s_Arrives = true;
+        else if (s_HadTarget && s_State != State::Alive
+                 && std::hypot(targetPos[0] - s_LastTarget[0], targetPos[1] - s_LastTarget[1], targetPos[2] - s_LastTarget[2]) >= coop::warp_look::JumpM)
+            s_Arrives = true;
+        s_HadTarget = hasTarget;
+        if (hasTarget)
+            std::memcpy(s_LastTarget, targetPos, sizeof(s_LastTarget));
 
         /* Masquage : cause courante, avec hysteresis pour le chevauchement. */
         int hideCause = 0;
@@ -1262,6 +1537,9 @@ namespace coop::remote_actor {
         const bool wanted = hasTarget && !hide && !tooFar;
         /* Niet beginnen tijdens een eigen gebeurtenis of tussenfilmpje ; wat al loopt of klaarstaat blijft. */
         const bool early = IsPuppet() && coop::session::g_Remote.IsActive();
+
+        if (s_State != State::Alive)
+            coop::gear::Prepare(local.m_Pos, s_State == State::Requested && s_ReadyFrame != 0 && IsPuppet());
 
         switch (s_State) {
             case State::WaitingForPlayer:
@@ -1378,14 +1656,7 @@ namespace coop::remote_actor {
                     s_Candidate = nullptr;
                     s_UpgradeFrame = 0;
                     s_UpgradeLast = s_Frames;
-                    /* Nieuwe pop : oude acties en treffers niet nog eens afspelen (anders speelde een oude ACT 15 de
-                       dood opnieuw ; review 21-12-2026). */
-                    s_ActionSeen = coop::anim_state::g_RemoteActions.load(std::memory_order_acquire);
-                    s_HitSeen = s_HitReq.load(std::memory_order_acquire);
-                    s_ActionUntilMs = 0;
-                    s_Down = false;
-                    s_GetUpAtMs = 0;
-                    ResetTilt();
+                    ForgetMoves();
                     float pos[3];
                     coop::game::GetActorPos(actor, pos);
                     Logging.Log("[botw-coop] externe acteur : GEMAAKT na %lu frames (%lu klaargestaan), acteur=%lx naam=\"%s\" pos=(%.2f, %.2f, %.2f), afstand %.0f m",
@@ -1501,6 +1772,14 @@ namespace coop::remote_actor {
                 }
 
                 if (!hasTarget || targetTrack != s_TargetTrack || hide || tooFar) {
+                    /* Valt hij weg terwijl wij hem zien staan, dan lost hij eerst op waar hij stond. */
+                    if (!hide && IsPuppet() && s_HasWritten && !s_Dressing
+                        && std::hypot(s_LastWritten[0] - local.m_Pos[0], s_LastWritten[1] - local.m_Pos[1], s_LastWritten[2] - local.m_Pos[2]) < coop::warp_look::SeenM
+                        && s_Look.Vanish(s_Actor, coop::clock::NowMs())) {
+                        ApplyLook();
+                        break;
+                    }
+                    s_Arrives |= !hide;
                     if (s_UpgradeFrame != 0)
                         coop::game::CancelActorRequest(s_Handle);
                     const bool ok = coop::game::DeleteActor(s_Actor);
@@ -1512,7 +1791,7 @@ namespace coop::remote_actor {
                     else
                         Logging.Log("[botw-coop] externe acteur : positie van de partner niet beschikbaar of andere scene, personage %s",
                             ok ? "weggehaald" : "niet weggehaald (spel weigert)");
-                    coop::gear::RemoveAll(true);
+                    coop::gear::RemoveAll(true, true);
                     coop::weapons::RemoveAll(true);
                     coop::vehicle::RemoveAll(true);
                     coop::horse::RemoveAll(true);
@@ -1556,13 +1835,7 @@ namespace coop::remote_actor {
                             s_Sequence = nullptr;
                             s_Candidate = nullptr;
                             s_UpgradeFrame = 0;
-                            /* Zoals bij elke nieuwe pop : oude acties en treffers niet nog eens afspelen. */
-                            s_ActionSeen = coop::anim_state::g_RemoteActions.load(std::memory_order_acquire);
-                            s_HitSeen = s_HitReq.load(std::memory_order_acquire);
-                            s_ActionUntilMs = 0;
-                            s_Down = false;
-                            s_GetUpAtMs = 0;
-                            ResetTilt();
+                            ForgetMoves();
                             break;
                         } else if (s_Frames - s_UpgradeFrame > PuppetLoadLimit) {
                             Logging.Log("[botw-coop] externe acteur : Link nog steeds niet gevonden na %lu frames, NPC behouden", s_Frames - s_UpgradeFrame);
@@ -1614,18 +1887,26 @@ namespace coop::remote_actor {
 #endif
 
                 if (hasTarget) {
+                    float jump = 0.0f;
                     if (s_HasWritten) {
                         const float dx = targetPos[0] - s_LastWritten[0];
                         const float dy = targetPos[1] - s_LastWritten[1];
                         const float dz = targetPos[2] - s_LastWritten[2];
                         const float stepSq = dx * dx + dy * dy + dz * dz;
+                        jump = std::sqrt(stepSq);
                         if (stepSq > s_MaxStepSq)
                             s_MaxStepSq = stepSq;
                     }
                     /* Pantin tout juste (re)cree : cache sous le sol, avec ses pieces, jusqu'a ce que ses
-                       vetements soient poses (au plus DressWaitFrames). Ils apparaissent ensemble. */
+                       vetements soient poses (au plus gear::LostPatience). Ils apparaissent ensemble. */
                     if (IsPuppet()) {
-                        const bool waiting = s_Frames - s_AliveSince < DressWaitFrames && !coop::gear::Dressed();
+                        if (s_DressFrame != s_AliveSince) {
+                            s_DressFrame = s_AliveSince;
+                            s_DressMs = coop::clock::NowMs();
+                            s_WasDressed = false;
+                        }
+                        s_WasDressed |= coop::gear::Dressed();
+                        const bool waiting = !s_WasDressed && !coop::gear::LostPatience(s_DressMs);
                         if (waiting) {
                             target[7] -= DressHideDepth;
                             gearTarget[7] -= DressHideDepth;
@@ -1633,8 +1914,8 @@ namespace coop::remote_actor {
                         if (waiting != s_Dressing) {
                             s_Dressing = waiting;
                             if (!waiting)
-                                Logging.Log("[botw-coop] externe acteur : kleren klaar na %lu frames, pop zichtbaar",
-                                    s_Frames - s_AliveSince);
+                                Logging.Log("[botw-coop] externe acteur : kleren %s na %lu frames, %lu ms, pop zichtbaar", s_WasDressed ? "klaar" : "NIET klaar",
+                                    s_Frames - s_AliveSince, coop::clock::NowMs() - s_DressMs);
                         }
                     }
                     /* Le jeu recalcule mMtx depuis la physique : on deplace le corps, et
@@ -1679,7 +1960,16 @@ namespace coop::remote_actor {
                         coop::vehicle::OnFramePuppet(target);
                         if (s_Dressing)
                             target[7] += DressHideDepth; /* het paard wacht niet onder de grond op de kleren */
-                        s_HorseRestart |= coop::horse::OnFramePuppet(target, s_Sequence, sequencePlayed);
+                        s_HorseRestart |= coop::horse::OnFramePuppet(target, s_Sequence, sequencePlayed, s_LastMove.m_Flat);
+                        s_Look.Back(coop::clock::NowMs());
+                        if (jump > 0.0f)
+                            s_Look.Moved(s_Actor, coop::clock::NowMs(), jump);
+                        if (s_Arrives && !s_Dressing) {
+                            s_Arrives = false;
+                            if (distance < coop::warp_look::SeenM)
+                                s_Look.New(s_Actor, coop::clock::NowMs());
+                        }
+                        ApplyLook();
                     }
                 }
 

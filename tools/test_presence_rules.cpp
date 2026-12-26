@@ -31,3 +31,8 @@ static_assert(!ValidMessage(0, 1, "Enemy_Keese", 1, 1) && !ValidMessage(1, 0, "E
 static_assert(!ValidMessage(1, 1, "Enemy_Keese", 0, 1) && !ValidMessage(1, 1, "Enemy_Keese", 2, 1) && !ValidMessage(1, 1, "Enemy_Keese", 1, 1000001));
 
 static_assert(CreateRadius < KeepRadius && KeepRadius < ReportRadius && WaitUs > AnnounceUs && SilenceUs > 2 * AnnounceUs);
+
+// Draken vliegen hun eigen route ; alleen Naydra met de vloek is een gevecht.
+static_assert(IsDragon("Enemy_Dragon_Fire") && IsDragon("Enemy_Dragon_Electric_Far") && IsDragon("Enemy_Dragon_Grudge") && !IsDragon(nullptr));
+static_assert(IsSkyDragon("Enemy_Dragon_Ice_Far") && !IsSkyDragon("Enemy_Dragon_Grudge") && !IsSkyDragon("Enemy_Dragon_Grudge_Far"));
+static_assert(!IsDragon("Enemy_Lizalfos_Junior") && !IsDragon("Enemy_Bokoblin_Junior") && !Copyable("Enemy_Dragon_Fire"));

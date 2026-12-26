@@ -70,8 +70,16 @@ sealed class Reveal
                 visible.TrySetResult();
                 return;
             }
+            // Een eigen vraag of dialoog verschijnt zacht. Het hoofdvenster niet: daar loopt het beginscherm al in over.
+            var soft = form is not MainForm && Anim.On;
+            if (soft)
+                Anim.Alpha(hwnd, Anim.Faint);
             reveal = new Reveal(safety =>
             {
+                if (soft && safety)
+                    Anim.Alpha(hwnd, 1);
+                else if (soft)
+                    Anim.Appear(form);
                 if (!Probe.Active)   // test (--startup-timing): het venster blijft verborgen
                     Theme.Cloak(hwnd, false);
                 StartSplash.Close();
@@ -106,7 +114,10 @@ sealed class Reveal
     /// oude te liggen, wordt als één plaatje getekend en dat plaatje komt in één keer in beeld, samen met de knoppen buiten de
     /// pagina die mee veranderen (<paramref name="also"/>, aangepast door <paramref name="change"/>).
     /// </summary>
-    public static void Swap(Form form, Control[] pages, Control to, Action change, params Control[] also)
+    public static void Swap(Form form, Control[] pages, Control to, Action change, params Control[] also) =>
+        Anim.Over(form, () => SwapNow(form, pages, to, change, also));
+
+    static void SwapNow(Form form, Control[] pages, Control to, Action change, Control[] also)
     {
         var from = pages.FirstOrDefault(p => p != to && p.Visible);
         if (from == null || !form.IsHandleCreated || !form.Visible || form.WindowState == FormWindowState.Minimized)
@@ -146,9 +157,10 @@ sealed class Reveal
     }
 
     /// <summary>Een kant-en-klaar beeld dat in één keer op een venster komt (GDI: enkele ms, met GDI+ was het tot 100 ms).</summary>
-    sealed class Sheet : IDisposable
+    internal sealed class Sheet : IDisposable
     {
         IntPtr _bitmap;
+        public IntPtr Bitmap => _bitmap;
         public Size Size { get; }
 
         public Sheet(Bitmap picture) => (_bitmap, Size) = (picture.GetHbitmap(), picture.Size);
@@ -214,11 +226,11 @@ sealed class Reveal
         /// <summary>Vanuit WndProc van het venster, voor elk bericht.</summary>
         public void Watch(Form form, ref Message m)
         {
-            // Dit venster kan niet gemaximaliseerd worden: verandert de toestand, dan wordt het klein gemaakt.
-            if (m.Msg == WmWindowPosChanging && form.Visible && !form.MaximizeBox && form.WindowState == FormWindowState.Normal
-                && (Marshal.ReadInt32(m.LParam, 2 * IntPtr.Size + 16) & StateChanged) != 0)
+            // Windows zet een venster dat klein gemaakt wordt op -32000.
+            if (m.Msg == WmWindowPosChanging && form.Visible && form.WindowState != FormWindowState.Minimized
+                && Marshal.ReadInt32(m.LParam, 2 * IntPtr.Size) == -32000 && (Marshal.ReadInt32(m.LParam, 2 * IntPtr.Size + 16) & StateChanged) != 0)
                 Keep(form);
-            else if (m.Msg == WmSize && m.WParam == 0 && _last != null)
+            else if (m.Msg == WmSize && m.WParam is 0 or 2 /* gewoon of maximaal */ && _last != null)
             {
                 var last = _last;
                 _last = null;

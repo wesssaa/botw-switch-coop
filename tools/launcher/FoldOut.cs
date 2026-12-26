@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace BotwCoopLauncher;
 
@@ -15,12 +13,11 @@ sealed class FoldOut : Panel
     public const int DurationMs = 180;
 
     readonly Panel _page;
-    readonly FlatButton _button;
-    readonly Control _content;
+    FlatButton _button;
+    readonly List<(FlatButton Button, string Closed)> _buttons = [];
+    readonly Control _content, _under;
     readonly Func<int, int> S;
-    readonly string _closedText;
-    readonly System.Windows.Forms.Timer _timer = new() { Interval = 10 };
-    readonly Stopwatch _clock = new();
+    Anim.Move _move;
     int _from, _to;
     ScrollArea _area;
 
@@ -29,25 +26,76 @@ sealed class FoldOut : Panel
 
     /// <summary>Net voor het uitklappen: de inhoud kan zich bijwerken.</summary>
     public event Action Opening;
+    /// <summary>Net voor het inklappen.</summary>
+    public event Action Closing;
+    /// <summary>Helemaal dicht.</summary>
+    public event Action Closed;
 
-    public FoldOut(Panel page, FlatButton button, Control content, Func<int, int> scale)
+    /// <param name="under">Waar het onder uitklapt, als dat niet de knop zelf is (die staat dan in een vak op de pagina).</param>
+    public FoldOut(Panel page, FlatButton button, Control content, Func<int, int> scale, Control under = null)
     {
-        (_page, _button, _content, S, _closedText) = (page, button, content, scale, button.Text);
+        _under = under ?? button;
+        (_page, _button, _content, S) = (page, button, content, scale);
         BackColor = page.BackColor;
         Visible = false;
         TabStop = false;
         // Direct na de knop met Tab, ook als er later nog regels onder komen.
         TabIndex = button.TabIndex;
-        SetBounds(S(14), button.Bottom + S(10), button.Right - S(14), 0);
+        SetBounds(S(14), _under.Bottom + S(under == null ? 10 : 8), _under.Right - S(14), 0);
         content.SetBounds(0, 0, Width, content.Height);
         Controls.Add(content);
         page.Controls.Add(this);
-        content.SizeChanged += (_, _) => { if (Open && _to != _content.Height) MoveTo(_content.Height, Animated); };
+        content.SizeChanged += (_, _) => { if (Open && !_fitting && _to != _content.Height) MoveTo(_content.Height, Animated); };
+        Also(button);
+        ShowState();
+    }
+
+    /// <summary>De knop waar het deel nu bij hoort.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public FlatButton Button => _button;
+    /// <summary>Het deel staat open en hoort nu bij een andere knop: tijd voor andere inhoud.</summary>
+    public event Action Switched;
+
+    /// <summary>Nog een knop voor hetzelfde deel. Staat het open bij de ene en klik je op de andere, dan wisselt alleen de inhoud.</summary>
+    public void Also(FlatButton button)
+    {
+        _buttons.Add((button, button.Text));
         // De knop is even uit (installeren, starten): dan de inhoud ook.
         button.EnabledChanged += (_, _) => _content.Enabled = _button.Enabled;
-        button.Click += (_, _) => Set(!Open, Animated);
-        _timer.Tick += (_, _) => Frame(_clock.ElapsedMilliseconds / (double)DurationMs);
+        button.Click += (_, _) =>
+        {
+            if (Open && button != _button)
+                Use(button);
+            else
+            {
+                _button = button;
+                Toggle();
+            }
+        };
+    }
+
+    /// <summary>Het deel hoort voortaan bij deze knop.</summary>
+    public void Use(FlatButton button)
+    {
+        if (button == _button)
+            return;
+        _button = button;
         ShowState();
+        if (Open)
+            Switched?.Invoke();
+    }
+
+    bool _fitting;
+
+    /// <summary>De breedte van de pagina is veranderd; wat eronder staat schuift mee als de inhoud hoger of lager wordt.</summary>
+    public void Fit(int width)
+    {
+        _move?.Stop();
+        _fitting = true;
+        Width = width;
+        _content.Width = width;
+        MoveTo(Open ? _content.Height : 0, false);
+        _fitting = false;
     }
 
     public void Set(bool open, bool animate)
@@ -57,6 +105,8 @@ sealed class FoldOut : Panel
         if (!open && ContainsFocus)
             _button.Focus();
         Open = open;
+        if (!open)
+            Closing?.Invoke();
         if (open)
         {
             _area ??= ScrollArea.Wrap(_page, S(60), S);
@@ -67,20 +117,27 @@ sealed class FoldOut : Panel
         MoveTo(open ? _content.Height : 0, animate);
     }
 
+    /// <summary>Open wordt dicht en andersom, zoals een klik op de knop.</summary>
+    public void Toggle() => Set(!Open, Animated);
+
     void ShowState()
     {
-        _button.Unfolded = Open;
-        _button.Text = Open ? L.T("Inklappen", "Collapse") : _closedText;
-        _button.AccessibleDescription = Open ? L.T("uitgeklapt", "expanded") : L.T("ingeklapt", "collapsed");
-        _button.Invalidate();
+        foreach (var (button, closed) in _buttons)
+        {
+            var open = Open && button == _button;
+            button.Unfolded = open;
+            button.Text = open ? L.T("Inklappen", "Collapse") : closed;
+            button.AccessibleDescription = open ? L.T("uitgeklapt", "expanded") : L.T("ingeklapt", "collapsed");
+            button.Invalidate();
+        }
     }
 
     void MoveTo(int height, bool animate)
     {
         (_from, _to) = (Height, height);
-        _clock.Restart();
+        _move?.Stop();
         if (animate)
-            _timer.Start();
+            _move = Anim.Run(this, DurationMs, Frame);
         else
             Frame(1);
     }
@@ -90,9 +147,8 @@ sealed class FoldOut : Panel
     {
         at = Math.Clamp(at, 0, 1);
         if (at >= 1)
-            _timer.Stop();
-        var eased = 1 - Math.Pow(1 - at, 3);
-        var height = _from + (int)Math.Round((_to - _from) * eased);
+            _move?.Stop();
+        var height = _from + (int)Math.Round((_to - _from) * Anim.Ease(at));
         var delta = height - Height;
         if (delta != 0)
         {
@@ -103,12 +159,15 @@ sealed class FoldOut : Panel
             Height = height;
             Parent.ResumeLayout(false);
         }
-        if (at >= 1 && !Open)
+        if (at >= 1 && !Open && Visible)
+        {
             Visible = false;
+            Closed?.Invoke();
+        }
         _area?.Fit();
-        if (Open && delta > 0)
-            _area?.Bring(_button.Top - S(12), Bottom);   // zoveel mogelijk in beeld, de knop blijft zichtbaar
-        if (_timer.Enabled)
+        if (Open && delta > 0 && !_fitting)
+            _area?.Bring((_button.Parent == Parent ? _button.Top : _button.Parent.Top + _button.Top) - S(_under == _button ? 12 : 8), Bottom);   // zoveel mogelijk in beeld, de knop blijft zichtbaar
+        if (_move is { Running: true })
             _area?.Update();
     }
 
@@ -123,21 +182,12 @@ sealed class FoldOut : Panel
     }
 
     /// <summary>Alleen bewegen als het te zien is en Windows-animaties aan staan (Instellingen, Toegankelijkheid).</summary>
-    bool Animated => _button.Visible && _button.IsHandleCreated && !SystemInformation.TerminalServerSession && AnimationsOn();
-
-    static bool AnimationsOn()
-    {
-        var on = 1;
-        return !SystemParametersInfo(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, ref on, 0) || on != 0;
-    }
-
-    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
-    static extern bool SystemParametersInfo(uint what, uint size, ref int value, uint flags);
+    bool Animated => _button.Visible && _button.IsHandleCreated && Anim.On;
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
-            _timer.Dispose();
+            _move?.Stop();
         base.Dispose(disposing);
     }
 }
@@ -151,7 +201,8 @@ sealed class ScrollArea : Panel
     readonly Panel _inside;
     readonly Bar _bar;
     readonly Func<int, int> S;
-    int _offset;
+    int _offset, _goal;
+    Anim.Move _move;
 
     ScrollArea(Panel page, int top, Func<int, int> scale)
     {
@@ -166,6 +217,19 @@ sealed class ScrollArea : Panel
         Controls.Add(_bar);
         Controls.Add(_inside);
     }
+
+    /// <summary>De pagina is groter of kleiner geworden, of heeft een andere schaal. De inhoud zelf zet de pagina goed.</summary>
+    public void Fit(Rectangle bounds)
+    {
+        _move?.Stop();
+        Bounds = bounds;
+        _inside.Width = Width - S(15);
+        _bar.SetBounds(Width - S(15), S(2), S(10), Height - S(4));
+        Fit();
+    }
+
+    /// <summary>Wat erin scrolt.</summary>
+    internal Panel Inside => _inside;
 
     /// <summary>Alles op deze pagina vanaf top laten scrollen (de titel blijft staan). Een pagina krijgt er hoogstens een.</summary>
     public static ScrollArea Wrap(Panel page, int top, Func<int, int> scale)
@@ -198,10 +262,32 @@ sealed class ScrollArea : Panel
         get => _offset;
         set
         {
-            _offset = Math.Clamp(value, 0, Math.Max(0, _inside.Height - Height));
-            _inside.Top = -_offset;
-            _bar.Invalidate();
+            _move?.Stop();
+            Put(value);
         }
+    }
+
+    int Within(int value) => Math.Clamp(value, 0, Math.Max(0, _inside.Height - Height));
+
+    void Put(int value)
+    {
+        _offset = Within(value);
+        _inside.Top = -_offset;
+        _bar.Invalidate();
+    }
+
+    /// <summary>Er zacht heen schuiven. Nog een tik aan het wiel telt gewoon door vanaf waar hij naartoe ging.</summary>
+    internal void SlideTo(int value)
+    {
+        _move?.Stop();
+        _goal = Within(value);
+        if (!Anim.On || !Visible || !IsHandleCreated)
+        {
+            Put(_goal);
+            return;
+        }
+        int from = _offset;
+        _move = Anim.Run(this, Anim.PageMs, at => Put(from + (int)Math.Round((_goal - from) * Anim.Ease(at))));
     }
 
     public int ContentHeight => _inside.Height;
@@ -210,10 +296,12 @@ sealed class ScrollArea : Panel
     /// <summary>Na een verandering van de inhoud: hoogte en balk bijwerken.</summary>
     public void Fit()
     {
-        var bottom = _inside.Controls.Cast<Control>().Select(c => c.Bottom).DefaultIfEmpty(0).Max();
+        var bottom = 0;
+        foreach (Control c in _inside.Controls)
+            bottom = Math.Max(bottom, c.Bottom);
         _inside.Height = bottom <= Height ? Height : bottom + S(8);
         _bar.Visible = Scrolls;
-        Offset = _offset;
+        Put(_offset);
     }
 
     /// <summary>Dit stuk van de inhoud in beeld brengen; past het niet, dan telt de bovenkant.</summary>
@@ -225,16 +313,22 @@ sealed class ScrollArea : Panel
             Offset = top;
     }
 
-    void Follow(Control c)
+    /// <summary>Krijgt dit de toetsen, dan komt het in beeld. Ook voor wat er later op de pagina bij komt.</summary>
+    public void Follow(Control c)
     {
-        c.GotFocus += (_, _) =>
-        {
-            var top = _inside.PointToClient(c.PointToScreen(Point.Empty)).Y;
-            if (Scrolls && (top < _offset || top + c.Height > _offset + Height))
-                Bring(top - S(24), top + c.Height + S(24));
-        };
+        c.GotFocus += (_, _) => See(c);
         foreach (Control child in c.Controls)
             Follow(child);
+    }
+
+    /// <summary>Zacht schuiven tot dit onderdeel in beeld is.</summary>
+    public void See(Control c)
+    {
+        if (!Scrolls || !IsHandleCreated)
+            return;
+        var top = _inside.PointToClient(c.PointToScreen(Point.Empty)).Y;
+        if (top < _offset || top + c.Height > _offset + Height)
+            SlideTo(top < _offset ? top - S(24) : Math.Min(top + c.Height + S(24) - Height, top - S(24)));
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -244,7 +338,7 @@ sealed class ScrollArea : Panel
             base.OnMouseWheel(e);
             return;
         }
-        Offset -= e.Delta * S(66) / 120;
+        SlideTo((_move is { Running: true } ? _goal : _offset) - e.Delta * S(66) / 120);
         if (e is HandledMouseEventArgs handled)
             handled.Handled = true;
     }
@@ -254,10 +348,12 @@ sealed class ScrollArea : Panel
         readonly ScrollArea _area;
         bool _hover;
         int _grab = -1;
+        readonly Tint _fill;
+        readonly Glide _wide;
 
         public Bar(ScrollArea area)
         {
-            _area = area;
+            (_area, _fill, _wide) = (area, new(this), new(this));
             SetStyle(ControlStyles.Selectable, false);
             TabStop = false;
             AccessibleRole = AccessibleRole.ScrollBar;
@@ -277,9 +373,9 @@ sealed class ScrollArea : Panel
             g.Clear(BackColor);
             var t = Thumb();
             var active = _hover || _grab >= 0;
-            float w = _area.S(active ? 7 : 5);
+            float w = _wide.To(_area.S(active ? 7 : 5));
             using var path = Theme.Round(new RectangleF((Width - w) / 2, t.Y, w, t.Height - 1), w / 2);
-            using var fill = new SolidBrush(active ? Theme.Muted : Color.FromArgb(0x4A, 0x58, 0x4F));
+            using var fill = new SolidBrush(_fill.To(active ? Theme.Muted : Color.FromArgb(0x4A, 0x58, 0x4F)));
             g.FillPath(fill, path);
         }
 

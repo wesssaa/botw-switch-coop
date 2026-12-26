@@ -1,6 +1,8 @@
 #include "sky_sync.hpp"
 
 #include "game.hpp"
+#include "minigame_guard.hpp"
+#include "minigame_sky.hpp"
 #include "saves.hpp"
 
 #include "lib.hpp"
@@ -28,6 +30,8 @@ namespace coop::sky_sync {
                     if (s_Asked.exchange(false, std::memory_order_relaxed))
                         coop::game::DropWeatherRequest();
                 }
+                if (coop::minigame_sky::On() && !demo)
+                    type = 0;
                 Orig(mgr, type, now, yield, demo);
             }
         };
@@ -62,6 +66,12 @@ namespace coop::sky_sync {
 
     void OnFrame() {
         s_Frames.fetch_add(1, std::memory_order_relaxed);
+        /* Minigame : hier altijd helder (minigame_sky). Wat de server intussen stuurt, wacht in g_Orders. */
+        if (coop::minigame_guard::Isolated()) {
+            s_Asked.store(false, std::memory_order_relaxed);
+            s_Following = -1;
+            return;
+        }
         if (!g_Cap.load(std::memory_order_acquire)) {
             s_Known.m_Day = s_Pending.m_Day = -1; /* na opnieuw verbinden alles nog eens melden */
             s_Asked.store(false, std::memory_order_relaxed);

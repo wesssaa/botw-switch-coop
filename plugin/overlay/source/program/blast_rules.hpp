@@ -9,7 +9,7 @@
  */
 namespace coop::blast_rules {
 
-    constexpr int Max = 6;
+    constexpr int Max = 8;
     constexpr float ReachM = 9.0f; /* bol van 6 m (AtkExplode, RemoteBomb.bphysics) en ruimte voor een groot voorwerp */
 
     struct Blast {

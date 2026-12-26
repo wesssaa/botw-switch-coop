@@ -3,6 +3,8 @@
 #include "clock.hpp"
 #include "config.hpp"
 #include "game.hpp"
+#include "players.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -163,9 +165,11 @@ namespace coop::switch_ai {
             const int id = coop::session::g_LocalId;
             if (id <= 0)
                 return false;
-            if (!coop::session::g_Remote.IsActive())
+            const bool many = coop::players::Many();
+            if (!many && !coop::session::g_Remote.IsActive())
                 return true;
-            const int other = coop::session::g_Remote.Id();
+            const int other = many ? coop::players::LowestHere(0, coop::game::ReadLoadedStage().m_Key, coop::clock::NowMs())
+                                   : coop::session::g_Remote.Id();
             return other <= 0 || id < other;
         }
 
@@ -596,6 +600,11 @@ namespace coop::switch_ai {
                 Logging.Log("[botw-coop] wiel 026 : lokaal signaal %u", msg.m_On);
         }
 
+        /* Alles waar OnScan naar kijkt. */
+        bool Wanted(const char* name) {
+            return Watched(name) || std::strcmp(name, "DgnObj_WindGenerator_A") == 0 || std::strcmp(name, "SwitchTimeLag") == 0;
+        }
+
         bool OnScan(const coop::game::ActorInfo& info, void*) {
             if (info.m_HashId == HalfTurnMarkerHash && info.m_Name != nullptr && std::strcmp(info.m_Name, "DgnObj_WindGenerator_A") == 0)
                 s_HalfTurnPhase = ReadHalfTurn(info.m_Pos);
@@ -669,7 +678,7 @@ namespace coop::switch_ai {
             s_Water.m_Seen = false;
             s_CubeParts = {};
             s_HalfTurnPhase = HalfTurnUnseen;
-            coop::game::ForEachListedActor(OnScan, nullptr);
+            coop::game::ForEachNamedActor(Wanted, OnScan, nullptr);
             UpdateCube();
             if (!s_Water.m_Seen) {
                 s_Water.m_Actor = 0;
@@ -764,7 +773,7 @@ namespace coop::switch_ai {
         s_Frames++;
         g_GameFrame.store(s_Frames, std::memory_order_relaxed);
         const bool worldReady = coop::game::IsWorldReady();
-        const auto scope = worldReady ? coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage())
+        const auto scope = worldReady ? coop::players::WorldScope(coop::game::ReadLoadedStage())
                                       : coop::session::SpatialScope {};
         if (!s_Scope.Matches(scope))
             s_Water.m_RemoteUntil = 0;

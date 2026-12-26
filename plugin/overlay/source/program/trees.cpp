@@ -397,6 +397,12 @@ namespace coop::trees {
             return false;
         }
 
+        /* Alles waar OnScan en FindNearTree naar kijken. */
+        bool Wanted(const char* name) {
+            return std::strncmp(name, "Obj_Tree", 8) == 0 || std::strncmp(name, "Item_Fruit_", 11) == 0
+                || std::strcmp(name, "Obj_FireWoodBundle") == 0;
+        }
+
         bool OnScan(const coop::game::ActorInfo& info, void*) {
             if (info.m_Name == nullptr)
                 return false;
@@ -920,7 +926,7 @@ namespace coop::trees {
                 return;
             s_At = s_Frames;
             NearTree near;
-            coop::game::ForEachListedActor(FindNearTree, &near);
+            coop::game::ForEachNamedActor(Wanted, FindNearTree, &near);
             if (near.m_Seen == 0)
                 return;
             const Entry* e = FindEntry(near.m_Info.m_HashId);
@@ -955,7 +961,7 @@ namespace coop::trees {
 #endif
         for (Stump& p : s_Stumps)
             p.m_Seen = p.m_New = false;
-        coop::game::ForEachListedActor(OnScan, nullptr);
+        coop::game::ForEachNamedActor(Wanted, OnScan, nullptr);
         for (Stump& p : s_Stumps) {
             if (p.m_Actor != 0 && !p.m_Seen)
                 p = Stump {};

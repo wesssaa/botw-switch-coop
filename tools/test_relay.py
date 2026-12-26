@@ -149,6 +149,8 @@ def start_relay(port, state, *extra, limits=None, accept_error=False, shutdown_s
         command += ["--state", state]
     if "--max-players" not in extra:
         command += ["--max-players", "16"]   # veel tests gebruiken drie spelers ; de grens zelf : seat_tests
+    if "--mates" not in extra and "--max-players" not in extra:
+        command += ["--mates", "0"]          # die kijken naar het doorgeven zelf ; wie wie ziet : mate_tests en pop_tests
     command.extend(extra)
     env = dict(os.environ, BOTW_COOP_SHUTDOWN_STDIN="1") if shutdown_stdin else None
     errors = tempfile.TemporaryFile()
@@ -1166,6 +1168,48 @@ def quest_tests(tmp, check):
         relay.wait()
 
 
+def critter_tests(check):
+    """ANML : klein of los rondgestrooid dier (plugin critters.hpp)."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    try:
+        a, b = Fake(port), Fake(port)
+        peers.extend((a, b))
+        a.send(MTX)
+        b.send(MTX)
+        a.expect(f"MTX {b.pid} ")
+        b.expect(f"MTX {a.pid} ")
+        fox, spot = "Animal_Fox_A", "-1130.2 238.5 1890.7"
+        mine, theirs = f"{a.pid:02x}00002a", f"{b.pid:02x}00002a"
+        for name, line in (("los dier gemeld", f"ANML {mine} {fox} 1 {spot} MainField"),
+                           ("los dier niet meer geladen", f"ANML {mine} {fox} 0 {spot} MainField"),
+                           ("ook dat van de ander gevangen", f"ANML {theirs} {fox} 2 {spot} MainField"),
+                           ("ook dat van de ander weggevlucht", f"ANML {theirs} {fox} 3 {spot} MainField"),
+                           ("kaartdier gevangen", f"ANML 5ad791e0 Animal_Insect_AA 4 {spot} MainField"),
+                           ("kaartdier weggevlucht", f"ANML 00000007 Animal_LittleBird_A 5 {spot} MainField")):
+            a.send(line)
+            got = b.expect("ANML")
+            check(f"{name} : doorgegeven met afzender", got == f"ANML {a.pid} " + line[5:], got)
+        for line in (f"ANML {theirs} {fox} 1 {spot} MainField", f"ANML {theirs} {fox} 0 {spot} MainField",
+                     f"ANML {mine} Enemy_Keese 1 {spot} MainField", f"ANML {mine} {fox} 6 {spot} MainField",
+                     f"ANML {mine} {fox} -1 {spot} MainField", f"ANML 00000000 {fox} 4 {spot} MainField",
+                     f"ANML {a.pid:02x}000000 {fox} 1 {spot} MainField", f"ANML 0000002a {fox} 2 {spot} MainField",
+                     f"ANML {mine} Animal_{'A' * 25} 1 {spot} MainField", f"ANML {mine} {fox} 1 nan 0 0 MainField",
+                     f"ANML {mine} {fox} 1 20001 0 0 MainField", f"ANML {mine} {fox} 1 {spot}",
+                     f"ANML {mine} {fox} 1 {spot} CDungeon/Dungeon036", "ANML"):
+            a.send(line)
+        a.send("SAVED 21")
+        b.expect("SAVED")
+        got = b.take("ANML")
+        check("ANML met verkeerde eigenaar, naam, staat, nummer, plek of scene niet doorgegeven", not got, str(got))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
 def night_enemy_tests(check):
     """ESPN : vijand zonder kaartnummer (plugin night_enemies.hpp)."""
     port = free_port()
@@ -1844,10 +1888,71 @@ def lease_stop_tests(check):
         relay.wait()
 
 
+def steady_tests(check):
+    """Midden in een gevecht blijft de leider dezelfde : niet om de paar seconden, niet door een kort menu. Met drie spelers."""
+    port = free_port()
+    relay = start_relay(port, None, limits={"AGGRO_STEADY": 20.0, "LEASE_PAUSE": 1.0})
+    peers = []
+    enemy, matrix = "cafe0086", "1 0 0 0 0 1 0 0 0 0 1 0"
+    try:
+        a, b, c = Fake(port), Fake(port), Fake(port)
+        peers.extend((a, b, c))
+        where = {a.pid: 3, b.pid: 6, c.pid: 9}
+        state = {"leader": None}
+
+        def play(seconds):
+            start, changes = time.monotonic(), []
+            while time.monotonic() - start < seconds:
+                for peer in peers:
+                    x = where[peer.pid]
+                    peer.send(f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 MainField")
+                    peer.send(f"EMTX {enemy} {x}.0 {matrix}" if state["leader"] in (None, peer.pid) else f"EDST {enemy} {x}.0")
+                b.pump(0.08)
+                a.pump(0.01)
+                c.pump(0.01)
+                a.lines.clear()
+                c.lines.clear()
+                for line in b.take("EOWN "):
+                    if line.split()[2] == enemy and int(line.split()[1]) != state["leader"]:
+                        state["leader"] = int(line.split()[1])
+                        changes.append((state["leader"], round(time.monotonic() - start, 2)))
+                b.lines.clear()
+            return changes
+
+        for peer in peers:
+            peer.send("CAP WANT 1")
+        a.send(f"MTX 1 0 0 3 0 1 0 0 0 0 1 0 0 MainField\nEMTX {enemy} 3.0 {matrix}")
+        play(0.8)
+        check("rustig : A leidt", state["leader"] == a.pid, str(state))
+        for peer in (a, b, c):
+            peer.send(f"LIFE {enemy} 90")
+        a.send(f"EAS {enemy} DownSwingAttackStart 0")
+        play(0.3)
+        a.send(f"EAS {enemy} BattleWait 0")
+        where[a.pid] = 14
+        check("rustig : alle drie slaan, B staat dichterbij, A houdt de leiding na zijn aanval", play(2.5) == [], str(state))
+        a.send("EHLT 1")
+        changes = play(0.6)
+        a.send("EHLT 0")
+        changes += play(0.5)
+        check("rustig : A kiest kort een wapen, geen wissel", changes == [], str(changes))
+        a.send("EHLT 1")
+        changes = play(2.6)
+        check("rustig : een langer menu geeft de leiding een keer door, en pas na de korte pauze",
+              len(changes) == 1 and changes[0][0] != a.pid and 0.7 < changes[0][1] < 2.4, str(changes))
+        a.send("EHLT 0")
+        check("rustig : menu dicht, niet meteen terug", play(1.5) == [], str(state))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def aggro_tests(check):
     """Op wie is een vijand boos ? De regels zelf staan in test_aggro.py ; hier de berichten en de timing in de echte relay."""
     port = free_port()
-    relay = start_relay(port, None, limits={"AGGRO_FIGHT": (1.0, 4.0), "LEASE_HOLD": 0.5, "AGGRO_ATTACK_MAX": 0.8})
+    relay = start_relay(port, None, limits={"AGGRO_FIGHT": (1.0, 8.0), "AGGRO_STEADY": 1.0, "LEASE_HOLD": 0.5, "AGGRO_ATTACK_MAX": 0.8})
     peers = []
     matrix = "1 0 0 0 0 1 0 0 0 0 1 0"
 
@@ -2867,6 +2972,96 @@ def beast_kill_tests(check):
         a.pump(0.1)
         check("wie hem versloeg en een oudere save laadt, begint voor allebei opnieuw", not b.take("KILL") and not a.take("KILL"),
               f"{a.lines} / {b.lines}")
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
+def boss_fight_tests(check):
+    """ENS / ENSD : samen tegen een grote baas, twee tot vier spelers (plugin solo_rules.hpp)."""
+    port = free_port()
+    relay = start_relay(port, None)
+    peers = []
+    lynel = "c8f83eea"
+    try:
+        a, b, c, d = (Fake(port) for _ in range(4))
+        peers.extend((a, b, c, d))
+        for p in (a, b, c):
+            p.send(f"{MTX}\nCAP SOLO 1\nSTATE")
+            p.expect("CAP SOLO 1")
+            p.expect("STATEEND")
+        d.send(f"{MTX}\nSTATE")  # oudere mod : kent dit niet
+        d.expect("STATEEND")
+
+        def on(p):
+            return p.expect(f"ENCON 0 {lynel} ").split()[3:5]
+
+        def damage(p):
+            return [int(line.split()[4]) for line in p.take("ENCD")]
+
+        a.send(f"ENS {lynel} 4000 5000")
+        a.pump(0.3)
+        check("grote baas : alleen vechten deelt niets", not a.take("ENC"), str(a.lines))
+        b.send(f"ENS {lynel} 5000 5000")
+        (first, life), (other, life_b) = on(a), on(b)
+        check("grote baas : samen, met het laagste leven", first == other and life == life_b == "4000", f"{life} {life_b}")
+        a.send(f"ENSD {lynel} {first} 300")
+        b.send(f"ENSD {lynel} {first} 200")
+        a.pump(0.3)
+        b.pump(0.3)
+        got = damage(a), damage(b)
+        check("... schade gaat een keer naar de ander en niet terug", got == ([200], [300]), str(got))
+
+        c.send(f"ENS {lynel} 5000 5000")
+        second, life = on(c)
+        check("... een derde krijgt het leven van dat moment", life == "3500" and on(a) == on(b) == [second, "3500"], life)
+        check("... zonder dat het gevecht eerst ophoudt", not a.take("ENCOFF") and not b.take("ENCOFF"))
+        a.send(f"ENSD {lynel} {first} 100")
+        b.pump(0.3)
+        c.pump(0.3)
+        got = damage(b), damage(c)
+        check("... een klap die nog onderweg was telt bij allebei", got == ([100], [100]), str(got))
+        c.send(f"ENSD {lynel} {first} 100")
+        a.pump(0.3)
+        check("... maar niet van wie toen nog niet meedeed", not damage(a))
+        a.send(f"ENS {lynel} 4900 5000")  # een oude melding die later aankomt
+
+        b.send(f"ENS {lynel} 0 0")
+        b.expect(f"ENCOFF 0 {lynel} ")
+        third, life = on(a)
+        check("... een speler loopt weg : de rest gaat door, nooit omhoog", on(c) == [third, "3400"] and life == "3400", life)
+        check("... wie wegliep hoort niets meer", not b.take("ENCD"))
+
+        c.send(f"ENS {lynel} 3400 4999")  # andere rang bij hem
+        a.expect(f"ENCOFF 0 {lynel} ")
+        c.expect(f"ENCOFF 0 {lynel} ")
+        c.send(f"ENS {lynel} 3400 5000")
+        fourth, _ = on(a)
+        check("... een ander maximum deelt niet, hetzelfde weer wel", on(c)[0] == fourth)
+        b.send(f"ENS {lynel} 3400 5000")
+        fifth, _ = on(b)
+        a.send(f"ENSD {lynel} {fourth} 5000")
+        got = [p.expect("ENCD").split()[4] for p in (b, c)]
+        check("... de laatste klap telt voor iedereen die meevecht", got == ["5000", "5000"], str(got))
+        b.expect(f"ENCOFF 0 {lynel} ")
+        c.expect(f"ENCOFF 0 {lynel} ")
+        d.pump(0.3)
+        check("... een oudere mod krijgt er niets van", not d.take("ENC"), str(d.lines))
+
+        # Verbinding weg midden in het gevecht, en andere kaart.
+        a.lines, c.lines = [], []
+        a.send(f"ENS {lynel} 900 5000")
+        c.send(f"ENS {lynel} 800 5000")
+        on(a), on(c)
+        c.close()
+        check("... valt de ander weg, dan is hij weer van ons alleen", bool(a.expect(f"ENCOFF 0 {lynel} ")))
+        b.lines = []
+        b.send(f"ENS {lynel} 700 5000")
+        on(a), on(b)
+        b.send(f"{MTX_MATRIX} 0 Dungeon001")
+        check("... net als bij een andere kaart", bool(a.expect(f"ENCOFF 0 {lynel} ")))
     finally:
         for peer in peers:
             peer.close()
@@ -4157,6 +4352,401 @@ def sky_tests(check):
         relay.wait()
 
 
+def crc(name):
+    import zlib
+    return f"{zlib.crc32(name.encode()):08x}"
+
+
+def world_tests(tmp, check):
+    """Wereld-ID (plugin worlds.hpp) : voortgang van een andere wereld komt nooit ongevraagd binnen."""
+    NONE = "0" * 16
+    TOWER, TOWER2, SHRINE = crc("MapTower_01"), crc("MapTower_05"), crc("Clear_Dungeon033")
+    SAVE = {name: f"{number:032x}" for number, name in enumerate(("a", "b", "c", "d"), 0xa1)}
+    procs, peers = [], []
+    limits = {"STATE_SAVE_TICKS": 1}
+
+    def server(name, data=None):
+        folder = os.path.join(tmp, f"wereld-{name}")
+        os.makedirs(folder, exist_ok=True)
+        state = os.path.join(folder, "partie-coop.json")
+        if data is not None:
+            with open(state, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        port = free_port()
+        procs.append(start_relay(port, state, "--log", os.path.join(folder, "..", f"wereld-{name}.log"),
+                                 "--host-rule", "1", limits=limits))
+        return port, state
+
+    def join(port, save, mark=None, real=0, guest=False, old=False):
+        """old : mod van voor de kenmerken ; mark None : save zonder kenmerk."""
+        f = Fake(port, password="", source="127.0.0.2" if guest else None)
+        peers.append(f)
+        f.expect("WELCOME")
+        if not old:
+            f.send("CAP WRLD 1")
+            f.world = f.expect("CAP WRLD 1 ").split()[3]
+        f.send(f"PROF {SAVE[save]}")
+        if not old:
+            f.send(f"WRLD {mark or NONE} {real}")
+        return f
+
+    def status(f):
+        return int(f.expect("WRLD ").split()[1])
+
+    def quiet(f):
+        f.pump(0.4)
+        return not f.take("WRLD ")
+
+    def flags_of(f):
+        f.take("FLAG")
+        f.send("STATE")
+        f.pump(0.6)
+        return {line.split()[2] for line in f.take("FLAG ")}
+
+    def saved(state, good=lambda data: True):
+        end = time.time() + 6
+        data = {}
+        while time.time() < end:
+            try:
+                with open(state, encoding="utf-8") as f:
+                    data = json.load(f)
+                if good(data):
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.1)
+        return data
+
+    def stop():
+        for p in peers:
+            p.close()
+        for proc in procs:
+            proc.kill()
+            proc.wait()
+        peers.clear()
+        procs.clear()
+
+    # Beide nieuw : geen vraag, alles gedeeld, en na een herstart hetzelfde nummer.
+    try:
+        port, state = server("nieuw")
+        b = join(port, "b", guest=True)
+        check("wereld : een gast begint geen wereld, hij wacht op de host", quiet(b))
+        a = join(port, "a")
+        check("wereld : allebei nieuw, geen vraag", (status(a), status(b)) == (1, 1))
+        a.send(f"FLAG {TOWER} 1")
+        check("wereld : voortgang gaat naar de ander", b.expect("FLAG").split()[2] == TOWER)
+        kept = saved(state, lambda d: TOWER in d.get("flags", ()))
+        check("wereld : nummer en vlaggen bewaard", kept.get("world", {}).get("id") == a.world and kept["world"]["born"] is True, str(kept)[:200])
+        world = a.world
+        c = join(port, "c", mark=world, guest=True)
+        check("wereld : save met het goede kenmerk hoort er meteen bij", status(c) == 1 and TOWER in flags_of(c))
+        d = join(port, "d", guest=True)
+        check("wereld : nieuwe derde speler krijgt de vraag alleen zelf", status(d) == 2 and quiet(a) and quiet(b) and quiet(c))
+        check("wereld : zonder antwoord wordt er niets gedeeld", not flags_of(d))
+        d.send(f"FLAG {TOWER2} 1\nRUPJ 900 1")
+        a.pump(0.4)
+        check("wereld : ook niets van hem naar de wereld", not a.take("FLAG") and not d.take("RUPT"))
+        d.send(MTX)
+        check("wereld : samen spelen gaat wel gewoon", a.expect(f"MTX {d.pid} ").startswith("MTX"))
+        d.send("WRLA 1")
+        check("wereld : na ja hoort hij erbij", status(d) == 1 and TOWER in flags_of(d))
+        a.send("WRLA 1")
+        check("wereld : antwoord zonder vraag telt niet", quiet(a))
+        for bad in ("WRLD 123 0", f"WRLD {NONE} 5000", f"WRLD {'A' * 16} 0", "WRLD", "WRLA 2", "WRLE 1"):
+            a.send(bad)
+        check("wereld : kapotte regels tellen niet", quiet(a) and TOWER in flags_of(a))
+    finally:
+        stop()
+
+    # Minigame (plugin minigame_guard.hpp) : de mod meldt "geen kenmerk, nog niet bekend". Dan wordt er met hem niets gedeeld en ook
+    # niets gevraagd ; de anderen spelen door, en na het terugladen krijgt hij wat er intussen gebeurde.
+    try:
+        port, state = server("minigame")
+        a = join(port, "a")
+        status(a)
+        b, c = join(port, "b", mark=a.world, guest=True), join(port, "c", mark=a.world, guest=True)
+        check("minigame : drie spelers in een wereld", (status(b), status(c)) == (1, 1))
+        a.send(f"FLAG {TOWER} 1\nRUPJ 100 1")
+        b.send("RUPJ 100 1")
+        c.send("RUPJ 100 1")
+        for f in (a, b, c):
+            f.pump(0.4)
+            f.take("")
+        for name, player, others in (("gast", b, (a, c)), ("host", a, (b, c))):
+            other, third = others
+            tower = {"gast": TOWER2, "host": SHRINE}[name]
+            player.send(f"WRLD {NONE} -1")
+            check(f"minigame : {name} erin, geen vraag", quiet(player) and quiet(other) and quiet(third))
+            wrong = crc("MapTower_09")
+            player.send(f"FLAG {wrong} 1\nFLAGL {wrong} 1\nRUP 5000 2\nTIME 120.0 99 0")
+            other.pump(0.4)
+            third.pump(0.1)
+            got = [line for f in others for line in f.take("FLAG") + f.take("RUPT") if wrong in line or "5" in line.split()[1:2]]
+            check(f"minigame : niets van de {name} naar de anderen", not got, str(got))
+            player.take("")
+            other.send(f"FLAG {tower} 1\nRUP 7 {3 if name == 'gast' else 4}")
+            check(f"minigame : de anderen delen gewoon door ({name} weg)", third.expect("FLAG").split()[2] == tower and third.expect("RUPT"))
+            player.send("STATE")
+            player.pump(0.5)
+            got = player.take("FLAG") + player.take("RUPT") + player.take("TIME")
+            check(f"minigame : niets naar de {name}, ook niet als hij erom vraagt", not got, str(got))
+            player.send(MTX)
+            check(f"minigame : de anderen zien de {name} wel", other.expect(f"MTX {player.pid} ").startswith("MTX"))
+            player.send("MGAME surf1 77 1 0 5 1 1000")
+            got = other.expect(f"MGAME {player.pid} ")
+            check(f"minigame : de stand van de {name} komt wel door", got == f"MGAME {player.pid} surf1 77 1 0 5 1 1000", got)
+            other.send("MGAME surf1 77 1 0 5 2 1500")
+            got = player.expect(f"MGAME {other.pid} ")
+            check(f"minigame : de {name} hoort de stand van een ander", got == f"MGAME {other.pid} surf1 77 1 0 5 2 1500", got)
+            ms = {"gast": 60000, "host": 50000}[name]
+            other.send("CAP MBEST 1")
+            other.pump(0.3)
+            other.take("")
+            player.send(f"NICK {name.encode().hex()}\nMGAME surf1 77 1 0 6 9 {ms}")
+            got = other.expect("MBEST surf1")
+            check(f"minigame : de tijd van de {name} telt, ook met zijn save dicht", got.split()[4:6] == ["9", str(ms)], got)
+            player.send(f"WRLD {a.world} -1")
+            check(f"minigame : {name} terug, meteen weer open", status(player) == 1)
+            have = flags_of(player)
+            check(f"minigame : {name} krijgt wat er intussen was, en niets van zichzelf", tower in have and TOWER in have and wrong not in have, str(have))
+            player.take("RUPT")
+            player.send("RUPJ 100 9")
+            total = player.expect("RUPT").split()[1]
+            check(f"minigame : {name} terug met het geld van toen, het gedeelde totaal telt", total == {"gast": "107", "host": "114"}[name], total)
+            for f in (a, b, c):
+                f.pump(0.2)
+                f.take("")
+        kept = saved(state, lambda d: SHRINE in d.get("flags", ()))
+        check("minigame : dezelfde wereld, niets fout bewaard", kept["world"]["id"] == a.world and crc("MapTower_09") not in kept["flags"]
+              and kept.get("rupees") == 114, str(kept.get("rupees")))
+        b.send("WRLD 00000000000000ab 5")
+        b.send(f"WRLD {NONE} -1\nMGAME surf1 78 1 0 6 9 40000")
+        c.send("CAP MBEST 1")
+        c.pump(0.5)
+        got = [line for line in c.take("MBEST surf1") if " 40000 " in line]
+        check("minigame : een tijd uit een andere save telt hier niet", not got, str(got))
+        b.close()
+        again = join(port, "b", mark=a.world, guest=True)
+        check("minigame : weggevallen in een minigame, daarna gewoon terug", status(again) == 1 and SHRINE in flags_of(again))
+    finally:
+        stop()
+
+    # Nieuwe wereld met een vriend die nog de vorige mod heeft : niemand weet of zijn save oud is.
+    try:
+        port, state = server("nieuw-v11")
+        c = join(port, "c", old=True, guest=True)
+        a = join(port, "a")
+        c.send(f"FLAG {TOWER} 1")
+        a.pump(0.4)
+        check("wereld : gast met de vorige mod brengt niets in een nieuwe wereld", status(a) == 1 and not a.take("FLAG") and not flags_of(a))
+        c.send(MTX)
+        check("wereld : maar speelt wel mee", a.expect(f"MTX {c.pid} ").startswith("MTX"))
+    finally:
+        stop()
+    try:
+        port, state = server("allebei-v11")
+        c = join(port, "c", old=True, guest=True)
+        a = join(port, "a", old=True)
+        check("wereld : allebei de vorige mod, de gast verbindt opnieuw zodra de host er is", c.closed(3))
+        c = join(port, "c", old=True, guest=True)
+        a.send(f"FLAG {TOWER} 1")
+        check("wereld : en dan gaat alles zoals vroeger", c.expect("FLAG").split()[2] == TOWER)
+    finally:
+        stop()
+
+    # Oude wereld bij een nieuwe server.
+    try:
+        port, state = server("oud-bij-nieuw")
+        a = join(port, "a", real=9)
+        check("wereld : oude save op een lege server, vraag aan de host", status(a) == 6)
+        a.send(f"FLAG {TOWER} 1")
+        b = join(port, "b", guest=True)
+        check("wereld : intussen wacht de gast", quiet(b))
+        a.send("WRLA 0")
+        check("wereld : nee, dan niets delen", status(a) == 0 and not flags_of(a))
+        a.send(f"WRLD {'5' * 16} 9")
+        check("wereld : ook met een kenmerk van elders eerst de vraag", status(a) == 6)
+        a.send("WRLA 1")
+        check("wereld : ja, dan houdt de wereld haar eigen nummer", a.expect("WRLD ") == f"WRLD 1 {'5' * 16}")
+        check("wereld : de gast krijgt daarna zijn eigen antwoord", b.expect("CAP WRLD 1 ").endswith("5" * 16) and status(b) == 1)
+        a.send(f"FLAG {TOWER} 1")
+        check("wereld : en dan pas de voortgang", b.expect("FLAG").split()[2] == TOWER)
+    finally:
+        stop()
+
+    # Server van voor de kenmerken : bekende saves een vraag, en niets kwijt.
+    old_state = {"flags": [TOWER, SHRINE], "mail": {SAVE["a"]: [], SAVE["b"]: []}, "rupees": 500}
+    try:
+        port, state = server("v11", old_state)
+        a = join(port, "a", real=2)
+        check("wereld : save van voor de kenmerken, een duidelijke vraag aan de host", status(a) == 4)
+        a.send("WRLA 0")
+        check("wereld : nee wist niets", status(a) == 0 and set(saved(state)["flags"]) == {TOWER, SHRINE})
+        a.send(f"WRLD {NONE} 2")
+        status(a)
+        a.send("WRLA 1")
+        check("wereld : ja, alles gaat door", status(a) == 1 and flags_of(a) >= {TOWER, SHRINE})
+        b = join(port, "b", real=2, old=True)
+        check("wereld : bekende speler met de vorige mod speelt gewoon door", flags_of(b) >= {TOWER, SHRINE})
+        c = join(port, "c", real=30, old=True, guest=True)
+        check("wereld : onbekende save met de vorige mod krijgt niets", not flags_of(c))
+        c.send(f"FLAG {TOWER2} 1")
+        a.pump(0.4)
+        check("wereld : en geeft niets", not a.take("FLAG"))
+        c.send(MTX)
+        check("wereld : maar hij is wel gewoon te zien, niet geweigerd", a.expect(f"MTX {c.pid} ").startswith("MTX") and not c.closed(0.3))
+        d = join(port, "d", mark="7" * 16, real=5, guest=True)
+        check("wereld : save van een andere vriend, vraag", status(d) == 3)
+        d.send("WRLA 1")
+        check("wereld : ja, hij krijgt de wereld", status(d) == 1 and flags_of(d) >= {TOWER, SHRINE})
+        d.send(f"FLAG {TOWER2} 1\nFLAG {TOWER} 1\nRUPJ 90000 1\nWRLE")
+        a.pump(0.5)
+        check("wereld : wat hij al had blijft van hem", not a.take("FLAG") and TOWER2 not in flags_of(a))
+        a.send("RUPJ 500 1")
+        check("wereld : zijn geld verandert het totaal niet", a.expect("RUPT").split()[1] == "500")
+        new = crc("Clear_Dungeon044")
+        d.send(f"FLAG {new} 1\nFLAG {TOWER2} 1")
+        got = [a.expect("FLAG").split()[2]]
+        a.pump(0.4)
+        got += [line.split()[2] for line in a.take("FLAG ")]
+        check("wereld : wat hij daarna doet wordt gedeeld, het oude nooit", got == [new], str(got))
+        kept = saved(state, lambda s: s["world"]["own"].get(SAVE["d"], {}).get("done"))
+        check("wereld : dat blijft zo na een herstart", kept["world"]["own"][SAVE["d"]] == {"done": True, "flags": [TOWER2], "moon": []}, str(kept["world"]["own"]))
+        a.send(f"FLAG {TOWER2} 1")
+        check("wereld : doet een ander die toren ook, dan is hij van iedereen", d.expect("FLAG").split()[2] == TOWER2)
+    finally:
+        stop()
+
+    # De host laadt een nieuwe of een andere save : de server wisselt van wereld en bewaart de vorige.
+    try:
+        port, state = server("wissel", old_state)
+        listed = state.replace(".json", ".niet-delen.txt")
+        a = join(port, "a", real=0)
+        first = a.world
+        check("wereld : host met een nieuwe save op een oude server, vraag", status(a) == 5)
+        a.send("WRLA 0")
+        check("wereld : nee, dan begint de server een nieuwe wereld", a.closed(8))
+        a = join(port, "a", real=0)
+        second = a.world
+        check("wereld : zonder oude voortgang", second != first and status(a) == 1 and not flags_of(a))
+        archive = os.path.join(os.path.dirname(state), "werelden", first)
+        check("wereld : de oude wereld is bewaard", set(saved(os.path.join(archive, "partie-coop.json"))["flags"]) == {TOWER, SHRINE})
+        a.send(f"FLAG {TOWER2} 1")
+        saved(state, lambda d: TOWER2 in d.get("flags", ()))
+        g = join(port, "b", mark=first, real=2, guest=True)
+        check("wereld : een gast laat de server nooit wisselen", status(g) == 3)
+        a.send(f"WRLD {first} 2")
+        check("wereld : host laadt zijn oude save weer, de server wisselt terug", a.closed(8))
+        a = join(port, "a", mark=first, real=2)
+        got = flags_of(a)
+        check("wereld : precies de oude voortgang", status(a) == 1 and {TOWER, SHRINE} <= got and TOWER2 not in got, str(got))
+        kept = saved(os.path.join(os.path.dirname(state), "werelden", second, "partie-coop.json"))
+        check("wereld : de nieuwe wereld is ook bewaard", kept.get("flags") == [TOWER2], str(kept)[:200])
+        check("wereld : lijst niet verzonnen", not os.path.exists(listed))
+    finally:
+        stop()
+
+
+def rupee_load_tests(tmp, check):
+    """Eigen save geladen (RUPW/RUPK/RUPN) : alleen zijn eigen uitgaven en verkopen gaan terug."""
+    state = os.path.join(tmp, "rupees-laden.json")
+    A, B, C = "a1" * 16, "b2" * 16, "c3" * 16
+    seqs = {}
+
+    def join(save, money, own):
+        p = Fake(port)
+        peers.append(p)
+        p.send(f"PROF {save}")
+        seqs[p] = 0
+        return p, load(p, money, own)
+
+    def load(p, money, own):
+        seqs[p] += 1
+        p.send(f"RUPW {own} {seqs[p]}\nRUPJ {money} {seqs[p]}")
+        return p.expect("RUPN"), f"RUPT {total(p, seqs[p])} {seqs[p]}"
+
+    def change(p, delta, keep=0):
+        seqs[p] += 1
+        p.send((f"RUPK {keep} {seqs[p]}\n" if keep else "") + f"RUP {delta} {seqs[p]}")
+        return total(p, seqs[p])
+
+    def total(p, ack):
+        while True:
+            words = p.expect("RUPT").split()
+            if int(words[2]) >= ack:
+                return int(words[1])
+
+    peers = []
+    port = free_port()
+    relay = start_relay(port, state, limits={"STATE_SAVE_TICKS": 1})
+    try:
+        a, got = join(A, 500, "-")
+        check("geld laden : eerste keer, teller begint op 0", got == ("RUPN 0 1", "RUPT 500 1"), str(got))
+        b, _ = join(B, 500, "-")
+        c, _ = join(C, 500, "-")
+        change(a, -100)                      # opgeslagen met teller -100
+        change(a, -50)                       # gekocht
+        change(b, -30)                       # de vrienden gaan gewoon door
+        check("geld laden : drie spelers, een totaal", change(c, 200) == 520)
+        for p in (a, b):
+            p.pump(0.2)
+            p.take("RUPT")
+        got = load(a, 400, -100)
+        check("geld laden : Game Over na kopen, alleen zijn geld komt terug", got == (f"RUPN -100 {seqs[a]}", f"RUPT 570 {seqs[a]}"), str(got))
+        check("geld laden : de anderen krijgen dat totaal ook", b.expect("RUPT").split()[1] == "570")
+        check("geld laden : nog eens laden geeft niets extra", load(a, 400, -100)[1].split()[1] == "570")
+        change(a, 80)                        # verkocht
+        check("geld laden : verkocht en doodgegaan, dat geld gaat weer weg", load(a, 400, -100)[1].split()[1] == "570")
+        change(a, 300, 300)                  # kist
+        check("geld laden : geld uit een kist blijft", load(a, 400, -100)[1].split()[1] == "870")
+        change(a, 60, 100)                   # kist van 100 en in dezelfde tel iets van 40 gekocht
+        check("geld laden : kist en aankoop in een regel", load(a, 400, -100)[1].split()[1] == "970")
+        got = load(a, 400, "-")
+        check("geld laden : save zonder zekere stand draait niets terug", got == (f"RUPN -100 {seqs[a]}", f"RUPT 970 {seqs[a]}"), str(got))
+        change(a, 900)
+        change(b, -1850)
+        check("geld laden : nooit onder 0", load(a, 400, -100)[1].split()[1] == "0")
+        change(a, -5)
+        change(b, 999990)
+        check("geld laden : nooit boven het maximum", load(a, 400, 95)[1].split()[1] == "999999")
+        a.send(f"RUPW 5 99\nRUPJ 400 {seqs[a] + 1}")
+        seqs[a] += 1
+        check("geld laden : een teller met een ander volgnummer telt niet", total(a, seqs[a]) == 999999 and not a.take("RUPN"))
+        for bad in ("RUPW x 90", "RUPW 5", "RUPK - 90", "RUPW 99999999999 90"):
+            a.send(bad)
+        a.send("HP 9 16")
+        b.expect("HP ")
+        b.send("RUP -899999 50")             # teller van b telt door
+        total(b, 50)
+        # Spel van c gesloten zonder opslaan : hij komt terug met een save van voor zijn verkoop van 200.
+        c.close()
+        b.expect(f"BYE {c.pid}")
+        c, got = join(C, 500, 0)
+        check("geld laden : spel gesloten zonder opslaan", got[1].split()[1] == "99800", str(got))
+        time.sleep(0.5)
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+    with open(state, encoding="utf-8") as f:
+        kept = json.load(f).get("rupee_net")
+    check("geld laden : tellers bewaard, zonder die van een oudere mod", kept is not None and A not in kept and kept.get(C) == 0 and B in kept, str(kept))
+    port = free_port()
+    relay = start_relay(port, state)
+    peers = []
+    try:
+        c, got = join(C, 700, 40)            # 40 verkocht en opgeslagen terwijl de server weg was
+        check("geld laden : na een herstart van de server klopt de teller nog", got[1].split()[1] == "99840", str(got))
+        a, got = join(A, 400, -100)
+        check("geld laden : onbekende teller, dan niets terug", got == ("RUPN -100 1", "RUPT 99840 1"), str(got))
+    finally:
+        for peer in peers:
+            peer.close()
+        relay.kill()
+        relay.wait()
+
+
 def rupee_tests(tmp, check):
     """Gedeelde rupees (plugin rupees.hpp) : RUPJ/RUP naar de relay, RUPT terug naar iedereen in de portemonnee."""
     state = os.path.join(tmp, "rupees.json")
@@ -4322,11 +4912,113 @@ def friendly_fire_tests(check):
             got = b.take("PVP")
             wanted = [f"PVP {a.pid} {k} 22" for k in ((1, 2, 3, 4) if value == "1" else (4,))]
             check(f"treffers bij RULE FF {value}", got == wanted, str(got))
+            # Element en zwaarte horen bij de PVP erachter : alleen met AAN, en geldig.
+            for line in ("PVPE 2 1", "PVP 1 9", "PVPE 4 1", "PVPE 1 3", "PVPE 1", "SAVED 0"):
+                a.send(line)
+            b.expect("SAVED")
+            got = [l for l in b.lines if l.startswith("PVP")]
+            check(f"element bij RULE FF {value}", got == ([f"PVPE {a.pid} 2 1", f"PVP {a.pid} 1 9"] if value == "1" else []), str(got))
+            b.take("PVP")
             a.close()
             b.close()
         finally:
             relay.kill()
             relay.wait()
+
+
+def friendly_fire_group_tests(check):
+    """Drie en vier spelers : een klap komt alleen bij wie geraakt is, in de goede volgorde, ook als hij niet de maat is."""
+    for value in ("1", "0"):
+        port = free_port()
+        relay = start_relay(port, None, "--max-players", "4", "--mates", "1", "--friendly-fire", value)
+        players = []
+        try:
+            for _ in range(4):
+                players.append(Fake(port, password=""))
+                # Zonder eigen naam is een stille speler op hetzelfde adres dezelfde speler die opnieuw verbindt.
+                players[-1].send(f"NICK {f'Klap{len(players)}'.encode().hex()}")
+                players[-1].send("CAP POPS 2")
+                players[-1].expect("RULE FF ")
+            a, rest = players[0], players[1:]
+            for n, p in enumerate(rest):       # een zwaai die alle drie raakt : elk zijn eigen bericht
+                a.send(f"PVPE {n + 1} 2 {p.pid}")
+                a.send(f"PVP 1 {20 + n} {p.pid}")
+                a.send(f"PVP 4 {30 + n} {p.pid}")
+            a.send(f"PVP 1 99 {a.pid}")         # zichzelf en iemand die er niet is
+            a.send("PVP 1 99 98765")
+            rest[2].send(f"PVP 2 7 {rest[0].pid}")
+            for p in players:
+                p.pump(0.6)
+            for n, p in enumerate(rest):
+                hits = [f"PVPE {a.pid} {n + 1} 2", f"PVP {a.pid} 1 {20 + n}"] if value == "1" else []
+                wanted = hits + [f"PVP {a.pid} 4 {30 + n}"] + ([f"PVP {rest[2].pid} 2 7"] if n == 0 and value == "1" else [])
+                got = [l for l in p.lines if l.startswith("PVP")]
+                check(f"FF {value}, vier spelers : P{n + 2} krijgt alleen zijn eigen klappen", sorted(got) == sorted(wanted) and got[:len(hits)] == hits, str(got))
+            check(f"FF {value}, vier spelers : de slaander krijgt niets", not [l for l in a.lines if l.startswith("PVP")], str(a.lines))
+        finally:
+            for p in players:
+                p.close()
+            relay.kill()
+            relay.wait()
+
+
+def friendly_fire_mixed_tests(check):
+    """Drie spelers van wie een met V1.1 (geen CAP POPS, geen ontvanger), en een laatkomer : niemand krijgt andermans klap of loopt vast."""
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "4", "--mates", "1", "--friendly-fire", "1")
+    players = []
+    try:
+        def join(new, x):
+            p = Fake(port, password="")
+            players.append(p)
+            p.expect("WELCOME")
+            p.send(f"NICK {f'Mix{len(players)}'.encode().hex()}")
+            if new:
+                p.send("CAP POPS 2")
+            p.send(f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 MainField")
+            check(f"speler {len(players)} hoort bij binnenkomst dat elkaar raken aan staat", p.expect("RULE FF ") == "RULE FF 1")
+            return p
+        old, a = join(False, 0), join(True, 2)
+        old.send("PVP 1 11")
+        check("V1.1 raakt zijn maat (twee spelers)", a.expect("PVP ") == f"PVP {old.pid} 1 11")
+        c = join(True, 300)
+        for p in players:
+            p.pump(0.8)
+            p.lines.clear()
+        old.send("PVP 1 12")
+        for p in players:
+            p.pump(0.5)
+        got = [[l for l in p.lines if l.startswith("PVP")] for p in (a, c)]
+        check("V1.1 met drie : zijn klap komt bij precies een speler, zijn maat", got == [[f"PVP {old.pid} 1 12"], []], str(got))
+        for source, amount in ((a, 13), (c, 14)):
+            source.send(f"PVPE 2 1 {old.pid}")
+            source.send(f"PVP 1 {amount} {old.pid}")
+        c.send(f"PVP 2 15 {a.pid}")
+        for p in players:
+            p.lines.clear()
+        old.pump(0.8)
+        a.pump(0.5)
+        got = [l for l in old.lines if l.startswith("PVP ")]
+        check("V1.1 krijgt de klappen van beide anderen", sorted(got) == sorted([f"PVP {a.pid} 1 13", f"PVP {c.pid} 1 14"]), str(got))
+        check("de derde raakt ook wie niet zijn maat is", [l for l in a.lines if l.startswith("PVP")] == [f"PVP {c.pid} 2 15"], str(a.lines))
+        d = join(True, 4)
+        d.send(f"PVP 3 16 {c.pid}")
+        check("de vierde, later binnen, raakt de derde", c.expect("PVP ") == f"PVP {d.pid} 3 16")
+        c.close()
+        players.remove(c)
+        old.lines.clear()
+        a.send(f"PVP 1 17 {c.pid}")          # net vertrokken
+        a.send(f"PVP 1 18 {d.pid}")
+        check("een klap op wie net weg is gaat nergens heen", d.expect("PVP ") == f"PVP {a.pid} 1 18" and not old.take("PVP "))
+        for p in players:                     # iedereen leeft nog
+            p.lines.clear()
+        old.send("SAVED 0")
+        check("niemand is losgeraakt", all(p.expect("SAVED ") == f"SAVED {old.pid} 0" for p in (a, d)))
+    finally:
+        for p in players:
+            p.close()
+        relay.kill()
+        relay.wait()
 
 
 def rescue_tests(tmp, check):
@@ -4653,11 +5345,12 @@ def seat_tests(check):
 
     # Drie spelers toegestaan : ontvanger achter persoonlijke berichten.
     port = free_port()
-    relay = start_relay(port, None, "--max-players", "3")
+    relay = start_relay(port, None, "--max-players", "3", limits={"MANY_NEEDS_POPS": False})
     peers = []
     try:
         for name in ("Een", "Twee", "Drie"):
             peers.append(join(port, name))
+            peers[-1].send("CAP POPS 2")   # een mod van voor V1.2 heeft maar een klok, en hoort hem dus alleen van zijn maat
             inside(peers[-1])
         a, b, c = peers
         check("drie spelers : iedereen krijgt CAP TO", all(p.expect("CAP TO") == "CAP TO 1" for p in peers))
@@ -4687,10 +5380,59 @@ def seat_tests(check):
         relay.wait()
 
 
+def return_tests(check):
+    """Met zijn tweeen op een server voor vier : wie wegvalt en terugkomt is dezelfde speler, en geen enkele regel van hem gaat verloren."""
+    still = "1 0 0 0 0 1 0 0 0 0 1 0"
+    state = ["GEAR 00000001 0 0", f"WPN 2 00000002 {still}", f"VEH 1 {still}", f"HORS 1 0 0 0 0 {still}", "HP 5 16", "ACT 3"]
+
+    def join(port, source, new):
+        p = Fake(port, source=source)
+        p.send("AUTH 0")
+        p.expect("WELCOME")
+        if new:
+            p.send("CAP ROST 1\nCAP POPS 2")
+        p.send("NICK " + (b"Een" if source == "127.0.0.1" else b"Twee").hex())
+        for line in state:
+            p.send(line)
+        return p
+
+    for new, mods in ((False, "mod van V1.1"), (True, "mod van nu")):
+        port = free_port()
+        relay = start_relay(port, None, "--max-players", "4")   # zoals de launcher hem start
+        peers = []
+        try:
+            a, b = join(port, "127.0.0.1", new), join(port, "127.0.0.2", new)
+            peers += [a, b]
+            b.expect("RULE FF"), a.expect("ACT")
+            for how in ("half open", "net weg"):
+                if how == "half open":     # oude verbinding blijft open, hij komt terug vanaf een ander adres
+                    time.sleep(3.2)
+                else:
+                    peers[-1].close()
+                a.send("HP 9 16")
+                a.pump(0.2)
+                a.lines.clear()
+                again = join(port, "127.0.0.4", new)
+                peers.append(again)
+                again.expect("RULE FF", 9)
+                a.expect("ACT")
+                missing = [line for line in state if f"{line.split()[0]} {again.pid} {line.split(' ', 1)[1]}" not in a.lines + [f"ACT {again.pid} 3"]]
+                check(f"terug met zijn tweeen, {mods}, {how} : alles komt aan", not missing, f"{missing} {a.lines}")
+                check(f"terug met zijn tweeen, {mods}, {how} : de ander merkt geen derde speler",
+                      not any(line.startswith("POP ") for line in a.lines) and not again.closed(0.3), str(a.lines))
+        except (AssertionError, OSError) as exc:
+            check(f"terug met zijn tweeen, {mods}", False, str(exc))
+        finally:
+            for peer in peers:
+                peer.close()
+            relay.kill()
+            relay.wait()
+
+
 def mate_tests(check):
     """--mates 1 : drie en vier spelers, ieder ziet er een als partner ; de wereld is van iedereen."""
     port = free_port()
-    relay = start_relay(port, None, "--max-players", "4", "--mates", "1", limits={"MATE_HOLD": 0.5, "MATE_PIN": 3.0})
+    relay = start_relay(port, None, "--max-players", "4", "--mates", "1", limits={"MATE_HOLD": 0.5, "MATE_PIN": 3.0, "MANY_NEEDS_POPS": False})
     peers = []
     still = "1 0 0 0 0 1 0 0 0 0 1 0"
 
@@ -4828,6 +5570,473 @@ def mate_tests(check):
         relay.wait()
 
 
+def pop_tests(check):
+    """Drie en vier spelers met CAP POPS : iedereen ziet iedereen, en met zijn tweeen verandert er niets."""
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "4", limits={"MATE_HOLD": 0.5, "OLD_MOD_WAIT": 1.5, "SEAT_KEEP": 1.0, "MATE_DEMO": 1.0})
+    peers, where = [], {}
+    still = "1 0 0 0 0 1 0 0 0 0 1 0"
+
+    def join(name, new=True, seconds=8.0):
+        p = Fake(port, source=names[name])
+        p.send("AUTH 0")
+        p.expect("WELCOME")
+        p.send("CAP ROST 1")
+        if new:
+            p.send("CAP POPS 2")
+        p.send("NICK " + name.encode().hex())
+        p.expect("RULE FF", seconds)
+        peers.append(p)
+        p.send("GEAR 0000000%d 0 0" % len(peers)), p.send(f"WPN 2 0000000{len(peers)} {still}")
+        return p
+
+    def settle(seconds=0.6):
+        end = time.time() + seconds
+        while time.time() < end:
+            for p in peers:
+                x, scene = where[p.pid]
+                p.send(f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 {scene}")
+                p.pump(0.05)
+
+    def clear():
+        for p in peers:
+            p.pump(0.1)
+            p.lines.clear()
+
+    def seen(p):
+        """Wie p als maat ziet en wie als extra pop."""
+        return ({int(line.split()[1]) for line in p.lines if line.startswith("MTX ")},
+                {int(line.split()[2]) for line in p.lines if line.startswith("POP MTX ")})
+
+    names = {"Host": "127.0.0.1", "Anna": "127.0.0.2", "Bram": "127.0.0.3", "Cas": "127.0.0.4", "Oud": "127.0.0.5"}
+    try:
+        a = join("Host")
+        b = join("Anna")
+        where |= {a.pid: (0, "MainField"), b.pid: (3000, "MainField")}
+        a.send("ACT 3")
+        settle()
+        check("poppen, twee spelers : gewone regels en geen POP", seen(a) == ({b.pid}, set()) and seen(b) == ({a.pid}, set())
+              and b.take("ACT") == [f"ACT {a.pid} 3"] and not any(line.startswith("POP") for p in peers for line in p.lines))
+        check("poppen, twee spelers : kleding komt een keer, niets wordt gewist", a.take("GEAR") == [f"GEAR {b.pid} 00000002 0 0"], str(a.lines))
+
+        clear()
+        a.send("DEMO Demo001_0 Start"), a.send(f"BOMB 0 1 5 {still} 0 MainField"), a.send("SWAI 1a2b3c4d 1 9")
+        settle(0.3)
+        got = [line for line in b.lines if not line.startswith("MTX ")]
+        check("poppen, twee spelers : filmpje, bom en schakelaar zonder iets extra's", got == [f"DEMO {a.pid} Demo001_0 Start",
+              f"BOMB {a.pid} 0 1 5 {still} 0 MainField", f"SWAI {a.pid} 1a2b3c4d 1 9 MainField"], str(got))
+
+        # Een mod van voor V1.2 als derde : een duidelijke melding, geen half meedoen.
+        clear()
+        try:
+            join("Oud", new=False, seconds=4.0)
+            check("oude mod als derde : geweigerd", False)
+        except (AssertionError, OSError):
+            pass
+        old = Fake(port, source=names["Oud"])
+        old.send("AUTH 0"), old.send("CAP ROST 1"), old.send("NICK " + "Oud".encode().hex())
+        shut = old.closed(5.0)
+        check("oude mod als derde : andere versie en de lijn gaat dicht", shut and f"HELLO {old.pid} {VERSION + 1}" in old.lines
+              and not any(line.startswith("RULE") for line in old.lines), str(old.lines))
+        old.close()
+        a.pump(0.2)
+        check("oude mod als derde : de anderen merken er niets van", not a.take("SEAT") and not a.take("BYE"), str(a.lines))
+
+        # De derde : ieder ziet er twee, een gewoon en een als pop, met kleding en wapen.
+        c = join("Bram")
+        where[c.pid] = (50, "MainField")
+        clear()
+        settle(1.5)
+        got = {p.pid: seen(p) for p in peers}
+        check("drie spelers : ieder ziet de twee anderen", all(m | x == {q.pid for q in peers if q is not p} and len(m) >= 1
+              for p in peers for m, x in [got[p.pid]]), str(got))
+        settle(0.3)
+        clear()
+        settle(0.5)
+        got = {p.pid: seen(p) for p in peers}
+        check("drie spelers : een maat en een pop, nooit dezelfde", all(len(m) == 1 and len(x) == 1 and not m & x for m, x in got.values()), str(got))
+        d = join("Cas")
+        where[d.pid] = (60, "MainField")
+        clear()
+        settle(1.5)
+        firsts = {}
+        for i, line in enumerate(a.lines):
+            if line.startswith("POP "):
+                firsts.setdefault((int(line.split()[2]), line.split()[1]), i)
+        pops = {pid for pid, verb in firsts}
+        check("vier spelers : een pop begint met zijn plek, dan kleding en wapen", d.pid in pops and
+              firsts[d.pid, "MTX"] < firsts[d.pid, "GEAR"] < 9999 and firsts[d.pid, "MTX"] < firsts[d.pid, "WPN"], str(firsts))
+        clear()
+        settle(0.5)
+        got = {p.pid: seen(p) for p in peers}
+        check("vier spelers : ieder ziet de drie anderen, elk op een manier",
+              all(len(m) == 1 and len(x) == 2 and not m & x for m, x in got.values()), str(got))
+
+        # Actie, leven, paard : van iedereen, bij ieder een keer.
+        clear()
+        d.send("ACT 5"), d.send("HP 8 16"), d.send(f"HORS 1 0 0 0 0 {still}"), d.send(f"HPRK 1 0 0 0 0 {still} MainField"), d.send(f"HPR2 1 3c 0 0 0 {still} MainField")
+        settle(0.4)
+        ok = all(len([line for line in p.lines if line.removeprefix("POP ").startswith(f"{verb} {d.pid} ")]) == 1
+                 for p in (a, b, c) for verb in ("ACT", "HP", "HORS", "HPRK", "HPR2"))
+        check("vier spelers : actie, leven en paard komen bij ieder een keer aan", ok, str([p.lines for p in (a, b, c)]))
+
+        # Bom, ijs, kampvuur, schakelaar en vuur : bij iedereen, met het echte nummer (de mod houdt ze per speler uit elkaar).
+        clear()
+        for line in (f"BOMB 0 1 5 {still} 0 MainField", f"ICE 1 7 1 {still} MainField", "CAMP 2 3 2 1 2 3 MainField",
+                     "SWAI 1a2b3c4d 1 9", "FIRE 0 1 2 3 MainField", f"RUNE 1 1a2b3c4d 100 {still} MainField"):
+            d.send(line)
+        settle(0.4)
+        ok = all([line.split()[1] for line in p.take(verb)] == [str(d.pid)] for p in (a, b, c)
+                 for verb in ("BOMB", "ICE", "CAMP", "SWAI", "FIRE", "RUNE"))
+        check("vier spelers : bom, ijs, kampvuur, schakelaar, vuur en rune van iedereen, op eigen naam", ok, str([p.lines for p in (a, b, c)]))
+        clear()
+        a.send(f"ICEX {d.pid} 1 7 MainField"), a.send(f"CAMX {d.pid} 2 3 0 MainField")
+        settle(0.3)
+        check("vier spelers : een vraag over ijs of kampvuur alleen bij de maker", len(d.take("ICEX")) == len(d.take("CAMX")) == 1
+              and not any(p.take(verb) for p in (b, c) for verb in ("ICEX", "CAMX")))
+
+        # Filmpje : de mod speelt het alleen mee met zijn maat, dus die wordt hij eerst, bij iedereen.
+        for who, others in ((c, (a, b, d)), (d, (a, b, c))):
+            clear()
+            who.send("DEMO Demo001_0 Start")
+            settle(0.4)
+            ok = True
+            for p in others:
+                at = next((i for i, line in enumerate(p.lines) if line.startswith(f"DEMO {who.pid} ")), -1)
+                before = [line.split()[1] for line in p.lines[:max(at, 0)] if line.startswith("MTX ")]
+                now = seen(p)[0]
+                ok &= at >= 0 and len(now) <= 2 and [line.split()[1] for line in p.lines if line.startswith("MTX ")][-1] == str(who.pid)
+                ok &= not before or before[-1] == str(who.pid)
+            check("vier spelers : wie een filmpje krijgt is dan ieders maat", ok, str([p.lines for p in others]))
+            settle(1.2)
+        clear()
+        c.send("DEMO Demo001_0 Start"), settle(0.2), b.send("DEMO Demo002_0 Start")
+        settle(0.3)
+        last = [line.split()[1] for line in a.lines if line.startswith("MTX ")][-1]
+        check("vier spelers : een tweede filmpje haalt niemand uit het eerste", last == str(c.pid) and len(a.take("DEMO")) == 2, str(a.lines))
+        settle(1.2)
+
+        # Wereld : precies een keer bij ieder ander, ook als twee het tegelijk melden.
+        clear()
+        a.send("FLAG 5ead9991 1"), c.send("FLAG 5ead9991 1"), d.send("LIFE cafe0003 12")
+        settle(0.5)
+        flags = [len([line for p2 in [p] for line in p2.lines if line.startswith("FLAG ") and "5ead9991" in line]) for p in peers]
+        check("vier spelers : een vlag (Korok, schrijn, quest) komt bij ieder hooguit een keer", sum(flags) == 3 and max(flags) == 1, str(flags))
+        check("vier spelers : vijandleven bij alle anderen", all(len(p.take("LIFE")) == 1 for p in (a, b, c)) and not d.take("LIFE"))
+
+        # Maat blijft als hij in de buurt is : anders springt de gewone pop steeds over.
+        mate = {p.pid: next(iter(seen(p)[0])) for p in peers if seen(p)[0]}
+        where[a.pid], where[b.pid], where[c.pid], where[d.pid] = (0, "MainField"), (70, "MainField"), (50, "MainField"), (5, "MainField")
+        settle(1.0)
+        clear()
+        where[c.pid], where[d.pid] = (5, "MainField"), (50, "MainField")
+        settle(1.5)
+        clear()
+        settle(0.4)
+        first = seen(a)[0]
+        where[c.pid], where[d.pid] = (50, "MainField"), (5, "MainField")
+        settle(1.5)
+        clear()
+        settle(0.4)
+        check("maat : wisselt niet zolang hij binnen 100 m is", seen(a)[0] == first and len(first) == 1, f"{mate} {first} {seen(a)}")
+
+        # Een schrijn in : zijn pop weg, en weer terug met alles erbij.
+        other = next(p for p in (b, c, d) if p.pid not in first)
+        where[other.pid] = (1, "CDungeon/Dungeon001")
+        clear()
+        settle(0.6)
+        check("andere scene : POP BYE, daarna geen regels meer", f"POP BYE {other.pid}" in a.lines and not a.lines[-1].startswith(f"POP MTX {other.pid}")
+              and any(line.startswith(f"SPOT {other.pid} ") for line in a.lines), str(a.lines[:9]))
+        where[other.pid] = (20, "MainField")
+        clear()
+        settle(0.6)
+        check("terug in de scene : plek en kleding opnieuw", any(line.startswith(f"POP GEAR {other.pid} ") for line in a.lines))
+
+        # Redden : de klok van elke speler is bij iedereen bekend, en alleen de redder moet wachten.
+        clear()
+        a.send(f"SAVED 12 {c.pid}")
+        settle(0.5)
+        clocks = {p.pid: {line.split()[1]: int(line.split()[2]) for line in p.take("RCLK")} for p in peers}
+        check("redden : ieder hoort dat juist de redder moet wachten", all(set(k) == {str(c.pid)} and k[str(c.pid)] > 100 for k in clocks.values()), str(clocks))
+        check("redden : alleen de redder krijgt SAVED", len(c.take("SAVED")) == 1 and not b.take("SAVED") and not d.take("SAVED"))
+
+        # Uitvallen en terugkomen, zelfde nummer ; een vijfde past er niet bij.
+        number = next(int(line.split()[2]) for line in reversed(b.take("SEAT") or [f"SEAT {d.pid} 4 -"]) if line.split()[1] == str(d.pid))
+        gone = d.pid
+        d.close()
+        peers.remove(d)
+        settle(0.6)
+        check("uitvallen : iedereen hoort dat hij weg is", all(f"SEAT {gone} 0 -" in p.lines for p in peers))
+        d = join("Cas")
+        where[d.pid] = (5, "MainField")
+        clear()
+        settle(1.2)
+        check("terugkomen : iedereen ziet hem weer", all(d.pid in seen(p)[0] | seen(p)[1] for p in (a, b, c)))
+        a.send("CAP ROST 1")
+        check("terugkomen : zelfde nummer", any(line.startswith(f"SEAT {d.pid} {number} ") for line in [a.expect(f"SEAT {d.pid}")]))
+        try:
+            join("Oud", seconds=3.0)
+            check("vijfde speler : de server is vol", False)
+        except (AssertionError, OSError) as exc:
+            check("vijfde speler : de server is vol", "FULL 4" in str(exc), str(exc))
+    except (AssertionError, OSError, StopIteration) as exc:
+        check("poppen", False, repr(exc))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def group_tests(check):
+    """Vier spelers in twee groepjes (veld en schrijn, of 3 km uit elkaar) : elk groepje speelt samen door, en iedereen kan bij iedereen."""
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "4", limits={"MATE_HOLD": 0.5, "MATE_PIN": 2.0, "TPQ_REPEAT_S": 0.2, "GIVE_REPEAT_S": 0.2})
+    still = "1 0 0 0 0 1 0 0 0 0 1 0"
+    sword = "0 Weapon_Sword_044 1 3600 0 0"
+    shrine = "CDungeon/Dungeon001"
+    peers, where = [], {}
+
+    def settle(seconds=0.6):
+        end = time.time() + seconds
+        while time.time() < end:
+            for p in peers:
+                x, scene = where[p.pid]
+                p.send(f"MTX 1 0 0 {x} 0 1 0 0 0 0 1 0 0 {scene}")
+                p.pump(0.05)
+
+    def clear():
+        for p in peers:
+            p.pump(0.1)
+            p.lines.clear()
+
+    def mates():
+        clear()
+        settle(0.5)
+        return {p.pid: {int(line.split()[1]) for line in p.take("MTX ")} for p in peers}
+
+    def world(p, scene):
+        """Alles wat p in de wereld doet en een ander moet zien of horen."""
+        for line in (f"BOMB 0 1 5 {still} 0 {scene}", f"ICE 1 7 1 {still} {scene}", f"CAMP 2 3 2 1 2 3 {scene}", "SWAI 1a2b3c4d 1 9",
+                     f"FIRE 0 1 2 3 {scene}", f"RUNE 1 1a2b3c{p.pid:02x} 100 {still} {scene}", "LIFE cafe0003 12", "GDRP 7 Weapon_Sword_044 1 1 2 3"):
+            p.send(line)
+
+    verbs = ("BOMB", "ICE", "CAMP", "SWAI", "FIRE", "RUNE", "LIFE", "GDRP")
+
+    def from_who(p):
+        return {verb: [int(line.split()[1]) for line in p.take(verb + " ")] for verb in verbs}
+
+    try:
+        for n in range(1, 5):
+            p = Fake(port, source=f"127.0.0.{n}")
+            p.send("AUTH 0")
+            p.expect("WELCOME")
+            p.send("CAP ROST 1"), p.send("CAP POPS 2"), p.send("NICK " + f"Speler{n}".encode().hex()), p.send(f"PROF {n:032x}"), p.send("CAP MAIL 1")
+            p.expect("RULE FF", 8.0)
+            peers.append(p)
+            where[p.pid] = (n, "MainField")
+        a, b, c, d = peers
+        couple = {a.pid: {b.pid}, b.pid: {a.pid}, c.pid: {d.pid}, d.pid: {c.pid}}
+
+        for name, places in (("veld en schrijn", ((0, "MainField"), (5, "MainField"), (0, shrine), (5, shrine))),
+                             ("3 km uit elkaar", ((0, "MainField"), (5, "MainField"), (3000, "MainField"), (3005, "MainField")))):
+            where |= {p.pid: place for p, place in zip(peers, places)}
+            settle(1.6)
+            got = mates()
+            check(f"groepjes, {name} : ieder heeft zijn buurman als maat", got == couple, str(got))
+            clear()
+            world(a, where[a.pid][1]), world(d, where[d.pid][1])
+            settle(0.5)
+            together = where[a.pid][1] == where[d.pid][1]
+            want = {a: [d] if together else [], b: [a, d] if together else [a], c: [a, d] if together else [d], d: [a] if together else []}
+            seen = {p.pid: from_who(p) for p in peers}
+            check(f"groepjes, {name} : bom, ijs, vuur, rune, schakelaar, leven en voorwerp bij wie er is, een keer",
+                  all(sorted(who) == sorted(q.pid for q in want[p]) for p in peers for who in seen[p.pid].values()), str(seen))
+
+            # Vraag, uitnodiging, gift en redding : van ieder naar ieder, ook naar het andere groepje, en bij niemand anders.
+            asked = given = saved = True
+            for i, p in enumerate(peers):
+                for j, q in enumerate(peers):
+                    if p is q:
+                        continue
+                    settle(0.25)
+                    clear()
+                    give = 64 * (100 + 16 * i + 4 * j + (0 if together else 1))
+                    p.send(f"TPQ {1 + j % 2} {q.pid}"), p.send(f"GIVE {give} {sword} {q.pid}"), p.send(f"SAVED 12 {q.pid}")
+                    settle(0.25)
+                    hits = {verb: [r.pid for r in peers for line in r.lines if line.startswith(f"{verb} {p.pid} ")] for verb in ("TPQ", "GIVE", "SAVED")}
+                    asked &= hits["TPQ"] == [q.pid]
+                    given &= hits["GIVE"] == [q.pid]
+                    saved &= hits["SAVED"] == [q.pid]
+                    q.send(f"GIVR {p.pid} {give} 0 {p.pid}")
+            check(f"groepjes, {name} : ieder kan ieder vragen voor een reis", asked)
+            check(f"groepjes, {name} : ieder kan ieder iets geven", given)
+            check(f"groepjes, {name} : ieder kan ieder redden", saved)
+            settle(2.2)
+
+        # Vast aan iemand in het andere groepje (reis) : wat zijn buurman doet blijft komen.
+        where |= {a.pid: (0, "MainField"), b.pid: (5, "MainField"), c.pid: (0, shrine), d.pid: (5, shrine)}
+        settle(1.6)
+        a.send(f"MATE {c.pid} 2")
+        settle(0.3)
+        clear()
+        world(b, "MainField")
+        b.send("ACT 5")
+        settle(0.4)
+        got = from_who(a)
+        check("groepjes : op weg naar een ander, en de buurman blijft te zien", all(who == [b.pid] for who in got.values())
+              and a.take("POP ACT") == [f"POP ACT {b.pid} 5"], f"{got} {a.lines[:6]}")
+        where[a.pid] = (3, shrine)
+        clear()
+        settle(0.8)
+        clear()
+        settle(0.4)
+        both = {int(line.split()[1]) for line in a.lines if line.startswith("MTX ")} | {int(line.split()[2]) for line in a.lines if line.startswith("POP MTX ")}
+        check("groepjes : aangekomen ziet hij het andere groepje", both == {c.pid, d.pid}, str(both))
+        clear()
+        settle(0.3)
+        check("groepjes : wie alleen achterblijft krijgt geen poppen", not any(line.startswith("POP MTX") for line in b.lines), str(b.lines[:4]))
+        clear()
+        b.send("FLAG 5ead9992 1")
+        settle(0.4)
+        check("groepjes : wat een ander ver weg opent, telt voor iedereen", all(len(p.take("FLAG ")) == 1 for p in (a, c, d)))
+    except (AssertionError, OSError) as exc:
+        check("groepjes", False, repr(exc))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
+def choose_tests(check):
+    """Aan wie (CAP ROST 1) : vragen en giften gaan naar de gekozen speler, ook als die niemands maat is."""
+    port = free_port()
+    relay = start_relay(port, None, "--max-players", "4", "--mates", "1", limits={"MATE_HOLD": 0.3, "TPQ_REPEAT_S": 30.0, "MANY_NEEDS_POPS": False})
+    peers = []
+    sword = "0 Weapon_Sword_044 1 3600 0 0"
+
+    def join(n, cap=True):
+        p = Fake(port)
+        p.send("AUTH 0")
+        p.expect("WELCOME")
+        if cap:
+            p.send("CAP ROST 1")
+        p.send(f"NICK {b'Speler'.hex()}3{n}")
+        p.send(f"PROF {n:032x}")
+        p.send("CAP MAIL 1")
+        p.expect("RULE FF", 8.0)
+        peers.append(p)
+        return p
+
+    def settle(seconds=0.5):
+        """Iedereen blijft op zijn plek staan ; daarna staat in lines wat er binnenkwam."""
+        end = time.time() + seconds
+        while time.time() < end:
+            for p in peers:
+                p.send(f"MTX 1 0 0 {where[p.pid]} 0 1 0 0 0 0 1 0 0 MainField")
+                p.pump(0.05)
+
+    def clear():
+        for p in peers:
+            p.pump(0.1)
+            p.lines.clear()
+
+    def mate(p):
+        p.pump(0.05)
+        p.lines.clear()
+        settle(0.4)
+        return {int(line.split()[1]) for line in p.take("MTX ")}
+
+    where = {}
+    try:
+        a, b, c = join(1), join(2), join(3)
+        where |= {a.pid: 0, b.pid: 20, c.pid: 3000}
+        settle(1.5)
+        check("aan wie : a en b zijn elkaars maat", mate(a) == {b.pid} and mate(b) == {a.pid})
+
+        # Twee vragen tegelijk, een van iemand die niet de maat is.
+        clear()
+        b.send(f"TPQ 1 {a.pid}"), c.send(f"TPQ 2 {a.pid}")
+        settle()
+        check("aan wie : twee vragen tegelijk komen allebei aan", sorted(a.take("TPQ")) == sorted([f"TPQ {b.pid} 1", f"TPQ {c.pid} 2"]))
+        check("aan wie : niemand krijgt vanzelf nee", not b.take("TPR") and not c.take("TPR"))
+        check("aan wie : de vraag wisselt geen maten", mate(a) == {b.pid} and mate(b) == {a.pid})
+        a.send(f"TPR 1 {c.pid}")
+        settle()
+        check("aan wie : alleen de vrager hoort het antwoord", c.take("TPR") == [f"TPR {a.pid} 1"] and not b.take("TPR"))
+        c.send(f"TPQ 2 {a.pid}"), b.send(f"TPQ 1 {a.pid}")
+        settle()
+        check("aan wie : het antwoord aan c maakt de vraag van b niet nieuw", a.take("TPQ") == [f"TPQ {c.pid} 2"], str(a.lines))
+
+        # Twee giften tegelijk aan dezelfde speler, met hetzelfde nummer.
+        clear()
+        b.send(f"GIVE 640 {sword} {a.pid}"), c.send(f"GIVE 640 {sword} {a.pid}")
+        settle()
+        check("geven : twee gevers met hetzelfde nummer", sorted(a.take("GIVE")) == sorted(f"GIVE {p.pid} 640 {sword}" for p in (b, c)))
+        a.send(f"GIVR {c.pid} 640 1 {c.pid}"), a.send(f"GIVR {b.pid} 640 0 {b.pid}")
+        settle()
+        check("geven : elk zijn eigen antwoord", c.take("GIVR") == [f"GIVR {a.pid} {c.pid} 640 1"] and b.take("GIVR") == [f"GIVR {a.pid} {b.pid} 640 0"])
+        b.send("GIVO 640"), c.send("GIVO 640")
+        settle()
+        got, taken = a.take("MAIL"), c.take("MAIL")
+        check("geven : precies een zwaard, van c", len(got) == 1 and f" GIVX {c.pid} " in got[0] and len(taken) == 1 and " GIVT " in taken[0], f"{got} {taken}")
+        check("geven : de geweigerde houdt het zijne", b.take("GIVF") == ["GIVF 640"] and not b.take("MAIL"))
+
+        # De maat wisselt tussen aanbod en besluit.
+        b.send(f"GIVE 704 {sword} {c.pid}")
+        c.expect("GIVE")
+        a.send(f"MATE {c.pid} 5")
+        settle(0.3)
+        check("reis : a ziet nu c", mate(a) == {c.pid})
+        check("reis : b houdt zijn maat", mate(b) == {a.pid})
+        clear()
+        c.send(f"GIVR {b.pid} 704 1 {b.pid}")
+        b.expect("GIVR")
+        b.send("GIVO 704")
+        check("geven : gaat door na een maatwissel", " GIVX " in c.expect("MAIL") and " GIVT " in b.expect("MAIL"))
+        for bad in ("MATE 0 5", f"MATE {a.pid} 5", "MATE 99 5", f"MATE {b.pid} 0", f"MATE {b.pid} 9999", f"MATE {b.pid} x", "MATE"):
+            a.send(bad)
+        check("reis : foute regels doen niets", mate(a) == {c.pid})
+
+        # Ontvanger valt weg na zijn ja : het voorwerp wacht op hem.
+        b.send(f"GIVE 768 {sword} {c.pid}")
+        c.expect("GIVE")
+        c.send(f"GIVR {b.pid} 768 1 {b.pid}")
+        b.expect("GIVR")
+        gone = c.pid
+        c.close(), peers.remove(c)
+        b.expect(f"SEAT {gone} 0")
+        b.send("GIVO 768")
+        check("weg na zijn ja : de gever geeft het af", " GIVT " in b.expect("MAIL"))
+        c = join(3)
+        where[c.pid] = 3000
+        c.pump(1.5)
+        mail = [line for line in c.take("MAIL") if f" 768 {sword}" in line]
+        check("weg na zijn ja : hij krijgt het een keer als hij terug is", len(mail) == 1 and " GIVX " in mail[0], str(mail))
+
+        # Een oude mod kent maar een partner : dan worden die twee nog elkaars maat.
+        d = join(4, cap=False)
+        where[d.pid] = 6000
+        settle(0.8)
+        clear()
+        b.send(f"TPQ 1 {d.pid}")
+        settle()
+        place = [i for i, line in enumerate(d.lines) if line.startswith(f"MTX {b.pid} ")]
+        asked = [i for i, line in enumerate(d.lines) if line == f"TPQ {b.pid} 1"]
+        check("oude mod : wordt eerst de maat van de vrager", bool(place and asked) and place[0] < asked[0], str(d.lines[:5]))
+        a.send(f"GIVE 832 {sword} {d.pid}")
+        settle()
+        check("oude mod : is hij bezig, dan blijft de gift bij de gever", a.take("GIVR") == [f"GIVR {d.pid} {a.pid} 832 0"] and not d.take("GIVE"))
+    except (AssertionError, OSError) as exc:
+        check("aan wie", False, str(exc))
+    finally:
+        for p in peers:
+            p.close()
+        relay.kill()
+        relay.wait()
+
+
 def number_tests(tmp, check):
     """Vaste spelernummers (CAP ROST 1) en de plek van wie niet je maat is (SPOT)."""
     state = os.path.join(tmp, "nummers.json")
@@ -4864,7 +6073,7 @@ def number_tests(tmp, check):
 
     four = ("--max-players", "4", "--mates", "1", "--host-rule", "1")
     port = free_port()
-    relay = start_relay(port, state, *four)
+    relay = start_relay(port, state, *four, limits={"MANY_NEEDS_POPS": False})
     try:
         # Eerst twee gasten, dan pas de host : die is toch P1.
         anna = join("Anna", port)
@@ -4908,7 +6117,7 @@ def number_tests(tmp, check):
     check("nummers : geen bijnaam in het bestand", "Bram" not in text and b"Bram".hex() not in text and '"numbers"' in text)
 
     port = free_port()
-    relay = start_relay(port, state, *four, limits={"MATE_HOLD": 0.5})
+    relay = start_relay(port, state, *four, limits={"MATE_HOLD": 0.5, "MANY_NEEDS_POPS": False})
     try:
         cas = join("Cas", port)
         bram = join("Bram", port)
@@ -5076,15 +6285,17 @@ def main():
         a.send(wpn)
         line = b.expect("WPN")
         check("objet porte retransmis avec l'identifiant", line == "WPN 1 " + wpn[4:], line)
-        for slot in (9, -1, 8):
+        for slot in (14, -1, 13):
             a.send(f"WPN {slot} 0badf00d " + " ".join(["0.100"] * 12))
         a.send("ACT 99")
         b.expect("ACT")
-        check("WPN emplacement 9 (ou hors de 0..7) non retransmis", not b.take("WPN"), str(b.lines))
+        check("WPN plek 13 en hoger niet doorgegeven", not b.take("WPN"), str(b.lines))
         a.send("WPN 5 0badf00d " + " ".join(["0.100"] * 12))
         check("WPN emplacement 5 toujours accepte", b.expect("WPN").startswith("WPN 1 5 "))
         a.send("WPN 6 0badf00d " + " ".join(["0.100"] * 12))
         check("WPN plek 6 (Sheikah Slate) doorgegeven", b.expect("WPN").startswith("WPN 1 6 "))
+        a.send("WPN 12 0badf00d " + " ".join(["0.100"] * 12))
+        check("WPN plek 12 (spullen in zijn armen) doorgegeven", b.expect("WPN").startswith("WPN 1 12 "))
         a.send("WPN 6 0badf00d " + " ".join(["0.100"] * 12) + " 3")
         line = b.expect("WPN")
         check("Sheikah Slate aan de riem (3) doorgegeven", line.startswith("WPN 1 6 ") and line.endswith(" 3"), line)
@@ -5299,6 +6510,13 @@ def main():
         a.send("SAVED 14")
         b.expect("SAVED")
         check("HPRK met verkeerd uiterlijk, plek, lengte of scene niet doorgegeven", not b.take("HPRK"), str(b.lines))
+        # Tweede los paard (Epona) : los van het eerste, met dezelfde controle.
+        second = f"HPR2 1 3c 5 0 0 {spot} MainField"
+        a.send(second), a.send(second.replace(" 3c ", " 3e ")), a.send(f"HPR2 1 3c 5 0 0 {spot}")
+        a.send("SAVED 14")
+        b.expect("SAVED")
+        got = b.take("HPR2")
+        check("tweede los paard doorgegeven, een verkeerd niet", got == ["HPR2 1 " + second[5:]] and not b.take("HPRK"), str(got))
         # nl.7.12 : lopen en "weg" herhalen komen allemaal door ; vanuit een schrijn hoort de ander buiten niets, dus zijn
         # paard blijft daar op de laatste plek staan (horse.cpp, ReceiveParked).
         gone = "HPRK 0 0 0 0 0 " + " ".join(["0.000"] * 12)
@@ -5728,6 +6946,32 @@ def main():
         a.send("TALK Npc_Kakariko001 Talk")
         line = b.expect("TALK")
         check("conversation au nom invalide rejetee", line == "TALK 1 Npc_Kakariko001 Talk", line)
+        a.send("MGAME surf1 4000000000 1 1 5 3 21350")
+        line = b.expect("MGAME")
+        check("minigame doorgegeven met het spelernummer", line == "MGAME 1 surf1 4000000000 1 1 5 3 21350", line)
+        for bad in ("surf1 0 1 1 5 3 0", "surf1 7 1 2 5 3 0", "surf1 7 1 1 9 3 0", "surf1 7 1 1 5 1_0 0", "surf-1 7 1 1 5 3 0", "surf1 7 1 1 5 3"):
+            a.send("MGAME " + bad)
+        a.send("MGAME surf1 7 2 0 6 9 65432")
+        line = b.expect("MGAME")
+        check("minigame met rare waarden niet doorgegeven", line == "MGAME 1 surf1 7 2 0 6 9 65432", line)
+        for bad in ("boog1 0 1 3", "boog1 7 1 200", "boog1 7 1 -1", "boog1 7 1", "boog-1 7 1 3"):
+            a.send("MGHIT " + bad)
+        a.send("MGHIT boog1 4000000000 1 3")
+        line = b.expect("MGHIT")
+        check("boogschieten : geraakt doel naar de ander, rare waarden niet", line == "MGHIT 1 boog1 4000000000 1 3", line)
+        line = a.expect("MGHIT")
+        check("boogschieten : ook de schutter hoort dat het doel van hem is", line == "MGHIT 1 boog1 4000000000 1 3", line)
+        b.send("MGHIT boog1 4000000000 1 3")
+        line = b.expect("MGHIT")
+        check("boogschieten : wie later is, hoort wie het eerst was", line == "MGHIT 1 boog1 4000000000 1 3", line)
+        b.send("MGHIT boog1 4000000000 1 4")
+        line = a.expect("MGHIT")
+        check("boogschieten : de eerste krijgt het volgende doel, de schutter hoort niets dubbel", line == "MGHIT 2 boog1 4000000000 1 4", line)
+        b.expect("MGHIT")
+        a.send("MGHIT boog1 4000000000 2 3")
+        line = b.expect("MGHIT")
+        check("boogschieten : een nieuwe ronde begint opnieuw", line == "MGHIT 1 boog1 4000000000 2 3", line)
+        a.expect("MGHIT")
         a.send("DROT bb510a4c 0.43633")
         line = b.expect("DROT")
         check("inclinaison de Creature divine retransmise avec l'identifiant", line == "DROT 1 bb510a4c 0.43633", line)
@@ -6156,11 +7400,14 @@ def main():
         relay.wait()
 
     friendly_fire_tests(check)
+    friendly_fire_group_tests(check)
+    friendly_fire_mixed_tests(check)
     rescue_tests(tmp, check)
     robustness_tests(tmp, check)
     relay_survival_tests(tmp, check)
     resume_tests(tmp, check)
     night_enemy_tests(check)
+    critter_tests(check)
     presence_tests(check)
     shared_item_tests(check)
     with tempfile.TemporaryDirectory() as quest_tmp:
@@ -6176,6 +7423,7 @@ def main():
     grass_tests(check)
     lease_stop_tests(check)
     lease_first_tests(check)
+    steady_tests(check)
     aggro_tests(check)
     endurance_tests(check)
     ruta_telemetry_tests(check)
@@ -6189,6 +7437,7 @@ def main():
     encounter_visit_tests(check)
     encounter_progress_tests(check)
     beast_kill_tests(check)
+    boss_fight_tests(check)
     beast_eye_tests(check)
     beast_eye_delay_tests(check)
     dialogue_line_tests(check)
@@ -6201,12 +7450,18 @@ def main():
     moon_renumber_tests(check)
     moon_sync_tests(tmp, check)
     sky_tests(check)
+    world_tests(tmp, check)
     rupee_tests(tmp, check)
+    rupee_load_tests(tmp, check)
     mail_tests(tmp, check)
     dropout_tests(tmp, check)
     broken_state_tests(tmp, check)
     seat_tests(check)
+    return_tests(check)
     mate_tests(check)
+    pop_tests(check)
+    group_tests(check)
+    choose_tests(check)
     number_tests(tmp, check)
     host_tests(check)
 

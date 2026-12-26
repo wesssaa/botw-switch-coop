@@ -70,6 +70,9 @@ static class TogetherTest
             json["DeveloperMode"] = chosen.DeveloperMode = true;
             File.WriteAllText(Path.Combine(Settings.WorkDir, "launcher.json"), json.ToJsonString());
             var s = Settings.Load();
+            // Oude velden blijven in het bestand staan (terug naar een oudere launcher wist zo niets), maar tellen niet mee.
+            check($"{version}: oude velden bewaard zonder te tellen", s.Unknown?.Count == 4 && !s.FriendlyFire && !s.StarterKit);
+            s.Unknown = null;
             check($"{version}: eigen instellingen blijven", !s.LoadFailed && s.ToJson() == chosen.ToJson());
 
             var data = Path.Combine(dir, "data-" + version);

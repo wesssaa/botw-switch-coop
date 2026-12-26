@@ -64,6 +64,9 @@ static class StartSplash
     /// <summary>Het echte venster staat er: zacht verdwijnen. Mag altijd, ook als er geen beginscherm is.</summary>
     public static void Close() => Ready.Set();
 
+    /// <summary>Test: wacht tot het beginscherm helemaal klaar is. false als dat te lang duurt.</summary>
+    internal static bool WaitForTest(int ms) => s_thread == null || s_thread.Join(ms);
+
     /// <summary>Animaties aan in Windows (Instellingen, Toegankelijkheid, Visuele effecten)?</summary>
     internal static bool Animations() => !SystemParametersInfo(0x1042, 0, out int on, 0) || on != 0;
 

@@ -3,7 +3,7 @@
 #include "flame_rules.hpp"
 #include "game.hpp"
 #include "log_budget.hpp"
-#include "weapons.hpp"
+#include "pops.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -24,6 +24,8 @@ namespace coop::warmth {
         HOOK_DEFINE_TRAMPOLINE(FeltTemperatureHook) {
             static float Callback(std::uintptr_t body) {
                 const float felt = Orig(body);
+                if (g_Comfort.load(std::memory_order_relaxed) && body != 0 && body == s_Body.load(std::memory_order_relaxed))
+                    return 20.0f;
                 return body != 0 && body == s_Body.load(std::memory_order_relaxed)
                     ? coop::flame_rules::WarmedBy(felt, s_Distance.load(std::memory_order_relaxed)) : felt;
             }
@@ -37,8 +39,8 @@ namespace coop::warmth {
         std::uintptr_t body = 0;
         if (coop::game::IsWorldReady() && coop::game::ReadPlayer(st) && st.m_PlayerActor != 0) {
             const float chest[3] = { st.m_Pos[0], st.m_Pos[1] + 1.0f, st.m_Pos[2] };
-            const float distance = coop::weapons::RemoteFlameDistance(chest);
-            if (distance < coop::flame_rules::WarmReach) {
+            const float distance = coop::pops::FlameDistance(chest);
+            if (distance < coop::flame_rules::WarmReach || g_Comfort.load(std::memory_order_relaxed)) {
                 body = coop::game::GetActorChemical(st.m_PlayerActor);
                 s_Distance.store(distance, std::memory_order_relaxed);
             }

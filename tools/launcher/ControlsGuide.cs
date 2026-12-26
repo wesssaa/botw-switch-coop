@@ -3,7 +3,7 @@ using System.Drawing.Drawing2D;
 namespace BotwCoopLauncher;
 
 /// <summary>
-/// Venster « Besturing » : een zelf getekende controller zonder merk, met alleen wat de co-op-mod toevoegt. Zelfde plaatje als
+/// « Co-op-knoppen », uitgeklapt op de pagina Besturing : een zelf getekende controller zonder merk, met alleen wat de co-op-mod toevoegt. Zelfde plaatje als
 /// in de README en op de website (maten uit hun SVG van 1200 x 660) : verander je hier iets, dan daar ook. Blauw = links,
 /// oranje = rechts. Elke zin komt uit de mod zelf (plugin/overlay/source/program) :
 ///  - stick 1,5 s : hold_button.hpp (HoldMs) ; korter gaat als gewone klik naar het spel ;
@@ -14,44 +14,6 @@ namespace BotwCoopLauncher;
 /// </summary>
 static class ControlsGuide
 {
-    public static void Show(IWin32Window owner, Func<int, int> scale)
-    {
-        using var dialog = Build(scale);
-        dialog.ShowDialog(owner);
-    }
-
-    internal static Form Build(Func<int, int> S)
-    {
-        const int margin = 16, width = 1008, height = 572;
-        var dialog = new Form
-        {
-            Text = L.T("Besturing in co-op", "Co-op controls"), FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false,
-            ShowInTaskbar = false, BackColor = Theme.Bg, ForeColor = Theme.Text, Font = Theme.Font(10f), KeyPreview = true,
-        };
-        _ = Reveal.Attach(dialog);
-
-        var card = new Card();
-        card.SetBounds(S(margin), S(margin), S(width), S(height));
-        // Niet tot de rand: anders bedekt de tekening de ronde hoeken van de kaart.
-        var picture = new Picture(S(1000) / 1000f * width / Picture.LogicalWidth, S(8)) { BackColor = Theme.Surface };
-        picture.SetBounds(S(8), S(8), S(width - 16), S(height - 16));
-        var close = new FlatButton { Kind = FlatButton.Kinds.Primary, Text = L.T("Sluiten", "Close"), Radius = 10 };
-        close.SetBounds(S(width - 40 - 140 - 8), S(height - 16 - 38 - 8), S(140), S(38));
-        close.Click += (_, _) => dialog.Close();
-        picture.Controls.Add(close);
-        card.Controls.Add(picture);
-        dialog.Controls.Add(card);
-        dialog.ClientSize = new Size(S(width + margin * 2), S(height + margin * 2));
-        dialog.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.Escape)
-                dialog.Close();
-        };
-        dialog.Shown += (_, _) => close.Focus();
-        return dialog;
-    }
-
     /// <summary>De tekening. Alle maten zijn die van het plaatje van 1200 x 660, bij het tekenen vermenigvuldigd met k.</summary>
     internal sealed class Picture : Painted
     {
@@ -60,15 +22,25 @@ static class ControlsGuide
             Cap = Color.FromArgb(0x3E, 0x52, 0x48), Well = Color.FromArgb(0x14, 0x1C, 0x18), Rule = Color.FromArgb(0x35, 0x47, 0x3D),
             Ink = Color.FromArgb(0x1B, 0x14, 0x09), Soft = Color.FromArgb(0xB3, 0xC0, 0xB5);
         static readonly Color Left = Theme.Sheikah, Right = Theme.Accent;
-        readonly float _k;
-        readonly int _offset;
+        readonly Func<int, int> S;
+        // Schaal en verschuiving: volgen de breedte, met de tekening in het midden.
+        float _k = 1, _left, _top;
 
-        public Picture(float k, int offset)
+        public Picture(Func<int, int> scale)
         {
-            (_k, _offset) = (k, offset);
+            S = scale;
             AccessibleRole = AccessibleRole.Graphic;
             AccessibleName = L.T("Linker stick 1,5 seconde indrukken: vraag of je naar je vriend mag, of antwoord Ja. Rechter stick 1,5 seconde indrukken: vraag je vriend te komen, of antwoord Nee. A op iets in je tas: kies Aan je vriend geven. Min: de kaart, met je vriend en gedeelde pins.",
                 "Hold the left stick for 1.5 seconds: ask to go to your friend, or answer Yes. Hold the right stick for 1.5 seconds: ask your friend to come, or answer No. A on an item in your bag: choose Give to your friend. Minus: the map, with your friend and shared pins.");
+        }
+
+        /// <summary>Zo breed; de hoogte volgt. Niet groter dan nodig om alles goed te lezen.</summary>
+        public void Fit(int width)
+        {
+            _k = Math.Min(width, S(1008)) / (float)LogicalWidth;
+            (_left, _top) = ((LogicalWidth * _k - width) / 2, 14 * _k);
+            Size = new Size(width, (int)(660 * _k));
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -77,7 +49,7 @@ static class ControlsGuide
             Theme.Smooth(g);
             g.Clear(BackColor);
             var before = g.Save();
-            g.TranslateTransform(-_offset, -_offset);
+            g.TranslateTransform(-_left, -_top);
             g.ScaleTransform(_k, _k);
             Pad(g);
             g.Restore(before);
@@ -86,7 +58,7 @@ static class ControlsGuide
 
         // ----- de controller -----
 
-        /// <summary>De schouderknoppen en de behuizing, zonder knoppen erop (ook voor het venster « Indeling aanpassen »).</summary>
+        /// <summary>De schouderknoppen en de behuizing, zonder knoppen erop (ook voor « Indeling aanpassen »).</summary>
         internal static void Body(Graphics g)
         {
             using var edge = new Pen(Edge, 2);
@@ -225,7 +197,7 @@ static class ControlsGuide
         }
 
         // Letters in punten: die volgen de schaal van Windows al, dus alleen de verkleining van het plaatje telt mee.
-        float Points(float px) => px * _k * 72 / DeviceDpi;
+        float Points(float px) => px * _k * 72 / 96 / Theme.Scale(this);
         Font Display(float px) => Theme.Display(Points(px));
         Font Plain(float px) => Theme.Font(Points(px));
 
@@ -237,14 +209,14 @@ static class ControlsGuide
             var size = TextRenderer.MeasureText(g, text, font, new Size(int.MaxValue, int.MaxValue), Flags);
             var family = font.FontFamily;
             float ascent = size.Height * family.GetCellAscent(font.Style) / (float)(family.GetCellAscent(font.Style) + family.GetCellDescent(font.Style));
-            float left = x * _k - _offset - (side + 1) * size.Width / 2f;
-            TextRenderer.DrawText(g, text, font, new Point((int)Math.Round(left), (int)Math.Round(y * _k - _offset - ascent)), color, Flags);
+            float left = x * _k - _left - (side + 1) * size.Width / 2f;
+            TextRenderer.DrawText(g, text, font, new Point((int)Math.Round(left), (int)Math.Round(y * _k - _top - ascent)), color, Flags);
         }
 
         void Chip(Graphics g, string text, Font font, Color color, float x, float y, bool endsAtX)
         {
             var size = TextRenderer.MeasureText(g, text, font, new Size(int.MaxValue, int.MaxValue), Flags);
-            float h = 34 * _k, w = size.Width + h, left = x * _k - _offset - (endsAtX ? w : 0), top = y * _k - _offset;
+            float h = 34 * _k, w = size.Width + h, left = x * _k - _left - (endsAtX ? w : 0), top = y * _k - _top;
             using (var path = Theme.Round(new RectangleF(left, top, w, h), h / 2))
             using (var pen = new Pen(color, 2 * _k))
                 g.DrawPath(pen, path);

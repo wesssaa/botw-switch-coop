@@ -7,6 +7,8 @@
 #include "status.hpp"
 #include "gear.hpp"
 #include "vehicle.hpp"
+#include "wild_horses.hpp"
+#include "horse_roll.hpp"
 #include "horse.hpp"
 #include "warmth.hpp"
 #include "weapons.hpp"
@@ -17,6 +19,7 @@
 #include "fire.hpp"
 #include "ice.hpp"
 #include "rune_share.hpp"
+#include "shock.hpp"
 #include "switches.hpp"
 #include "trees.hpp"
 #include "grass.hpp"
@@ -32,6 +35,7 @@
 
 #include "clock.hpp"
 #include "beast_rotate.hpp"
+#include "critters.hpp"
 #include "cutscene.hpp"
 #include "dialogue.hpp"
 #include "dynsym.hpp"
@@ -44,12 +48,19 @@
 #include "partner_ui.hpp"
 #include "map_share.hpp"
 #include "menu_give.hpp"
+#include "mouse_input.hpp"
+#include "minigame.hpp"
+#include "minigame_menu.hpp"
+#include "minigame_ramp.hpp"
+#include "minigame_signs.hpp"
 #include "pvp.hpp"
 #include "tpa.hpp"
+#include "worlds.hpp"
 #include "rupees.hpp"
 #include "item_share.hpp"
 #include "quest_share.hpp"
 #include "game.hpp"
+#include "pops.hpp"
 #include "remote_actor.hpp"
 #include "session.hpp"
 #include "world_sync.hpp"
@@ -65,6 +76,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 
 /*
  * Hooks sur les lectures d'etat de manette du SDK (nn::hid::GetNpadState(s)),
@@ -81,6 +93,30 @@
 namespace coop::input_inject {
 
     namespace {
+
+        /* Welke delen kosten het meest over hetzelfde stuk als de regel "perf", en hoeveel er dan te doen is. */
+        [[maybe_unused]] void LogParts(const char* const* names, std::uint64_t* us, int count, std::uint64_t frames) {
+            char text[400] = "";
+            int length = 0;
+            for (int n = 0; n < 10; n++) {
+                int best = 0;
+                for (int i = 1; i < count; i++)
+                    if (us[i] > us[best])
+                        best = i;
+                if (us[best] < frames)
+                    break; /* minder dan 1 us per beeld */
+                length += std::snprintf(text + length, sizeof(text) - length, "%s%s %lu", n != 0 ? ", " : "", names[best], us[best] / frames);
+                us[best] = 0;
+                if (length >= static_cast<int>(sizeof(text)) - 40)
+                    break;
+            }
+            std::fill(us, us + count, 0);
+            float pos[3];
+            int pops = coop::remote_actor::PuppetPos(pos), id = 0;
+            for (int i = 0; i < coop::pops::Extra; i++)
+                pops += coop::pops::At(i, id, pos);
+            Logging.Log("[botw-coop] perf (onderdelen) : %d acteurs, %d pop(pen), us per beeld : %s", coop::game::ListedActorCount(), pops, text);
+        }
 
         /*
          * Etat d'une manette : disposition de HidNpadCommonState dans libnx
@@ -247,6 +283,18 @@ namespace coop::input_inject {
             (void)style;
             s_Calls++;
             const std::uint32_t now = NowMs();
+            /* Toetsenbord en muis : voor alles hieronder gewoon knoppen en een rechterstick van deze controller. */
+            if (coop::mouse_input::Output mouse; states != nullptr && count > 0 && (states[0].m_Attributes & 1) != 0
+                    && coop::mouse_input::Read(states[0].m_Buttons, mouse))
+                for (int i = 0; i < count; i++) {
+                    if (mouse.m_Stick) {
+                        constexpr std::uint64_t StickRMask = 0xfull << 20;
+                        states[i].m_Buttons &= ~StickRMask;
+                        states[i].m_StickRX = mouse.m_StickRX;
+                        states[i].m_StickRY = mouse.m_StickRY;
+                    }
+                    states[i].m_Buttons |= mouse.m_Buttons;
+                }
             /* Min-knop (HidNpadButton_Minus, bit 11) : de kaart gaat open, map_marker.cpp zet de stempel dan
                meteen op de echte plek van de partner. */
             for (int i = 0; states != nullptr && i < count && i < 8; i++)
@@ -282,21 +330,21 @@ namespace coop::input_inject {
                 }
                 s_PrevUs = t0;
 
-                /* Temps de chaque module : de duurste drie bij een piek (altijd), en alles met het bilan "perf"
-                   (COOP_PERF_DETAIL). */
+                /* Temps de chaque module : de duurste drie bij een piek en de duurste tien van het bilan "perf"
+                   (altijd), en alles met het bilan (COOP_PERF_DETAIL). */
                 enum Part {
-                    Start, Anim, Notify, Warp, Status, Gear, Weapons, Transfers, Bombs, Fire, Ice, Switches, Trees, Vanish,
-                    Probe, Torches, Gyro, SwitchAI, Runes, Remote, World, Flags, Night, Presence, Enemies, Cutscenes, Beast,
+                    Start, Anim, Notify, Warp, Status, Gear, Weapons, Mounts, Transfers, Bombs, Fire, Campfire, Ice, Switches, Trees, Vanish,
+                    Probe, Torches, Gyro, SwitchAI, Runes, Remote, Pops, Marks, World, Flags, Night, Presence, Enemies, Cutscenes, Beast,
                     Objects, MapMarker, MapShare, Pvp, ItemShare, Rest, PartCount,
                 };
                 static constexpr const char* s_PartNames[] = { "debut", "anim", "notify", "warp", "status",
-                    "armure", "armes", "geven", "bombes", "feu", "glace", "boutons", "bomen", "destruction", "wereldproef",
-                    "torches", "gyro", "ia", "runes", "distant", "monde", "drapeaux", "nachtvijanden", "vijandkopieen", "ennemis",
+                    "armure", "armes", "paard en voertuig", "geven", "bombes", "feu", "kampvuur", "glace", "boutons", "bomen", "destruction", "wereldproef",
+                    "torches", "gyro", "ia", "runes", "distant", "poppen 2 en 3", "naam en hart", "monde", "drapeaux", "nachtvijanden", "vijandkopieen", "ennemis",
                     "cinematiques", "creatures", "objets", "carte", "carte partagee", "elkaar raken", "kleding", "rest" };
                 static_assert(sizeof(s_PartNames) / sizeof(s_PartNames[0]) == PartCount);
                 std::uint32_t partNow[PartCount] = {};
-#ifdef COOP_PERF_DETAIL
                 static std::uint64_t s_PartUs[PartCount] = {};
+#ifdef COOP_PERF_DETAIL
                 static std::uint64_t s_PrevQueries = 0;
                 static std::uint64_t s_PartMax[PartCount] = {};
 #endif
@@ -307,8 +355,8 @@ namespace coop::input_inject {
 #ifdef COOP_PERF_DETAIL
                     if (now2 - tPart > s_PartMax[part])
                         s_PartMax[part] = now2 - tPart;
-                    s_PartUs[part] += now2 - tPart;
 #endif
+                    s_PartUs[part] += now2 - tPart;
                     tPart = now2;
                 };
 #define COOP_PART(part) mark(Part::part)
@@ -330,9 +378,10 @@ namespace coop::input_inject {
                 coop::gear::OnFrameLocal();
                 COOP_PART(Gear);
                 coop::weapons::OnFrameLocal();
+                COOP_PART(Weapons);
                 coop::vehicle::OnFrameLocal();
                 coop::horse::OnFrameLocal();
-                COOP_PART(Weapons);
+                COOP_PART(Mounts);
                 coop::mail::OnFrame();
                 coop::transfers::OnFrame();
                 COOP_PART(Transfers);
@@ -340,10 +389,12 @@ namespace coop::input_inject {
                 COOP_PART(Bombs);
                 coop::fire::OnFrame();
                 coop::arrows::OnFrame();
+                coop::shock::OnFrame();
+                COOP_PART(Fire);
                 coop::campfire::OnFrame();
                 coop::burning::OnFrame();
                 coop::warmth::OnFrame();
-                COOP_PART(Fire);
+                COOP_PART(Campfire);
                 coop::ice::OnFrame();
                 COOP_PART(Ice);
                 coop::switches::OnFrame();
@@ -366,18 +417,25 @@ namespace coop::input_inject {
                 coop::remote_actor::OnFrame();
                 coop::vehicle::OnFrameParked();
                 coop::horse::OnFrameParked();
-                coop::partner_ui::OnFrame();
                 COOP_PART(Remote);
+                coop::pops::OnFrame();
+                COOP_PART(Pops);
+                coop::partner_ui::OnFrame();
+                COOP_PART(Marks);
                 coop::world_sync::OnFrame();
                 coop::moon_sync::OnFrame();
                 coop::sky_sync::OnFrame();
                 COOP_PART(World);
                 coop::flags::OnFrame();
+                coop::worlds::OnFrame();
                 COOP_PART(Flags);
                 coop::night_enemies::OnFrame();
                 COOP_PART(Night);
                 coop::enemy_presence::OnFrame();
+                coop::critters::OnFrame();
                 COOP_PART(Presence);
+                coop::horse_roll::OnFrame();
+                coop::wild_horses::OnFrame();
                 coop::enemy_life::OnFrame();
                 COOP_PART(Enemies);
                 coop::cutscene::OnFrame();
@@ -398,6 +456,9 @@ namespace coop::input_inject {
                 COOP_PART(ItemShare);
                 coop::tpa::OnFrame();
                 coop::rupees::OnFrame();
+                coop::minigame::OnFrame();
+                coop::minigame_ramp::OnFrame();
+                coop::minigame_menu::OnFrame();
                 COOP_PART(Rest);
 #if defined(COOP_TEST_RUTA) && defined(COOP_REMOTE_PAD)
                 coop::ruta_telemetry::OnFrame();
@@ -411,8 +472,8 @@ namespace coop::input_inject {
                 if (spent > 5000 && ++s_Spikes != 0 && t0 - s_SpikeLogUs > 10000000) {
                     if (partNow[Start] > 20000) {
                         const auto& c = coop::game::LastFrameStartCost();
-                        Logging.Log("[botw-coop] perf (piek) debut : sorteren %u us, lijst %u us (%d acteurs), %u geheugenvragen, cache %s",
-                            c.m_SortUs, c.m_WalkUs, c.m_Actors, c.m_Queries, c.m_Flushed ? "net geleegd" : "niet geleegd");
+                        Logging.Log("[botw-coop] perf (piek) debut : lijst %u us (%d acteurs), %u geheugenvragen, cache %s",
+                            c.m_WalkUs, c.m_Actors, c.m_Queries, c.m_Flushed ? "net geleegd" : "niet geleegd");
                     }
                     int top[3] = { 0, 0, 0 };
                     for (int& best : top) {
@@ -444,7 +505,9 @@ namespace coop::input_inject {
                         s_N, avgGap, avgGap ? 1000000 / avgGap : 0, avgGap ? (10000000 / avgGap) % 10 : 0, medGap, p95Gap, s_MaxGapUs,
                         s_SumUs / s_N, medSpent, p95Spent, s_MaxUs, coop::game::RefusedReads());
                     s_GapN = 0;
-#ifdef COOP_PERF_DETAIL
+#ifndef COOP_PERF_DETAIL
+                    LogParts(s_PartNames, s_PartUs, PartCount, s_N);
+#else
                     for (int i = 0; i < PartCount; ++i) {
                         if (s_PartUs[i] != 0)
                             Logging.Log("[botw-coop] perf (module) : %s gemiddeld %lu us/beeld, max %lu us",
@@ -623,6 +686,26 @@ namespace coop::input_inject {
                             coop::fire::g_TestStep.fetch_add(1, std::memory_order_release);
                         }
                         buttons &= ~(1ull << 47);
+                    }
+#endif
+#ifdef COOP_TEST_KIT
+                    /* Bit 47 (43 haalt RemotePadAim weg) : klap van X op de dichtstbijzijnde grote baas (Y < 0 : ook de laatste) ; X < 0 : doen alsof de
+                       Beesten nog niet bevrijd zijn, aan of uit (flags.cpp). */
+                    if ((buttons >> 47) & 1) {
+                        static std::uint64_t s_LastBoss = 0;
+                        if (cmd != s_LastBoss) {
+                            s_LastBoss = cmd;
+                            if (x > 0) {
+                                coop::enemy_life::DebugHurtBoss(static_cast<int>(x), y < 0);
+                            } else {
+                                const bool open = !coop::flags::g_TestRelicOpen.load(std::memory_order_relaxed);
+                                coop::flags::g_TestRelicOpen.store(open, std::memory_order_relaxed);
+                                Logging.Log("[botw-coop] quest : TESTTOOL, doen alsof de Beesten nog niet bevrijd zijn : %s", open ? "aan" : "uit");
+                            }
+                        }
+                        buttons &= ~(1ull << 47);
+                        x = 0;
+                        y = 0;
                     }
 #endif
                     /* Bit 62 : essai chute d'un Bokoblin pres du joueur. */
@@ -829,6 +912,17 @@ namespace coop::input_inject {
                     states[i].m_Buttons &= pads == coop::host_wait::Pads::MenuOnly ? 0xC02u : 0u;
                     states[i].m_StickLX = states[i].m_StickLY = states[i].m_StickRX = states[i].m_StickRY = 0;
                 }
+            if (coop::minigame::HoldPads())
+                for (int i = 0; states != nullptr && i < count; i++) {
+                    states[i].m_Buttons = 0;
+                    states[i].m_StickLX = states[i].m_StickLY = 0;
+                }
+            /* Tekst van het bord of de spelleider : alleen A en B, Link blijft staan. */
+            if (coop::minigame_signs::HoldPads())
+                for (int i = 0; states != nullptr && i < count; i++) {
+                    states[i].m_Buttons &= 3u;
+                    states[i].m_StickLX = states[i].m_StickLY = states[i].m_StickRX = states[i].m_StickRY = 0;
+                }
             /* Teleportation : maintien du clic du stick gauche, retenu du jeu pendant le maintien. */
             /* Decision prise une fois, sur l'etat le plus recent (indice 0 de GetNpadStates),
                puis appliquee au bit du stick gauche de tous les etats rendus. */
@@ -842,20 +936,32 @@ namespace coop::input_inject {
                 constexpr std::uint64_t StickL = 0x10;
                 const std::uint64_t direction = coop::StickDirection(states[0].m_StickLX, states[0].m_StickLY, pad != nullptr ? pad->m_Buttons : 0);
                 const std::uint64_t buttons = MergePads(pad, (states[0].m_Buttons & ~coop::StickLMask) | direction);
-                const std::uint64_t filtered = coop::transfers::FilterPad(coop::menu_give::FilterPad(buttons));
+                const std::uint64_t filtered = coop::transfers::FilterPad(coop::menu_give::FilterPad(coop::minigame_menu::FilterPad(
+                    coop::minigame::FilterPad(buttons, states[0].m_StickRX, states[0].m_StickRY))));
                 const std::uint64_t withheld = buttons & ~filtered;
+                coop::minigame_signs::NoteButtons(filtered);
                 constexpr std::uint64_t StickR = 0x20;
-                std::uint64_t ls = coop::warp::FilterPad(filtered) & StickL;
+                const std::uint64_t fromWarp = coop::warp::FilterPad(filtered);
+                std::uint64_t ls = fromWarp & StickL;
+                /* Zweefdoek open of afstappen bij een teleport : B of X die de mod even indrukt. */
+                std::uint64_t pressed = (fromWarp & ~filtered & 0x6) | coop::minigame_menu::Press() | coop::minigame::Press();
                 /* Rechter stick lang ingedrukt : tpahere / nee zeggen (tpa.hpp). */
                 std::uint64_t rs = coop::tpa::FilterPad(filtered) & StickR;
                 if (pad != s_StickPad)
-                    ls = rs = 0;
+                    ls = rs = pressed = 0;
                 const bool stickTaken = coop::menu_give::StickTaken();
+                int steerX = 0, steerY = 0;
+                const bool steer = pad == s_StickPad && coop::host_wait::g_Pads.load(std::memory_order_relaxed) == coop::host_wait::Pads::Free
+                    && coop::warp::SteerStick(states[0].m_StickLX, states[0].m_StickLY, steerX, steerY);
                 for (int j = 0; j < count; j++) {
-                    states[j].m_Buttons = (states[j].m_Buttons & ~(withheld | StickL | StickR)) | ls | rs;
+                    states[j].m_Buttons = (states[j].m_Buttons & ~(withheld | StickL | StickR)) | ls | rs | pressed;
                     if (stickTaken) {
                         states[j].m_Buttons &= ~coop::StickLMask;
                         states[j].m_StickLX = states[j].m_StickLY = 0;
+                    }
+                    if (steer) {
+                        states[j].m_StickLX = steerX;
+                        states[j].m_StickLY = steerY;
                     }
                 }
                 /* ZR (boog spannen) : elkaar raken zoekt dan naar afgeschoten pijlen. De animatie heet in het spel

@@ -15,6 +15,7 @@
  *   dialogue=0|1|2               conversations de PNJ : individuelles, invitation, partagees (2 par defaut)
  *   cutscene_range=<metres>    afstand waarop een filmpje samen speelt (50 par defaut)
  *   partner_range=<metres>       distance de creation du Link du partenaire (500 par defaut)
+ *   other_pops=<0..2>            poppen voor de derde en vierde speler (2 par defaut)
  *   share_groups=1,2,5,6,8       groupes de drapeaux partages (liste blanche, voir plus bas) ;
  *                                4 = coffres (jamais partages : un coffre chacun, 2026-12-22), 6 = Koroks,
  *                                7 = receptacles de coeur (inactif : un chacun)
@@ -71,6 +72,18 @@ namespace coop::config {
     inline constexpr bool g_SwitchAiSync = true;
     /* Kaartvijand die alleen bij de partner bestaat : kopie bij ons (enemy_presence.hpp). */
     inline constexpr bool g_EnemyCopies = true;
+    /* Wilde dieren van de kaart op dezelfde plek (animal_rules.hpp). */
+    inline constexpr bool g_AnimalPos = true;
+    /* Honden en gewone kippen ook (animal_rules::IsPet). Vraagt ook g_AnimalPos. */
+    inline constexpr bool g_Pets = true;
+    /* Wilde paarden op dezelfde plek, en weg zodra de partner erop rijdt (wild_horses.hpp). Vraagt ook g_AnimalPos. */
+    inline constexpr bool g_WildHorses = true;
+    /* Aantal, soort, manen en vacht van paarden bij iedereen gelijk (horse_roll.hpp). */
+    inline constexpr bool g_HorseLooks = true;
+    /* Eigen paard ook te zien voor onze speler er deze keer op zat, en een tweede los paard (Epona, of het vorige) : bericht HPR2 (horse.hpp). */
+    inline constexpr bool g_LooseHorses = true;
+    /* Vogels, vissen, insecten en los rondgestrooide bosdieren : zelfde dieren, en bij allebei weg (critters.hpp). */
+    inline constexpr bool g_Critters = true;
 
     /*
      * Animations des ennemis (message EAS, NOTES 5.56) : 0 = rien ; 1 = celui qui fait foi annonce
@@ -112,10 +125,15 @@ namespace coop::config {
 #define COOP_PARTNER_RANGE 500
 #endif
     inline int g_PartnerRangeM = COOP_PARTNER_RANGE;
+    /* Poppen naast die van de maat (pops.hpp), voor de derde en vierde speler. other_pops=0 : dan alleen zijn stempel en naam. */
+    inline int g_OtherPops = 2;
     /* Link du partenaire retire pendant un evenement du jeu local (dialogue, cinematique, coffre) et
        quand les deux Link se chevauchent, puis recree (remote_actor.cpp). partner_hide=0 le garde. */
     inline bool g_PartnerHide = true;
     inline int g_CutsceneRangeM = 50;
+#ifdef COOP_REMOTE_PAD
+    inline bool g_CutsceneAgain = false;  /* proef : ook een filmpje spelen dat hier al gezien is */
+#endif
     /* Partenaire trop loin pour une cinematique : il rejoint le joueur (teleportation ou voyage) puis la voit. */
     inline constexpr bool g_CutsceneTeleport = true;
     /* Creatures divines : bandeau quand le partenaire y entre ; maintien du stick gauche = y entrer aussi
@@ -138,6 +156,8 @@ namespace coop::config {
     inline bool g_ExtraMessages = false;
     /* gestures=0 : geen handgebaar bij geven, begroeten en foto's (gesture.hpp). */
     inline bool g_Gestures = true;
+    /* warp_look=0 : teleport zonder oplossen en lichtdraden (warp_look.hpp). */
+    inline bool g_WarpLook = true;
     /* Partenaire montre sur la carte par un tampon (map_marker.hpp). */
     inline constexpr bool g_Map = true;
     /* partner_icon=0 : die stempel niet tonen, alleen op dit scherm. De ander ziet Link gewoon. */
@@ -146,6 +166,8 @@ namespace coop::config {
     inline int g_MinimapEdgeM = 152; /* alleen als de zoom van de minimap niet te lezen is (game::ReadMinimapView) */
     /* starter_kit=1 : startpakket eenmalig per save (gear.cpp). Standaard uit. */
     inline bool g_StarterKit = false;
+    /* minigames=1 : samen minigames spelen (minigame.hpp). Standaard uit : geen knop, geen vraag, en een vraag van een ander telt niet. */
+    inline bool g_Minigames = false;
     /* Tampons et punaises de la carte partages (map_share.hpp). */
     inline constexpr bool g_MapShare = true;
     /* partner_pins=0 : de spelden van de partner niet op de kaart, de minimap en in de wereld. De eigen spelden gaan gewoon naar
@@ -180,6 +202,8 @@ namespace coop::config {
     int CombatStatCount();
     /* Panneau de bureau optionnel : port UDP sur la boucle locale Windows (0 : désactivé). */
     inline std::atomic<std::uint16_t> g_DesktopHudPort { 0 };
+    /* Toetsenbord en muis (mouse_input.hpp) : TCP-poort van de launcher op deze pc, 0 = geen muis. */
+    inline std::atomic<std::uint16_t> g_MousePort { 0 };
     inline int g_ReviveDelayS = 120;
 
     /* Groupes de drapeaux actifs (bit n = groupe n). Par defaut 1 et 2. */
@@ -205,6 +229,8 @@ namespace coop::config {
      */
     inline std::atomic<int> g_GearCount { 0 };
     const char* GearActorFor(std::uint32_t pieceHash);
+    /* gear-map CGM2 (build_puppet.py --kleding-volgt) : de stukken hebben geen eigen reeksen en volgen de botten van het lijf. */
+    inline std::atomic<bool> g_GearFollows { false };
     /* Armes, boucliers, arcs, carquois, fourreaux : acteur CoopWeapon_* (content:/botw-coop/weapon-map.bin). */
     inline std::atomic<int> g_WeaponCount { 0 };
     const char* WeaponActorFor(std::uint32_t weaponHash);

@@ -6,23 +6,33 @@
 #include "champion_fx.hpp"
 #include "cutscene.hpp"
 #include "dynsym.hpp"
+#include "enemy_life.hpp"
 #include "game.hpp"
+#include "gear.hpp"
 #include "ice.hpp"
 #include "rune_share.hpp"
 #include "input_inject.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "menu_give.hpp"
+#include "minigame_lock.hpp"
+#include "minigame_screen.hpp"
 #include "map_arrow.hpp"
 #include "partner_ui.hpp"
 #include "player_damage.hpp"
 #include "revive.hpp"
 #include "saves.hpp"
+#include "shock.hpp"
 #include "sky_sync.hpp"
+#include "model_calc.hpp"
+#include "mouse_input.hpp"
+#include "sword_probe.hpp"
 #include "trees.hpp"
 #include "grass.hpp"
+#include "horse_roll.hpp"
 #include "vanish.hpp"
 #include "warmth.hpp"
+#include "warp.hpp"
 
 /*
  * Point d'entree du plugin botw-coop (module subsdk9 charge par le rtld du jeu).
@@ -68,6 +78,12 @@ extern "C" void exl_main(void* x0, void* x1) {
         coop::grass::Install();
         coop::vanish::Install();
         coop::champion_fx::Install();
+        coop::shock::Install();
+        coop::model_calc::Install();
+        coop::gear::Install();
+        coop::minigame_lock::Install();
+        coop::minigame_screen::Install();
+        coop::sword_probe::Install();
         coop::warmth::Install();
         /* Partner in het pauzemenu, bij de minimap en als levensbalk boven zijn Link (partner_hud_ingame=). */
         coop::partner_ui::Install();
@@ -76,6 +92,12 @@ extern "C" void exl_main(void* x0, void* x1) {
         coop::menu_give::Install();
         /* Treffer van de partner als echte klap van het spel (schrik/omvallen, leven, onkwetsbaarheidstijd). */
         coop::player_damage::Install();
+        coop::enemy_life::Install();
+        coop::horse_roll::Install();
+        /* Muis : graden in plaats van een stick. */
+        coop::mouse_input::Install();
+        /* Verre teleport : het laadscherm komt direct bij de partner uit. */
+        coop::warp::Install();
     }
 
     /* Thread reseau + sonde d'etat. */

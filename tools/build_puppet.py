@@ -19,6 +19,8 @@ Sortie (dossier romfs du mod, hors git) :
 Usage : build\\venv\\Scripts\\python.exe -I tools\\build_puppet.py build\\romfs-1.9.0 build\\deploy\\romfs
 """
 import argparse
+import bisect
+import math
 import os
 import struct
 import sys
@@ -80,6 +82,7 @@ SEQUENCES = {
     # F voor, B achter, L links, R rechts (remote_actor.cpp DamageNames/GetUpNames).
     **{f"Damage{lvl}_{d}": f"Nml_Damage_{lvl}_{d}" for lvl in "SML" for d in "FBLR"},
     **{f"GetUp_{d}": f"Nml_Damage_L_{d}_Standup" for d in "FBLR"},
+    **{f"Down_{d}": f"Nml_Damage_L_{d}_Standup" for d in "FBLR"},  # liggen : het begin van opstaan, stilgezet (puppet_fall.hpp)
     # Rijden, sluipen, glijden, salto/zijsprong/rol (21-12-2026, speltest : "als iemand een wheelie doet moet de ander dat
     # ook zien"). Paardclips in Player_Animation.sbfres ; motorclips in Motorcycle_Animation.sbfres (TitleBG.pack 1.9.0,
     # tweede AddRes van Player.baslist, ook zonder DLC aanwezig). remote_actor.cpp kiest de reeks op de snelheid.
@@ -150,8 +153,11 @@ SEQUENCES = {
     "CookGood": "Demo_Get_Cooking_Good",
     "CookBad": "Demo_Get_Cooking_Bad",
     "CookGreat": "Demo_Get_Cooking_VeryGood",
+    "PhotoPose": "SelfCameraPose_RaiseHandL",  # wij maken een zelfportret, hij zwaait mee
     "Unfreeze": "Freeze_Break",
     "DoorPush": "Door_Push_L",
+    "DoorPushR": "Door_Push_R",
+    "DoorPushD": "Door_Push_Double",
     # Tillen en gooien (steen of ton, bom), Sheikah Slate.
     "LiftUp": "Lift_Up_Rock",
     "LiftUpBomb": "Lift_Up_Bomb",
@@ -298,8 +304,17 @@ SEQUENCES = {
     "LiftUpPot": "Lift_Up_Pot",
     "LiftThrowPot": "Lift_Throw_Pot",
     "LiftPutPot": "Lift_Put_Pot",
+    # V1.2 : aan een wand grijpen vanuit een sprong of val (Player_ClimbSlip.bas), geraakt in het water, gehurkt bevroren.
+    "WallGrab": "Climb_AirToWall",
+    "WallGrabFast": "Climb_AirToWall_Fall",
+    "SwimHit": "Swim_Damage_S_N",
+    "SneakFrozen": "Squat_Damage_Freeze",
+    "SneakThaw": "Squat_Freeze_Break",
     # Slagen per wapensoort : _L tweehandig, _P speer (zonder staart : zwaard). puppet_pose.hpp, WeaponCuts.
     "CutJust": "Sword_Attack_Just",
+    "CutJustEnd": "Sword_Attack_SF",  # slotslag van de flurry rush (Player_CutJustFinish.bas)
+    "CutJustEnd_L": "Lsword_Attack_Just_Finish",
+    "CutJustEnd_P": "Spear_Attack_Just_Finish",
     "CutLand": "Sword_Attack_Jump_F_Ed",
     "CutFallLand": "Sword_Attack_Fall_Ed",
     "Catch": "Sword_Throw_Catch",
@@ -445,10 +460,20 @@ for name, clip in (("Charge_S", "Sword_Charge_Wait"), ("Charge_L", "Lsword_Uchiw
 # Wapen in de hand bij gewoon staan, lopen en sluipen : armen van het wapen (Player_WaitUpper.bas en Player_MoveUpper.bas).
 HELD = {"S": ("A_Pose_Sword_Wait", "ArmR"), "L": ("A_Pose_Lsword_Wait", "ArmLR"), "P": ("A_Pose_Spear_Wait", "ArmLR"),
         "B": ("A_Pose_Bow_Wait", "ArmLR")}
+HELD_NAMES = {"S": "Sword", "L": "Lsword", "P": "Spear", "B": "Bow"}
+SNEAKS = ("SneakWait", "Sneak", "SneakRun", "SneakBack", "SneakSideL", "SneakSideR")
 for base in ("Wait", "Walk", "Run", "Dash", "SneakWait", "Sneak", "SneakRun", "WalkU", "WalkD", "RunU", "RunD", "DashU", "DashD",
              "SneakBack", "SneakSideL", "SneakSideR", "RunL", "RunR", "DashL", "DashR", "RunEndL", "RunEndR",
              "SneakUp", "SneakDown"):
-    BLENDS.update({f"{base}_{k}": (SEQUENCES[base], clip, group) for k, (clip, group) in HELD.items()})
+    # Rennen : eigen clips, de armen zwaaien mee ; sluipen : wapen laag (Player_MoveUpper, SquatWaitUpper en SquatMoveUpper.bas).
+    runs, sneaks = base.startswith(("Run", "Dash")) and "End" not in base, base in SNEAKS
+    for k, (clip, group) in HELD.items():
+        w = HELD_NAMES[k]
+        if runs:
+            clip = f"{w}_Move_Run_Upper"
+        elif sneaks:
+            clip, group = f"Squat_{w}_{'Wait' if base == 'SneakWait' or k == 'P' else 'Move'}_Upper", "ArmLR"
+        BLENDS[f"{base}_{k}"] = (SEQUENCES[base], clip, group)
     # Brandende fakkel of ander brandend wapen in een hand : omhoog (zelfde twee .bas en Player_SquatMoveUpper.bas, tak "Burn").
     BLENDS[f"{base}_F"] = (SEQUENCES[base], "A_Pose_Squat_Sword_Wait_Burn" if base.startswith("Sneak") else "A_Pose_Sword_Wait_Burn", "ArmR")
 # Tweehandig wapen of speer die brandt : ook omhoog (zelfde tak). Alleen rechtuit ; in een bocht of op een helling houdt hij dit aan.
@@ -456,14 +481,102 @@ for base in ("Wait", "Walk", "Run", "Dash", "SneakWait", "Sneak", "SneakRun"):
     BLENDS.update({f"{base}_F{k}": (SEQUENCES[base], f"A_Pose_{'Squat_' if base.startswith('Sneak') else ''}{w}_Wait_Burn", "ArmLR")
                    for k, w in (("L", "Lsword"), ("P", "Spear"))})
 
+# In de lucht en bij het neerkomen : armen van het wapen (Player_Jump, Fall, Land en JumpHorseRide.bas), of van wat hij boven zijn hoofd
+# draagt (puppet_pose.hpp, AirTail). Zonder deze lieten zijn handen het wapen of de steen bij elke sprong los.
+for base in ("Jump", "JumpUp", "Fall", "Land", "LandRun", "StairUp", "Brake", "BrakeDash", "RideJump", "BikeJump"):
+    up = "Jump_Upper" if base in ("Jump", "JumpUp", "Fall", "RideJump", "BikeJump") else None
+    BLENDS.update({f"{base}_{k}": (SEQUENCES[base], f"{HELD_NAMES[k]}_{up}" if up else clip, group) for k, (clip, group) in HELD.items()})
+for base in ("Jump", "JumpUp", "Fall"):
+    BLENDS.update({f"{base}_F{k}": (SEQUENCES[base], f"A_Pose_{w}_Wait_Burn", "ArmLR" if k else "ArmR")
+                   for k, w in (("", "Sword"), ("L", "Lsword"), ("P", "Spear"))})
+for base in ("Jump", "JumpUp", "Fall", "Land"):
+    BLENDS.update({f"{base}_H{k}": (SEQUENCES[base], STANCES[f"Carry{w}"][0], "Lift")
+                   for k, w in (("R", ""), ("B", "Bomb"), ("T", "Barrel"), ("P", "Pot"))})
+
 # Te paard en op de motor : bovenlijf op de gang van het paard (horse.cpp HorseSequence leest het deel voor de _).
-RIDING = {"Aim": "Bow_Attack_Charge", "Shot": "Bow_Attack_Shoot", "Whistle": "Horse_Call", "CutS": "Sword_Attack_Horse_R",
-          "CutL": "Lsword_Attack_Horse_R", "CutP": "Spear_Attack_Horse_R30"}
 for gait in ("HorseWait", "HorseG1", "HorseG2", "HorseG3", "HorseTop", "BikeWait", "BikeMove", "BikeTop"):
-    BLENDS.update({f"{gait}_{act}": (SEQUENCES[gait], clip, "Upper") for act, clip in RIDING.items()})
-    # Zware slag opladen in het zadel : wapen klaar (Player_CutChargeWaitHorseRide.bas).
-    BLENDS.update({f"{gait}_Charge{k}": (SEQUENCES[gait], f"{w}_Charge_{'Horse' if gait.startswith('Horse') else 'Motorcycle'}_Wait", "Upper")
-                   for k, w in (("S", "Sword"), ("L", "Lsword"), ("P", "Spear"))})
+    BLENDS[f"{gait}_Whistle"] = (SEQUENCES[gait], "Horse_Call", "Upper")
+# Wapen of boog in de hand in het zadel (Player_HorseWaitUpper.bas). Niet in een slip of met gas : dan zegt HOLD dat al.
+RIDE_HOLD = {
+    "Horse": [f"Horse{g}{d}" for g in ("G1", "G2", "G3", "Top") for d in ("", "L", "R")] + ["HorseWait", "HorseBack"],
+    "Bike": [f"Bike{g}{d}" for g in ("Move", "Top", "Wheelie") for d in ("", "L", "R")] + ["BikeTurnL", "BikeTurnR", "BikeWait"],
+}
+RIDE_NAMES = {"Horse": "Horse", "Bike": "Motorcycle"}  # onze naam -> die in de clips
+RIDE_BASE = {"Horse": "HorseG2", "Bike": "BikeMove"}  # benen bij iets korts ; het paard zelf houdt zijn gang (horse.cpp)
+RIDE_WEAPONS = {"S": "Sword", "L": "Lsword", "P": "Spear"}
+# Boog in het zadel : zijn onderlijf draait mee naar waar hij richt (Player_AimHorseLowerF en B : het beeld van die clip is de hoek).
+# Om de 30 graden, 0 = recht vooruit, 3 = links, 6 = achteruit, 9 = rechts (puppet_pose.hpp, AimSector). Beelden gemeten aan zijn
+# booghand (Weapon_L), die bij recht vooruit 18 graden naar rechts staat.
+RIDE_AIM = [("F", 67), ("F", 101), ("F", 132), ("F", 163), ("F", 193), ("B", 53), ("B", 76), ("B", 96), ("B", 119), ("B", 144), ("F", 2), ("F", 32)]
+LEGS_AT = {}  # reeks -> vast beeld van de benen
+AIM_UPPER = {}  # reeks -> vast beeld van het bovenlijf (AIM_KNOTS)
+for ride, clips in RIDE_NAMES.items():
+    for base in RIDE_HOLD[ride]:
+        BLENDS.update({f"{base}_{k}": (SEQUENCES[base], f"A_Pose_{w}_Wait_{clips}", group) for k, w, group in (
+            ("S", "SwordNoShield", "ArmR" if ride == "Horse" else "ArmR100%"), ("L", "Lsword", "ArmLR"), ("P", "Spear", "ArmLR"), ("B", "Bow", "ArmLR"))})
+    for i, (side, frame) in enumerate(RIDE_AIM):
+        for act, clip in (("Aim", "Bow_Attack_Charge"), ("Shot", "Bow_Attack_Shoot")):
+            BLENDS[f"{ride}{act}{i}"] = (f"Bow_Attack_{clips}_Draw_Lower_{side}", clip, "Upper")
+            LEGS_AT[f"{ride}{act}{i}"] = float(frame)
+    legs = SEQUENCES[RIDE_BASE[ride]]
+    for k, w in RIDE_WEAPONS.items():
+        # Slaan, opladen en gooien zijn bij Link clips van het hele lijf (Player_CutHorseRide, CutChargeWaitHorseRide en WeaponThrow).
+        SEQUENCES[f"{ride}Cut_{k}"] = f"{w}_Attack_{clips}_R" + ("30" if k == "P" else "")
+        SEQUENCES[f"{ride}CutLeft_{k}"] = f"{w}_Attack_{clips}_L" + ("30_D40" if k == "P" else "")  # de speer heeft links geen rechte
+        # Omhoog en omlaag slaan (puppet_pose.hpp, RideCutLevel) ; de speer steekt ook schuin naar achteren.
+        for left, side in (("", "R"), ("Left", "L")):
+            if k == "P":
+                turns = {"U1": "30_U40", "D1": "30_D40", "BU": "120_U40", "BD": "120_D40"}
+            else:
+                turns = {"U1": "_U30", "U2": "_U60" if k == "S" else "_U", "D1": "_D30", "D2": "_D60" if k == "S" else "_D"}
+            SEQUENCES.update({f"{ride}Cut{left}{turn}_{k}": f"{w}_Attack_{clips}_{side}{c}" for turn, c in turns.items()})
+        SEQUENCES[f"{ride}Charge_{k}"] = f"{w}_Charge_{clips}_Wait"
+        if ride == "Bike":  # opladen terwijl de motor scheef hangt (Player_CutChargeWaitHorseRide.bas) ; te paard bestaat dat niet
+            SEQUENCES.update({f"BikeCharge{d}_{k}": f"{w}_Charge_{clips}_Wait_{d}" for d in "LR"})
+        SEQUENCES[f"{ride}Toss_{k}"] = f"{w}_Throw_{clips}"
+        BLENDS[f"{ride}Throw_{k}"] = (legs, f"{w}_Throw_Charge_Wait", "Upper")
+    # Wapen pakken en wegbergen (Player_WeaponEquipOn en Off, tak HorseRide).
+    for k, w in {**RIDE_WEAPONS, "B": "Bow"}.items():
+        on = "On_Run" if ride == "Bike" and k != "B" else "On_Natural"
+        group = "ArmLR" if ride == "Horse" else "ArmR100%" if k == "S" else "ArmLR_SpineHalf"
+        BLENDS[f"{ride}EquipOn_{k}"] = (legs, f"Equip_{w}_{on}", group)
+        BLENDS[f"{ride}EquipOff_{k}"] = (legs, f"Equip_{w}_Off_Natural", group)
+# Boog omhoog en omlaag. Het spel buigt de rug van Link zelf met de camera mee ; daar is geen clip van. Daarom twee eigen clips
+# (aim_model) : de houding van Bow_Attack_Charge en Bow_Attack_Shoot met de rug gebogen, een hoek per vast beeld.
+# Te voet staan er vier hoeken (hij staat stil en richt precies), lopend en in het zadel twee.
+AIM_MODELS = {"CoopBow_0": ("CoopAimBow-0", "Bow_Attack_Charge", 17.0), "CoopSht_0": ("CoopAimSht-0", "Bow_Attack_Shoot", 3.0)}
+AIM_CLIPS = {new: old for new, old, _ in AIM_MODELS.values()}
+AIM_KNOTS = ((0, -48.0), (4, -32.0), (8, -22.0), (12, 22.0), (16, 32.0), (20, 48.0))  # beeld, graden omhoog
+AIM_NEAR = {"U1": 12, "U2": 20, "D1": 8, "D2": 0}
+AIM_WIDE = {"U": 16, "D": 4}
+
+
+def add_aim():
+    """Reeksen <boogreeks>_<hoek> (puppet_pose.hpp, WithPitch). Rijdend geen aparte voor het schot : die 24 zouden de lijst te lang maken."""
+    def add(base, legs, shot, levels, legs_at=None):
+        for level, frame in levels.items():
+            name = f"{base}_{level}"
+            BLENDS[name] = (legs, "CoopAimSht-0" if shot else "CoopAimBow-0", "Upper")
+            AIM_UPPER[name] = float(frame)
+            if legs_at is not None:
+                LEGS_AT[name] = legs_at
+
+    for act, stand, squat in (("Aim", "Bow_Attack_Charge", "Squat_Bow_Wait"), ("Shot", "Bow_Attack_Shoot", "Squat_Bow_Wait")):
+        shot = act == "Shot"
+        add(act, stand, shot, AIM_NEAR, None if shot else 17.0)
+        add(f"Sneak{act}", squat, shot, AIM_NEAR)
+        for base in (f"{act}Air", f"Surf_{act}", f"SurfAir_{act}"):
+            add(base, BLENDS[base][0], shot, AIM_NEAR)
+        for move in "WR":
+            for d in "FBLR":
+                add(f"{act}{move}{d}", BLENDS[f"{act}{move}{d}"][0], shot, AIM_WIDE)
+    add("SneakAimWalk", BLENDS["SneakAimWalk"][0], False, AIM_WIDE)
+    for ride in RIDE_NAMES:
+        for i in range(len(RIDE_AIM)):
+            add(f"{ride}Aim{i}", BLENDS[f"{ride}Aim{i}"][0], False, AIM_WIDE, LEGS_AT[f"{ride}Aim{i}"])
+
+
+add_aim()
 SEQUENCES.update({name: legs for name, (legs, _, _) in BLENDS.items()})
 # Beeld waarop een clip begint : de tilclips worden op hun laatste beeld vastgehouden (Player_GrabWait.bas).
 CLIP_STARTS = {"Lift_Up_Rock": 30.0, "Lift_Up_Bomb": 13.0, "Lift_Up_Barrel": 30.0, "Lift_Up_Pot": 13.0,
@@ -477,8 +590,10 @@ CLIP_STARTS = {"Lift_Up_Rock": 30.0, "Lift_Up_Bomb": 13.0, "Lift_Up_Barrel": 30.
                **{f"{k}_Dismount_{d}90": 2.0 for k in ("Horse", "Motorcycle") for d in "LR"}}
 # Laatste beeld : daarna zet de clip Link naast het paard neer. De pop wacht daar tot zijn plek echt zakt (remote_actor.cpp).
 SEQUENCE_ENDS = {name: 17.0 for name in ("RideOffL", "RideOffR", "BikeOffL", "BikeOffR")}
+SEQUENCE_ENDS.update({f"Down_{d}": 1.0 for d in "FBLR"})
 # Wie al loopt of rijdt terwijl de boog gespannen is, begint niet telkens opnieuw met spannen.
-SEQUENCE_STARTS = {name: 17.0 for name in BLENDS if name in ("AimAir", "SneakAimWalk") or name.endswith("_Aim") or (name.startswith("Aim") and name != "Aim")}
+SEQUENCE_STARTS = {name: 17.0 for name in BLENDS if name in ("AimAir", "SneakAimWalk") or name.endswith("_Aim") or (name.startswith("Aim") and name != "Aim")
+                   or name.startswith(("HorseAim", "BikeAim"))}
 
 # (snelheid, een keer afspelen) per reeks ; ruiter en paard hebben dezelfde waarden, anders lopen ze uit elkaar
 # (Player_HorseRun.bas, Horse_Link_Move_Gear*.bas en Horse_Link_Jump_Gear*.bas van 1.9.0).
@@ -536,6 +651,7 @@ CONNECTED.update({clip: group for group in (
 
 PUPPET_VARIANTS = {"CoopPlayer2": 700000, "CoopPlayerS": 560000}  # nom -> tas (NOTES 5.55)
 PROP = "CoopProp"  # reekslijst van wapens, pijlen en de motor : die spelen alleen Wait en laden dus niet de hele lijst van Link
+GEAR_AS = "CoopGearAS"  # reekslijst van kleding die de botten van het lijf volgt (--kleding-volgt) : niets om af te spelen, zie gear_follow_files
 PLAIN = "CoopPlayerS"  # laatste redmiddel : zelfde reeksen, maar zonder gemengde houdingen (blended_as)
 TRAVERSE_DIST = 99999.0  # ActorInfo traverseDist du pantin et de ses pieces (NOTES 5.90)
 CHAMPION_FX_HEAP_EXTRA = 300000  # réserve pour ELink, vérifiée sur les pantins CoopPlayer
@@ -554,18 +670,20 @@ def read_sarc(path):
 def morph_for(name):
     if name.startswith("Damage"):
         return 4.0  # het spel 2 ; bij 15 beelden/s sprong de pop dan in een beeld in de klap (gefilmd 21-12-2026)
-    if name.startswith(("Cut", "Bow", "Jump", "Shot")) or name.endswith("_Shot"):
+    if name.startswith(("Cut", "Bow", "Jump", "Shot", "HorseCut", "BikeCut", "HorseShot", "BikeShot", "HorseToss", "BikeToss")) or name.endswith("_Shot"):
         return 2.0
-    if name.startswith(("GetUp", "Dead")):
+    if name.startswith(("GetUp", "Down_", "Dead")):
         return 4.0
     if name in ("GuardJust", "GuardHit", "LadderL", "LadderR") or name.startswith(("RideOff", "BikeOff")):
         return 1.0
     if name.startswith(("Lift", "GlideO", "StairUp", "Load", "SurfJump", "SurfLand", "ClimbJump", "RuneUse", "AimAir", "Slate", "Brake", "StepEd", "BackJumpEd", "SlideEd", "RideReady", "RideJump")):
         return 3.0
-    if name in ("HitUp", "SneakHit", "RideHit", "BikeHit"):
+    if name in ("HitUp", "SneakHit", "RideHit", "BikeHit", "SwimHit", "WallGrab", "WallGrabFast"):
         return 2.0
     if name.startswith(("RunEnd", "SneakUp", "SneakDown")):
         return 6.0  # Player_Wait.bas
+    if name.startswith("Fall_"):
+        return 10.0
     if name in STANCES or name in BLENDS:
         return 4.0
     if name in ("BackJump", "StepL", "StepR", "StepB", "Roll", "RollB", "RollL", "RollR"):
@@ -708,9 +826,10 @@ def elements_as(parts):
     return pio.to_binary()
 
 
-def blended_as(legs, clip, group, morph, rate=None, start=None):
+def blended_as(legs, clip, group, morph, rate=None, start=None, legs_at=None, upper_at=None):
     """Benen van legs, bovenlijf van clip (botgroep group) : TypeIndex 5 (BoneBlender), opgebouwd zoals
-    Player_GrabPouchUpper.bas van GameROMPlayer 1.9.0. rate : snelheid van de benen ; start : beginbeeld van het bovenlijf."""
+    Player_GrabPouchUpper.bas van GameROMPlayer 1.9.0. rate : snelheid van de benen ; start : beginbeeld van het bovenlijf ;
+    legs_at en upper_at : benen of bovenlijf stil op dit beeld (Rate 0, zoals Player_AimHorseLowerF.bas). Rennende armen lopen gelijk met de benen."""
     def obj(**params):
         o = oead.aamp.ParameterObject()
         for key, v in params.items():
@@ -730,8 +849,16 @@ def blended_as(legs, clip, group, morph, rate=None, start=None):
     for i, name in enumerate((legs, clip), 1):
         el = oead.aamp.ParameterList()
         el.objects["Parameters"] = obj(TypeIndex=oead.S32(67), FileName=oead.FixedSafeString64(name), Morph=float(morph))
-        if i == 1 and (rate is not None or name in CONNECTED):
+        if i == 1 and legs_at is not None:
+            frame_ctrl(el, StartFrame=legs_at, Rate=0.0)
+        elif i == 1 and (rate is not None or name in CONNECTED):
             frame_ctrl(el, CONNECTED.get(name, ()), **({} if rate is None else {"Rate": rate}))
+        elif i == 2 and upper_at is not None:
+            frame_ctrl(el, StartFrame=upper_at, Rate=0.0)
+        elif i == 2 and name.endswith("_Move_Run_Upper"):
+            frame_ctrl(el, (name,), Rate=rate)
+        elif i == 2 and name.endswith("_Jump_Upper"):
+            frame_ctrl(el, StartFrame=0.0, Rate=0.0)
         elif i == 2 and start is not None:
             frame_ctrl(el, StartFrame=start)
         elements.lists[f"Element{i}"] = el
@@ -751,7 +878,10 @@ def puppet_as(seq, plain=False):
         legs, clip, group = BLENDS[seq]
         if not plain:
             return blended_as(legs, clip, group, morph_for(seq), CLIP_RATES.get(seq.split("_")[0], (MOVE_RATES.get(legs), False))[0],
-                              SEQUENCE_STARTS.get(seq, CLIP_STARTS.get(clip)))
+                              SEQUENCE_STARTS.get(seq, CLIP_STARTS.get(clip)), LEGS_AT.get(seq), AIM_UPPER.get(seq))
+        clip = AIM_CLIPS.get(clip, clip)
+        if group.startswith("Arm"):
+            clip = legs  # alleen armen : dan liever de beweging zelf
     else:
         clip = SEQUENCES[seq]
     rate, once = CLIP_RATES.get(seq, (MOVE_RATES.get(clip), False))
@@ -772,7 +902,7 @@ def as_size(data):
     return (1744 + 9 * len(data) + 31) // 32 * 32
 
 
-def as_list(owner=NAME, files=None, resources=ANIM_RESOURCES + DEMO_RESOURCES):
+def as_list(owner=NAME, files=None, resources=ANIM_RESOURCES + DEMO_RESOURCES + tuple(AIM_MODELS)):
     """files : reeks -> reeks waarvan hij het bestand gebruikt (as_files) ; standaard alle reeksen van de pop."""
     files = files or as_files()
     pio = oead.aamp.ParameterIO()
@@ -856,6 +986,15 @@ def shot_link(template, name, info):
     return pio.to_binary()
 
 
+def gear_follow_files():
+    """Reekslijst van kleding die het lijf volgt (plugin model_calc.cpp), zoals echte Armor_*-pakken : geen enkele skeletreeks, dus
+    ook geen "Wait" (die zou de botten van het lijf overschrijven). Leeg mag de lijst niet zijn zonder proef in het spel ; daarom
+    alleen de huidkleur, die niemand op kleding afspeelt."""
+    names = {seq: seq for seq in SKINS}
+    return {f"Actor/ASList/{GEAR_AS}.baslist": as_list(GEAR_AS, names, ANIM_RESOURCES),
+            **{f"Actor/AS/{GEAR_AS}_{seq}.bas": puppet_as(seq) for seq in names}}
+
+
 def write_pack(out, actor, files):
     writer = oead.SarcWriter(oead.Endianness.Little)
     for name in sorted(files):
@@ -885,6 +1024,11 @@ KINDS = {
     "Armor_": ("CoopGear_", "gear-map.bin", b"CGM1"),
     "Weapon_": ("CoopWeapon_", "weapon-map.bin", b"CWM1"),
 }
+
+
+# Kleding zonder eigen reeksen : de plugin laat elk stuk de botten van het lijf volgen. Andere signatuur, zodat een oude plugin de kleding
+# weigert in plaats van haar stil te laten staan.
+FOLLOW_MAGIC = b"CGM2"
 
 
 # Voertuig van het spel -> model-acteur onder de pop (plugin vehicle.hpp). De Master Cycle Zero staat
@@ -981,6 +1125,18 @@ GLOWING_ARROWS = ARROWS
 # Eigen namen : weapons.cpp zoekt en ruimt CoopWeapon_* zelf op.
 SHOT = "CoopShot_"
 SHOT_ARROWS = ARROWS[:6]
+# De schokgolf van een zware klap bij de partner (plugin shock.cpp) : effecten en geluid van PlayerShockWave van het spel, zonder
+# zijn aanval. Die acteur heeft geen model ; de kopie leent dat van de gewone pijl en de plugin verbergt het.
+SHOCK, SHOCK_FROM, SHOCK_MODEL = "CoopShock", "PlayerShockWave", "NormalArrow"
+# Doelen van de minigame boogschieten (plugin minigame_archery.cpp) : alleen het model van het doel van het spel, met zijn effect
+# "Disappear" (kapot). Zonder AI, botsing of leven : de mod rekent zelf uit of een pijl raak is. De ballon en het grote bord hebben geen
+# eigen geluid als ze breken ; ze krijgen dat van het schietbord van de paardenproef.
+TARGETS = {
+    "CoopTarget_Board": "YabusameMato",
+    "CoopTarget_Balloon": "FldObj_KorokTarget_A_01",
+    "CoopTarget_Big": "TwnObj_FlightTraningTarget_A_01",
+}
+TARGET_SOUND = "YabusameMato"
 
 # Boog bij de partner : de pees en bladen bewegen mee (plugin weapons.cpp, BowSequence). Clips van de eigen reeksen van het
 # spel (Bow_Equiped, Bow_Draw, Bow_Shoot.bas) ; reeks -> (clip, eenmalig, snelheid).
@@ -1003,6 +1159,163 @@ def title_pack(romfs, actor):
         return None
     data = bytes(f.data)
     return oead.Sarc(oead.yaz0.decompress(data) if data[:4] == b"Yaz0" else data)
+
+
+def title_file(romfs, name):
+    """(inhoud, uitlijning) van een Yaz0-bestand uit Pack/TitleBG.pack."""
+    f = read_sarc(os.path.join(romfs, "Pack", "TitleBG.pack")).get_file(name)
+    if f is None:
+        raise SystemExit(f"{name} ontbreekt in TitleBG.pack")
+    data = bytes(f.data)
+    return bytes(oead.yaz0.decompress(data)), struct.unpack_from(">I", data, 8)[0]
+
+
+def bfres_text(data, at):
+    n = struct.unpack_from("<H", data, at)[0]
+    return data[at + 2:at + 2 + n].decode("ascii", "replace")
+
+
+def bfres_clip(data, name):
+    """Plek van een botanimatie (FSKA) in een bfres van de Switch."""
+    at = data.find(b"FSKA")
+    while at >= 0:
+        text = struct.unpack_from("<Q", data, at + 0x10)[0]
+        if 0 < text < len(data) - 2 and bfres_text(data, text) == name:
+            return at
+        at = data.find(b"FSKA", at + 1)
+    raise SystemExit(f"animatie {name} niet gevonden")
+
+
+BONE_SCALE, BONE_ROTATE, BONE_TRANSLATE, BONE_ROTATE_ZERO, BONE_CURVES = 0x8, 0x10, 0x20, 0x4000000, 0xFFC0
+
+
+def bfres_bones(data, clip):
+    """bot -> (plek van zijn record, plek van de basisrotatie, plek van de basisverschuiving) ; None als hij die niet heeft."""
+    table, count = struct.unpack_from("<Q", data, clip + 0x30)[0], struct.unpack_from("<H", data, clip + 0x58)[0]
+    bones = {}
+    for at in range(table, table + 0x28 * count, 0x28):
+        name, _, base = struct.unpack_from("<3Q", data, at)
+        flags = struct.unpack_from("<I", data, at + 0x18)[0]
+        turn = base + 12 * bool(flags & BONE_SCALE)
+        move = turn + 16 * bool(flags & BONE_ROTATE)
+        bones[bfres_text(data, name)] = (at, turn if flags & BONE_ROTATE else None, move if flags & BONE_TRANSLATE else None)
+    return bones
+
+
+def curve_value(data, at, t):
+    frames, keys = struct.unpack_from("<2Q", data, at)
+    flags, count = struct.unpack_from("<2H", data, at + 16)
+    first, last, scale, offset = struct.unpack_from("<4f", data, at + 24)
+    t = min(max(t, first), last)
+    kind, (size, code), per = (flags >> 4) & 7, ((4, "f"), (2, "h"), (1, "b"))[(flags >> 2) & 3], (4, 2, 1)[min((flags >> 4) & 7, 2)]
+    if kind == 2:  # elk beeld een waarde
+        return struct.unpack_from("<" + code, data, keys + size * min(int(t - first), count - 1))[0] * scale + offset
+    marks = [m / 32 if flags & 3 == 1 else m for m in struct.unpack_from(f"<{count}" + "fhB"[flags & 3], data, frames)]
+    i = max([k for k in range(count - 1) if marks[k] <= t], default=0)
+    part = (t - marks[i]) / ((marks[i + 1] - marks[i]) or 1) if i + 1 < count else 0.0
+    value = 0.0
+    for c in reversed(struct.unpack_from(f"<{per}{code}", data, keys + per * size * i)):
+        value = value * part + c
+    return value * scale + offset
+
+
+def bone_values(data, bone, t):
+    """(rotatie x y z in radialen, verschuiving) van een bot op beeld t."""
+    at, turn, move = bone
+    out = [list(struct.unpack_from("<3f", data, p)) if p else None for p in (turn, move)]
+    curves = struct.unpack_from("<Q", data, at + 8)[0]
+    for k in range(data[at + 0x1E]):
+        target = struct.unpack_from("<I", data, curves + 0x30 * k + 20)[0]
+        for i, start in enumerate((32, 16)):
+            if start <= target < start + 12 and out[i] is not None:
+                out[i][(target - start) // 4] = curve_value(data, curves + 0x30 * k, t)
+    return out
+
+
+def rot_matrix(x, y, z):
+    cx, sx, cy, sy, cz, sz = math.cos(x), math.sin(x), math.cos(y), math.sin(y), math.cos(z), math.sin(z)
+    return [[cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz], [cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz],
+            [-sy, sx * cy, cx * cy]]
+
+
+def rot_mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def rot_angles(m):
+    return [math.atan2(m[2][1], m[2][2]), math.asin(max(-1.0, min(1.0, -m[2][0]))), math.atan2(m[1][0], m[0][0])]
+
+
+# Voorbeeld voor de eigen clips : het kleinste bestand van het spel met een clip van Link waarin alle botten van zijn bovenlijf staan.
+AIM_TEMPLATE = ("Demo001_0", "C01-Link-A-0")
+AIM_BONES = ("Spine_", "Clavicle_L", "Clavicle_R", "Arm_1_L", "Arm_1_R", "Arm_2_", "Wrist_L", "Wrist_R", "Finger_", "Weapon_", "Neck", "Head", "Ear_")
+
+
+def aim_model(template, source, file_name, clip_name, pose, frame):
+    """Eigen animatiebestand : dat van Demo001_0 met andere getallen, even lang en met dezelfde indeling. Het bovenlijf staat stil in
+    de houding van pose op beeld frame ; Spine_1 en Spine_2 buigen elk de halve hoek van AIM_KNOTS (om de as van links naar rechts)."""
+    data = bytearray(template)
+    for old, new in ((AIM_TEMPLATE[0], file_name), (AIM_TEMPLATE[1], clip_name)):
+        # Zelfde lengte en laatste teken : de naamlijst (ResDict) van het bestand kijkt naar de bits van achteren.
+        assert len(old) == len(new) and old[-1] == new[-1] and data.count(old.encode()) == 1
+        at = data.find(old.encode())
+        data[at:at + len(old)] = new.encode()
+    bones, poses = bfres_bones(data, bfres_clip(data, clip_name)), bfres_bones(source, bfres_clip(source, pose))
+    spine = {}
+    for name, (at, turn, move) in bones.items():
+        if not name.startswith(AIM_BONES):
+            continue
+        angles, shift = bone_values(source, poses[name], frame)
+        struct.pack_into("<4f", data, turn, *angles, 1.0)
+        if move and shift:
+            struct.pack_into("<3f", data, move, *shift)
+        flags = struct.unpack_from("<I", data, at + 0x18)[0] & ~(BONE_ROTATE_ZERO | BONE_CURVES)
+        if name.startswith("Spine_"):
+            spine[name] = rot_matrix(*angles)
+            flags |= 0x0E00  # de drie hoeken houden hun curve
+        else:
+            data[at + 0x1E] = 0
+        struct.pack_into("<I", data, at + 0x18, flags)
+    # Skl_Root staat in al zijn houdingen met de boog rechtop, dus de assen van Spine_1 zijn die van het model.
+    first, second = spine["Spine_1"], spine["Spine_2"]
+    bent = {"Spine_1": [], "Spine_2": []}
+    for _, degrees in AIM_KNOTS:
+        half = rot_matrix(-math.radians(degrees) / 2, 0.0, 0.0)
+        bent["Spine_1"].append(rot_angles(rot_mul(half, first)))
+        back = [list(row) for row in zip(*first)]
+        bent["Spine_2"].append(rot_angles(rot_mul(back, rot_mul(half, rot_mul(first, second)))))
+    for name, rows in bent.items():
+        curves = struct.unpack_from("<Q", data, bones[name][0] + 8)[0]
+        assert data[bones[name][0] + 0x1E] == 3
+        for axis in range(3):
+            at = curves + 0x30 * axis
+            frames, keys = struct.unpack_from("<2Q", data, at)
+            flags, count, target = struct.unpack_from("<2HI", data, at + 16)
+            room = count * (8 if (flags >> 2) & 3 == 1 else 4)
+            values = [row[axis] for row in rows]
+            for i in range(1, len(values)):  # geen sprong van een hele slag tussen twee hoeken
+                values[i] += 2 * math.pi * round((values[i - 1] - values[i]) / (2 * math.pi))
+            low, high = min(values), max(values)
+            scale = max((high - low) / 32000, 1e-6)
+            raw = [round((v - (low + high) / 2) / scale) for v in values]
+            assert target == 32 + 4 * axis and flags & 0x73 == 2 and count >= len(rows) and room >= 8 * len(rows)
+            struct.pack_into(f"<{len(rows)}B", data, frames, *(f for f, _ in AIM_KNOTS))
+            for i, r in enumerate(raw):  # recht van hoek naar hoek
+                step = raw[i + 1] - r if i + 1 < len(raw) else 0
+                struct.pack_into("<4h", data, keys + 8 * i, r, step, 0, 0)
+            struct.pack_into("<2H", data, at + 16, flags & ~0xC | 4, len(rows))
+            struct.pack_into("<5f", data, at + 24, 0.0, float(AIM_KNOTS[-1][0]), scale, (low + high) / 2, values[-1] - values[0])
+    return bytes(data)
+
+
+def write_aim_models(romfs, out):
+    template, align = title_file(romfs, f"Model/{AIM_TEMPLATE[0]}.sbfres")
+    source, _ = title_file(romfs, "Model/Player_Animation.sbfres")
+    os.makedirs(os.path.join(out, "Model"), exist_ok=True)
+    for name, (clip, pose, frame) in AIM_MODELS.items():
+        with open(os.path.join(out, "Model", f"{name}.sbfres"), "wb") as f:
+            f.write(oead.yaz0.compress(aim_model(template, source, name, clip, pose, frame), align))
+    return list(AIM_MODELS)
 
 
 def model_lists(romfs, prefix):
@@ -1036,6 +1349,23 @@ def model_lists(romfs, prefix):
         if piece.startswith("Weapon_Bow_") and bow_moves(sarc):
             poses[piece] = BOW_ANIM
     return pieces, skipped, poses
+
+
+# Spullen uit de tas die Link in zijn armen houdt ("Vasthouden" in het menu). Hun pakketten zitten niet in de uitgepakte RomFS van de
+# speler ; ActorInfo noemt bestand en model, en verder is de modellijst die van een gewoon wapen.
+HELD_PLAIN = "Weapon_Sword_044"
+def held_items(by_name, plain):
+    """{acteur: (naam, modellijst)}"""
+    items = {}
+    for name, row in by_name.items():
+        if not name.startswith("Item_") or str(row.get("profile", "")) != "Item" or "bfres" not in row or "mainModel" not in row or name == SLATE:
+            continue
+        pio = oead.aamp.ParameterIO.from_binary(plain)
+        data = pio.lists["ModelData"].lists["ModelData_0"]
+        data.objects["Base"].params["Folder"] = oead.aamp.Parameter(oead.FixedSafeString64(str(row["bfres"])))
+        data.lists["Unit"].objects["Unit_0"].params["UnitName"] = oead.aamp.Parameter(oead.FixedSafeString64(str(row["mainModel"])))
+        items[name] = (name, bytes(pio.to_binary()))
+    return items
 
 
 # Armes faites d'un morceau d'ennemi (NOTES 5.89, constate sur la RomFS 1.9.0 de l'utilisateur le
@@ -1146,23 +1476,29 @@ def model_folder(model_list):
     return str(pio.lists["ModelData"].lists["ModelData_0"].objects["Base"].params["Folder"].v)
 
 
-def insert_actor(actors, hashes, entry):
-    """Insere une entree ActorInfo a sa place (tri par CRC32 du nom)."""
+def insert_actor(actors, hashes, entry, names, crcs):
+    """Insere une entree ActorInfo a sa place (tri par CRC32 du nom). names en crcs : de namen en de CRC's die er al in staan, als
+    gewone Python-waarden ; steeds de hele lijst van oead aflopen kostte de helft van de tijd van dit script."""
     name = str(entry["name"])
-    if any(a["name"] == name for a in actors):
+    if name in names:
         raise SystemExit(f"{name} est deja dans ActorInfo")
     crc = zlib.crc32(name.encode())
-    pos = next((i for i, h in enumerate(hashes) if (int(h) & 0xFFFFFFFF) > crc), len(hashes))
+    pos = bisect.bisect_right(crcs, crc)
+    names.add(name)
+    crcs.insert(pos, crc)
     actors.insert(pos, entry)
     hashes.insert(pos, oead.U32(crc) if crc > 0x7FFFFFFF else oead.S32(crc))
     return pos, crc
 
 
-def main(romfs, out, *, experimental_player_audio=False):
+def main(romfs, out, *, experimental_player_audio=False, gear_follows=False):
     data = open(os.path.join(romfs, "Actor", "ActorInfo.product.sbyml"), "rb").read()
     info = oead.byml.from_binary(oead.yaz0.decompress(data) if data[:4] == b"Yaz0" else data)
     actors, hashes = list(info["Actors"]), list(info["Hashes"])
     by_name = {str(a["name"]): a for a in actors}
+    names, crcs = set(by_name), [int(h) & 0xFFFFFFFF for h in hashes]
+    if crcs != sorted(crcs):
+        raise SystemExit("ActorInfo staat niet op volgorde")
     game_player = by_name["GameROMPlayer"]
     slink_user = str(game_player["slink"]) if experimental_player_audio else "Dummy"
     audio_heap = int(game_player["instSize"]) if experimental_player_audio else 0
@@ -1171,6 +1507,8 @@ def main(romfs, out, *, experimental_player_audio=False):
     monk_files = {f.name: bytes(f.data) for f in monk.get_files()}
     link_files = {f.name: bytes(f.data) for f in link.get_files()}
     monk_link = monk_files["Actor/ActorLink/Npc_DungeonPriest001.bxml"]
+
+    aim_files = write_aim_models(romfs, out)
 
     # Fichiers communs au pantin et aux pieces d'armure : sequences, IA du moine.
     shared, shared_plain = as_files(), as_files(plain=True)
@@ -1185,6 +1523,8 @@ def main(romfs, out, *, experimental_player_audio=False):
     prop[f"Actor/ASList/{PROP}.baslist"] = as_list(PROP, {"Wait": "Wait"}, ANIM_RESOURCES)
     prop[f"Actor/AS/{PROP}_Wait.bas"] = puppet_as("Wait")
 
+    gear_common = {**{k: v for k, v in common.items() if not k.startswith(("Actor/AS/", "Actor/ASList/"))}, **gear_follow_files()} if gear_follows else common
+
     files = dict(common)
     files[f"Actor/ActorLink/{NAME}.bxml"] = actor_link(monk_link, NAME, player_fx=True, slink_user=slink_user)
     files[f"Actor/ModelList/{NAME}.bmodellist"] = link_files["Actor/ModelList/PauseMenuPlayer.bmodellist"]
@@ -1197,7 +1537,7 @@ def main(romfs, out, *, experimental_player_audio=False):
         vfiles = dict(common)
         if variant == PLAIN:
             vfiles = {k: v for k, v in common.items() if not k.startswith(("Actor/AS/", "Actor/ASList/"))}
-            vfiles[f"Actor/ASList/{PLAIN}.baslist"] = as_list(PLAIN, shared_plain)
+            vfiles[f"Actor/ASList/{PLAIN}.baslist"] = as_list(PLAIN, shared_plain, ANIM_RESOURCES + DEMO_RESOURCES)
             for seq in set(shared_plain.values()):
                 vfiles[f"Actor/AS/{PLAIN}_{seq}.bas"] = puppet_as(seq, plain=True)
         vfiles[f"Actor/ActorLink/{variant}.bxml"] = actor_link(monk_link, variant, as_user=PLAIN if variant == PLAIN else NAME,
@@ -1216,6 +1556,10 @@ def main(romfs, out, *, experimental_player_audio=False):
     posed = {}              # copie d'arme-os -> (nom de l'ASList du jeu, nom du .bas du jeu), pour les tailles
     for prefix, (actor_prefix, _, _) in KINDS.items():
         pieces, skipped, poses = model_lists(romfs, prefix)
+        if prefix == "Weapon_":
+            items = held_items(by_name, pieces[HELD_PLAIN][1])
+            pieces.update(items)
+            print(f"spullen in zijn armen : {len(items)}")
         pieces_by_kind[prefix], skipped_by_kind[prefix] = pieces, skipped
         burning = set()
         if prefix == "Weapon_":
@@ -1265,10 +1609,10 @@ def main(romfs, out, *, experimental_player_audio=False):
                     gfiles[f"Actor/AS/{name}_Wait.bas"] = bas
                     posed[name] = (src_list, bas_name)
                 else:
-                    # Kleding volgt de reeksen van het lijf ; een wapen doet dat niet.
-                    gfiles = dict(common if prefix == "Armor_" else prop)
+                    # Kleding speelt de reeksen van het lijf (of volgt zijn botten, --kleding-volgt) ; een wapen doet dat niet.
+                    gfiles = dict(gear_common if prefix == "Armor_" else prop)
                     gfiles[f"Actor/ActorLink/{name}.bxml"] = actor_link(
-                        monk_link, name, as_user=NAME if prefix == "Armor_" else PROP, elink_user=effects.get(name))
+                        monk_link, name, as_user=PROP if prefix != "Armor_" else GEAR_AS if gear_follows else NAME, elink_user=effects.get(name))
                 gfiles[f"Actor/ModelList/{name}.bmodellist"] = mlist
                 gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
     for piece in SHOT_ARROWS:
@@ -1280,6 +1624,32 @@ def main(romfs, out, *, experimental_player_audio=False):
         gfiles = dict(prop)
         gfiles[f"Actor/ActorLink/{name}.bxml"] = shot_link(monk_link, name, by_name[piece])
         gfiles[f"Actor/ModelList/{name}.bmodellist"] = mlist
+        gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
+    if SHOCK_FROM in by_name and SHOCK_MODEL in pieces_by_kind["Weapon_"]:
+        model, mlist = pieces_by_kind["Weapon_"][SHOCK_MODEL]
+        users = {k: str(by_name[SHOCK_FROM][k]) if k in by_name[SHOCK_FROM] else "Dummy" for k in ("elink", "slink", "xlink")}
+        gfiles = dict(prop)
+        gfiles[f"Actor/ActorLink/{SHOCK}.bxml"] = shot_link(monk_link, SHOCK, users)
+        gfiles[f"Actor/ModelList/{SHOCK}.bmodellist"] = mlist
+        gear_packs[SHOCK] = (SHOCK_MODEL, model, write_pack(out, SHOCK, gfiles))
+    else:
+        print(f"LET OP : {SHOCK_FROM} of {SHOCK_MODEL} ontbreekt in {romfs}, geen schokgolf bij de partner")
+    target_users = {}       # doel -> gebruikers van beeld en geluid, ook voor ActorInfo
+    for name, piece in TARGETS.items():
+        path = os.path.join(romfs, "Actor", "Pack", f"{piece}.sbactorpack")
+        if not os.path.exists(path) or piece not in by_name or TARGET_SOUND not in by_name:
+            print(f"LET OP : {piece} ontbreekt in {romfs}, geen boogschieten")
+            continue
+        lists = [f for f in read_sarc(path).get_files() if f.name.startswith("Actor/ModelList/")]
+        if len(lists) != 1:
+            raise SystemExit(f"{piece} : {len(lists)} modellijsten (1 verwacht)")
+        model = lists[0].name[len("Actor/ModelList/"):-len(".bmodellist")]
+        info_of = by_name[piece]
+        target_users[name] = {"elink": str(info_of["elink"]), "slink": str(by_name[TARGET_SOUND]["slink"]),
+                              "xlink": str(info_of["xlink"]) if "xlink" in info_of else "Dummy"}
+        gfiles = dict(prop)
+        gfiles[f"Actor/ActorLink/{name}.bxml"] = shot_link(monk_link, name, target_users[name])
+        gfiles[f"Actor/ModelList/{name}.bmodellist"] = bytes(lists[0].data)
         gear_packs[name] = (piece, model, write_pack(out, name, gfiles))
     # Voertuigen onder de pop (motor) : alleen het model van het voertuig van het spel, zelfde recept
     # als een wapen. De plugin (vehicle.cpp) zet het elke beeld op de plek die de partner doorgeeft.
@@ -1355,12 +1725,12 @@ def main(romfs, out, *, experimental_player_audio=False):
     if experimental_player_audio:
         puppet["slink"] = slink_user
     puppet["instSize"] = oead.S32(max(INST_SIZE + CHAMPION_FX_HEAP_EXTRA, audio_heap))
-    pos, crc = insert_actor(actors, hashes, puppet)
+    pos, crc = insert_actor(actors, hashes, puppet, names, crcs)
     for variant, inst in PUPPET_VARIANTS.items():
         ventry = oead.byml.Hash({k: v for k, v in puppet.items()})
         ventry["name"] = variant
         ventry["instSize"] = oead.S32(max(inst + CHAMPION_FX_HEAP_EXTRA, audio_heap))
-        insert_actor(actors, hashes, ventry)
+        insert_actor(actors, hashes, ventry, names, crcs)
     # Pieces d'armure et armes : meme entree, avec l'archive de modeles et le modele principal de la piece.
     for gear, (piece, model, _) in gear_packs.items():
         gentry = oead.byml.Hash({k: v for k, v in entry.items()})
@@ -1369,12 +1739,18 @@ def main(romfs, out, *, experimental_player_audio=False):
                 gentry[k] = by_name[piece][k]
         # ActorLink en ActorInfo noemen dezelfde gebruikers, zoals bij de pop.
         users = ("elink", "slink", "xlink") if gear.startswith(SHOT) else ("elink",) if gear in effects else ()
+        if gear == SHOCK:
+            users = tuple(k for k in ("elink", "slink") if k in by_name[SHOCK_FROM])
         for k in users:
-            gentry[k] = effects[gear] if gear in effects else by_name[piece][k]
+            gentry[k] = effects[gear] if gear in effects else by_name[SHOCK_FROM if gear == SHOCK else piece][k]
+        if gear in target_users:
+            users = tuple(k for k in ("elink", "slink", "xlink") if target_users[gear][k] != "Dummy")
+            for k in users:
+                gentry[k] = target_users[gear][k]
         if users:
             gentry["instSize"] = oead.S32(INST_SIZE + CHAMPION_FX_HEAP_EXTRA)
         gentry["name"] = gear
-        insert_actor(actors, hashes, gentry)
+        insert_actor(actors, hashes, gentry, names, crcs)
     info["Actors"], info["Hashes"] = actors, hashes
     os.makedirs(os.path.join(out, "Actor"), exist_ok=True)
     with open(os.path.join(out, "Actor", "ActorInfo.product.sbyml"), "wb") as f:
@@ -1395,11 +1771,15 @@ def main(romfs, out, *, experimental_player_audio=False):
         sizes[f"Actor/ActorLink/{variant}.bxml"] = sizes[f"Actor/ActorLink/{NAME}.bxml"]
         sizes[f"Actor/ModelList/{variant}.bmodellist"] = sizes[f"Actor/ModelList/{NAME}.bmodellist"]
     sizes[f"Actor/ASList/{PROP}.baslist"] = table.get_size("Actor/ASList/PauseMenuPlayer.baslist")
+    if gear_follows:  # twee reeksen tegen tien in die van het pauzemenu
+        sizes[f"Actor/ASList/{GEAR_AS}.baslist"] = table.get_size("Actor/ASList/PauseMenuPlayer.baslist")
     sizes[f"Actor/ASList/{PLAIN}.baslist"] = sizes[f"Actor/ASList/{NAME}.baslist"]
     for gear, (piece, model, gpack) in gear_packs.items():
         sizes[f"Actor/Pack/{gear}.bactorpack"] = max(2 * calc.calculate_file_size_with_ext(gpack, False, ".bactorpack"), 65536)
         sizes[f"Actor/ActorLink/{gear}.bxml"] = sizes[f"Actor/ActorLink/{NAME}.bxml"]
-        base_size = table.get_size(f"Actor/ModelList/{model}.bmodellist")
+        # Spullen : de lijst van een wapen met twee andere namen (hoogstens een paar tekens langer).
+        item = piece.startswith("Item_") and piece != SLATE
+        base_size = table.get_size(f"Actor/ModelList/{HELD_PLAIN if item else model}.bmodellist") + 64 * item
         if gear.endswith(tuple(f"_T{k:02d}" for k in DYES)):
             # Liste teinte : un peu plus longue (noms d'animation) ; on ajoute l'ecart et une marge.
             grown = len(pieces_by_kind["Armor_"][piece][1])
@@ -1428,6 +1808,8 @@ def main(romfs, out, *, experimental_player_audio=False):
         for f in oead.Sarc(our_pack).get_files():
             if f.name.startswith("Actor/AS/"):
                 sizes.setdefault(f.name, as_size(f.data))  # posed heeft al de grootte van het spel
+    for name in aim_files:  # even groot als het voorbeeld (de tabel kent .bfres, niet .sbfres)
+        sizes[f"Model/{name}.bfres"] = table.get_size(f"Model/{AIM_TEMPLATE[0]}.bfres")
     for name, size in sizes.items():
         if size <= 0:
             raise SystemExit(f"taille inconnue pour {name}")
@@ -1448,6 +1830,8 @@ def main(romfs, out, *, experimental_player_audio=False):
         rows.sort()
         if len({c for c, _ in rows}) != len(rows):
             raise SystemExit(f"collision de CRC32 entre deux pieces ({prefix})")
+        if prefix == "Armor_" and gear_follows:
+            magic = FOLLOW_MAGIC
         blob = magic + struct.pack("<I", len(rows))
         blob += b"".join(struct.pack("<I", c) for c, _ in rows)
         blob += b"".join(g.encode().ljust(GEAR_NAME_LEN, b"\0") for _, g in rows)
@@ -1477,5 +1861,7 @@ if __name__ == "__main__":
     parser.add_argument("out")
     parser.add_argument("--experimental-player-audio", action="store_true",
                         help="assigne le SLink natif de Link aux pantins dans un profil de developpement")
+    parser.add_argument("--kleding-volgt", action="store_true",
+                        help="kleding zonder eigen reeksen : elk stuk volgt de botten van het lijf (sneller laden ; vraagt een plugin die CGM2 kent)")
     args = parser.parse_args()
-    sys.exit(main(args.romfs, args.out, experimental_player_audio=args.experimental_player_audio))
+    sys.exit(main(args.romfs, args.out, experimental_player_audio=args.experimental_player_audio, gear_follows=args.kleding_volgt))

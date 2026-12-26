@@ -24,9 +24,30 @@ static class Theme
 
     /// <summary>Test (--render-test --scale): tekenen alsof Windows op een andere schaal staat. In normaal gebruik 1.</summary>
     public static float TestZoom = 1;
+    [ThreadStatic] static float t_zoom;
+    /// <summary>In een groot venster is alles van de launcher groter (MainForm.FitWindow). Alleen op de draad van dat venster: het laadvenster heeft zijn eigen maat.</summary>
+    public static float Zoom { get => t_zoom == 0 ? 1 : t_zoom; set => t_zoom = value; }
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetWindowTheme(IntPtr window, string app, string ids);
+    /// <summary>Donkere schuifbalken van Windows; zodra het onderdeel bestaat.</summary>
+    public static void DarkBars(Control c) => _ = SetWindowTheme(c.Handle, "DarkMode_Explorer", null);
+
+    /// <summary>Schaal van Windows voor dit onderdeel (1 = 100 %).</summary>
+    public static float Scale(Control c) => c.DeviceDpi / 96f * TestZoom * Zoom * LayoutPanel.SqueezeOf(c);
+
+    [ThreadStatic] static float t_squeeze;
+    static float Squeeze => t_squeeze == 0 ? 1 : t_squeeze;
+    /// <summary>Letters voor een tekening die iets kleiner staat dan de rest (LayoutPanel.Squeeze), zolang dit niet is opgeruimd.</summary>
+    public static Squeezed In(float squeeze) => new(squeeze);
+    public readonly struct Squeezed : IDisposable
+    {
+        readonly float _before;
+        public Squeezed(float now) => (_before, t_squeeze) = (t_squeeze, now);
+        public void Dispose() => t_squeeze = _before;
+    }
 
     public static Font Font(float size, FontStyle style = FontStyle.Regular, bool semibold = false) =>
-        new(semibold ? "Segoe UI Semibold" : "Segoe UI", size * TestZoom, style, GraphicsUnit.Point);
+        new(semibold ? "Segoe UI Semibold" : "Segoe UI", size * TestZoom * Zoom * Squeeze, style, GraphicsUnit.Point);
 
     // Per lettertype één keer nagaan of het bestaat (vroeger: de lijst van alle geïnstalleerde lettertypen bij het
     // opstarten, dat kostte tientallen ms op een pc met veel lettertypen).
@@ -60,7 +81,7 @@ static class Theme
     {
         var name = "Bahnschrift" + (bold ? " SemiBold" : "") + (condensed ? " Condensed" : "");
         if (IsInstalled(name))
-            return new Font(name, size * TestZoom, FontStyle.Regular, GraphicsUnit.Point);
+            return new Font(name, size * TestZoom * Zoom * Squeeze, FontStyle.Regular, GraphicsUnit.Point);
         return Font(size, bold ? FontStyle.Bold : FontStyle.Regular);
     }
 
@@ -164,6 +185,17 @@ abstract class Painted : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                  | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
     }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg is not (0xF or 0x317 or 0x318))   // tekenen: WM_PAINT, WM_PRINT, WM_PRINTCLIENT
+        {
+            base.WndProc(ref m);
+            return;
+        }
+        using (Theme.In(LayoutPanel.SqueezeOf(this)))
+            base.WndProc(ref m);
+    }
 }
 
 /// <summary>Bouton plat arrondi : principal (or), secondaire, discret ou danger.</summary>
@@ -179,13 +211,18 @@ sealed class FlatButton : Painted
     /// <summary>Knop van een uitklapdeel (FoldOut): pijltje omlaag (dicht) of omhoog (open). Null = gewone knop.</summary>
     public bool? Unfolded;
     bool _hover, _down;
+    readonly Tint _fill, _ink;
+    readonly Glide _mark, _arrow;
 
     public FlatButton()
     {
+        (_fill, _ink, _mark, _arrow) = (new(this), new(this), new(this, Anim.PageMs), new(this, Anim.PageMs));
         Cursor = Cursors.Hand;
         Font = Theme.Display(10.5f);
         TabStop = true;
     }
+
+    internal void ClickForTest() => OnClick(EventArgs.Empty);
 
     // Toetsenbord: Tab erheen, Enter of spatie klikt.
     protected override void OnKeyDown(KeyEventArgs e)
@@ -246,12 +283,14 @@ sealed class FlatButton : Painted
             fill = fill == Color.Empty ? fill : Color.FromArgb(120, fill);
             text = Color.FromArgb(110, text);
         }
+        fill = _fill.To(fill, _down ? Anim.PressMs : 0);
+        text = _ink.To(text);
         // Aaneengesloten segment: de rechthoek loopt door voorbij de gedeelde rand, zodat daar geen ronde hoek komt.
         float extL = Join is Joins.Middle or Joins.Right ? Radius * 2 : 0;
         float extR = Join is Joins.Middle or Joins.Left ? Radius * 2 : 0;
         var r = new RectangleF(0.5f - extL, 0.5f, Width - 1.5f + extL + extR, Height - 1.5f);
         using var path = Theme.Round(r, Radius);
-        if (fill != Color.Empty)
+        if (fill.A > 0)
         {
             using var b = new SolidBrush(fill);
             g.FillPath(b, path);
@@ -264,16 +303,17 @@ sealed class FlatButton : Painted
                 g.DrawLine(pen, 0.5f, 0.5f, 0.5f, Height - 1f);
         }
         // Gekozen segment: een streep in gletsjerblauw onderaan, zoals een gemarkeerde route.
-        if (Kind == Kinds.Segment && Selected)
+        var wide = Kind == Kinds.Segment ? _mark.To(Selected ? 1 : 0) : 0;
+        if (wide > 0)
         {
             using var mark = new SolidBrush(Enabled ? Theme.Sheikah : Color.FromArgb(90, Theme.Sheikah));
-            g.FillRectangle(mark, Width * 0.5f - Width * 0.18f, Height - 4f, Width * 0.36f, 3f);
+            g.FillRectangle(mark, Width * 0.5f - Width * 0.18f * wide, Height - 4f, Width * 0.36f * wide, 3f);
         }
         var label = ClientRectangle;
         if (Unfolded is { } open)
         {
             // Tekst en pijltje samen in het midden.
-            float k = Height / 34f, a = 4.5f * k, b = (open ? -2.3f : 2.3f) * k, mid = Height / 2f + 0.5f * k;
+            float k = Height / 34f, a = 4.5f * k, b = _arrow.To(open ? -1 : 1) * 2.3f * k, mid = Height / 2f + 0.5f * k;
             label.Width -= (int)(20 * k);
             var x = (label.Width + TextRenderer.MeasureText(g, Text, Font).Width) / 2f + 7 * k;
             using var chevron = new Pen(text, 1.7f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
@@ -298,8 +338,11 @@ sealed class InputBox : Painted
         BorderStyle = BorderStyle.None, BackColor = Theme.Surface2, ForeColor = Theme.Text, Font = Theme.Font(10.5f),
     };
 
+    readonly Tint _edge;
+
     public InputBox()
     {
+        _edge = new(this);
         Controls.Add(Box);
         Box.GotFocus += (_, _) => Invalidate();
         Box.LostFocus += (_, _) => Invalidate();
@@ -368,7 +411,7 @@ sealed class InputBox : Painted
         using var path = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8);
         using var b = new SolidBrush(Theme.Surface2);
         g.FillPath(b, path);
-        using var pen = new Pen(Box.Focused ? Theme.Sheikah : Theme.Border, Box.Focused ? 1.6f : 1f);
+        using var pen = new Pen(_edge.To(Box.Focused ? Theme.Sheikah : Theme.Border), Box.Focused ? 1.6f : 1f);
         g.DrawPath(pen, path);
     }
 }
@@ -381,10 +424,13 @@ sealed class EyeToggle : Painted
 {
     bool _revealed, _hover;
     readonly System.Windows.Forms.Timer _close = new() { Interval = 15000 };
+    readonly Tint _ink;
+    readonly Glide _strike;
     public event EventHandler RevealedChanged;
 
     public EyeToggle()
     {
+        (_ink, _strike) = (new(this), new(this));
         Cursor = Cursors.Hand;
         TabStop = true;
         _close.Tick += (_, _) => Revealed = false;
@@ -434,8 +480,8 @@ sealed class EyeToggle : Painted
         var g = e.Graphics;
         Theme.Smooth(g);
         g.Clear(BackColor);
-        float k = DeviceDpi / 96f;
-        var color = _revealed ? Theme.Sheikah : (_hover ? Theme.Text : Theme.Muted);
+        float k = Theme.Scale(this);
+        var color = _ink.To(_revealed ? Theme.Sheikah : (_hover ? Theme.Text : Theme.Muted));
         float cx = Width / 2f, cy = Height / 2f, w = 9 * k, h = 5.5f * k;
         using var pen = new Pen(color, 1.6f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         using (var lid = new GraphicsPath())
@@ -446,8 +492,10 @@ sealed class EyeToggle : Painted
         }
         using (var iris = new SolidBrush(color))
             g.FillEllipse(iris, cx - 2.6f * k, cy - 2.6f * k, 5.2f * k, 5.2f * k);
-        if (!_revealed)
-            g.DrawLine(pen, cx - w * 0.85f, cy + h * 1.2f, cx + w * 0.85f, cy - h * 1.2f);
+        // De streep door het oogje trekt zich in en uit.
+        var strike = _strike.To(_revealed ? 0 : 1);
+        if (strike > 0)
+            g.DrawLine(pen, cx - w * 0.85f, cy + h * 1.2f, cx + w * 0.85f * (2 * strike - 1), cy - h * 1.2f * (2 * strike - 1));
         if (Focused && ShowFocusCues)
         {
             using var focus = new Pen(Theme.Sheikah, 1f) { DashStyle = DashStyle.Dot };
@@ -492,6 +540,9 @@ sealed class Card : Panel
 sealed class ThinProgress : Painted
 {
     int _value;
+    float _last;
+    readonly Glide _shown, _there;
+    public ThinProgress() => (_shown, _there) = (new(this, 200), new(this, 250));
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int Value { get => _value; set { _value = Math.Clamp(value, 0, 100); Invalidate(); } }
 
@@ -503,11 +554,17 @@ sealed class ThinProgress : Painted
         using (var track = Theme.Round(new RectangleF(0, 0, Width, Height), Height / 2f))
         using (var b = new SolidBrush(Theme.Surface2))
             g.FillPath(b, track);
-        if (_value <= 0)
+        // Vooruit loopt hij mee; klaar (terug naar nul), dan verdwijnt hij zacht op de plek waar hij was.
+        var there = _there.To(_value > 0 ? 1 : 0);
+        var at = _value > 0 ? _last = _shown.To(_value) : _last;
+        if (there <= 0)
+        {
+            _shown.To(0);
             return;
-        var w = Math.Max(Height, Width * _value / 100f);
+        }
+        var w = Math.Max(Height, Width * at / 100f);
         using var fill = Theme.Round(new RectangleF(0, 0, w, Height), Height / 2f);
-        using var lg = new LinearGradientBrush(new RectangleF(0, 0, Math.Max(1, w), Height), Theme.Sheikah, Theme.Accent, LinearGradientMode.Horizontal);
+        using var lg = new LinearGradientBrush(new RectangleF(0, 0, Math.Max(1, w), Height), Color.FromArgb((int)(255 * there), Theme.Sheikah), Color.FromArgb((int)(255 * there), Theme.Accent), LinearGradientMode.Horizontal);
         g.FillPath(lg, fill);
     }
 }
@@ -517,7 +574,14 @@ sealed class StatusLine : Painted
 {
     public Color Dot = Theme.Muted;
 
-    public StatusLine() => Font = Theme.Font(10.5f, semibold: true);
+    readonly Tint _dot;
+    readonly Fresh _ink;
+
+    public StatusLine()
+    {
+        (_dot, _ink) = (new(this, Anim.PageMs), new(this));
+        Font = Theme.Font(10.5f, semibold: true);
+    }
 
     protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
 
@@ -528,12 +592,13 @@ sealed class StatusLine : Painted
         g.Clear(Parent?.BackColor ?? Theme.Bg);
         var d = Height * 0.36f;
         var y = (Height - d) / 2;
-        using (var glow = new SolidBrush(Color.FromArgb(50, Dot)))
+        var color = _dot.To(Dot);
+        using (var glow = new SolidBrush(Color.FromArgb(50, color)))
             g.FillEllipse(glow, 0, y - d * 0.35f, d * 1.7f, d * 1.7f);
-        using (var b = new SolidBrush(Dot))
+        using (var b = new SolidBrush(color))
             g.FillEllipse(b, d * 0.35f, y, d, d);
         var r = new Rectangle((int)(d * 2.4f), 0, Width - (int)(d * 2.4f), Height);
-        TextRenderer.DrawText(g, Text, Font, r, Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Text, Font, r, _ink.Ink(Text, Theme.Text, Parent?.BackColor ?? Theme.Bg), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 }
 
@@ -554,13 +619,15 @@ sealed class Hero : Painted
 
     RouteMode _mode;
     string _youName = "", _youNote = "", _otherName = "", _otherNote = "";
+    int _others = 1;
 
-    /// <summary>Wie er op de route staan. Jij links (blauw), de ander rechts (oranje).</summary>
-    public void SetRoute(RouteMode mode, string youName, string youNote, string otherName, string otherNote)
+    /// <summary>Wie er op de route staan. Jij links (als host blauw, als gast rood), de anderen rechts: een markering per speler, met een naam eronder.</summary>
+    public void SetRoute(RouteMode mode, string youName, string youNote, string otherName, string otherNote, int others = 1)
     {
-        if (_mode == mode && _youName == youName && _youNote == youNote && _otherName == otherName && _otherNote == otherNote)
+        others = Math.Clamp(others, 1, 3);
+        if (_mode == mode && _others == others && _youName == youName && _youNote == youNote && _otherName == otherName && _otherNote == otherNote)
             return;
-        (_mode, _youName, _youNote, _otherName, _otherNote) = (mode, youName, youNote, otherName, otherNote);
+        (_mode, _youName, _youNote, _otherName, _otherNote, _others) = (mode, youName, youNote, otherName, otherNote, others);
         Invalidate();
     }
 
@@ -585,7 +652,7 @@ sealed class Hero : Painted
         }
     }
 
-    float K => DeviceDpi / 96f;
+    float K => Theme.Scale(this);
 
     /// <summary>Het icoon komt zo: de titel staat dan al op zijn plek.</summary>
     public bool KeepIconPlace;
@@ -685,6 +752,10 @@ sealed class Hero : Painted
         var right = new PointF(Width - 72 * k, Height * 0.50f);
         if (_mode == RouteMode.Duo)
             right = new PointF(left.X + (right.X - left.X) * 0.62f, left.Y);
+        // Meer dan een ander: naast elkaar op de plek van de ene; de route loopt tot de voorste.
+        var first = right.X - (_others - 1) / 2f * 25 * k;
+        var middle = right;
+        right.X = first;
         var c1 = new PointF(left.X + (right.X - left.X) * 0.25f, left.Y - 70 * k);
         var c2 = new PointF(left.X + (right.X - left.X) * 0.72f, right.Y - 64 * k);
 
@@ -716,8 +787,14 @@ sealed class Hero : Painted
             g.FillPolygon(fill, new[] { tip, a, b });
         }
 
-        DrawPin(g, left, Theme.Sheikah, _youName, _youNote);
-        DrawPin(g, right, Theme.Accent, _otherName, _otherNote);
+        // Dezelfde kleuren als in het spel. De host is altijd speler 1; wie als enige meedoet is speler 2. Met meer meespelers is je
+        // eigen nummer hier nog niet bekend: dan alleen de host in zijn kleur.
+        var guest = _mode == RouteMode.Guest;
+        DrawMarker(g, left, !guest ? PlayerColors.Of(1) : _others == 1 ? PlayerColors.Of(2) : Theme.Text);
+        DrawNames(g, left, _youName, _youNote);
+        for (int i = 0; i < _others; i++)
+            DrawMarker(g, new PointF(first + i * 25 * k, right.Y), !guest ? PlayerColors.Of(i + 2) : i == 0 ? PlayerColors.Of(1) : Theme.Muted);
+        DrawNames(g, middle, _otherName, _otherNote);
     }
 
     static PointF Bezier(PointF a, PointF b, PointF c, PointF d, float t)
@@ -728,8 +805,8 @@ sealed class Hero : Painted
             u * u * u * a.Y + 3 * u * u * t * b.Y + 3 * u * t * t * c.Y + t * t * t * d.Y);
     }
 
-    /// <summary>Kaartmarkering (druppel met punt op de plek), naam en een korte regel eronder.</summary>
-    void DrawPin(Graphics g, PointF at, Color color, string name, string note)
+    /// <summary>Kaartmarkering: druppel met de punt op de plek.</summary>
+    void DrawMarker(Graphics g, PointF at, Color color)
     {
         float k = K;
         float r = 11 * k;
@@ -748,7 +825,12 @@ sealed class Hero : Painted
         }
         using (var dot = new SolidBrush(Theme.Bg))
             g.FillEllipse(dot, center.X - 4 * k, center.Y - 4 * k, 8 * k, 8 * k);
+    }
 
+    /// <summary>Naam en een korte regel onder een markering.</summary>
+    void DrawNames(Graphics g, PointF at, string name, string note)
+    {
+        float k = K;
         using var nameFont = Theme.Display(11f);
         using var noteFont = Theme.Font(8.5f);
         var nameSize = TextRenderer.MeasureText(g, name, nameFont);
@@ -910,9 +992,12 @@ sealed class DarkCombo : Painted
     bool _hover, _renderOpen;
     Popup _popup;
     long _closedAt;
+    readonly Tint _fill, _edge, _ink;
+    readonly Glide _arrow;
 
     public DarkCombo()
     {
+        (_fill, _edge, _ink, _arrow) = (new(this), new(this), new(this), new(this, Anim.PageMs));
         Items = new ItemList(this);
         SetStyle(ControlStyles.Selectable | ControlStyles.StandardClick, true);
         TabStop = true;
@@ -922,7 +1007,7 @@ sealed class DarkCombo : Painted
         AccessibleRole = AccessibleRole.ComboBox;
     }
 
-    float K => DeviceDpi / 96f;
+    float K => Theme.Scale(this);
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int SelectedIndex
@@ -972,10 +1057,10 @@ sealed class DarkCombo : Painted
         bool open = DroppedDown || _renderOpen;
         using (var path = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8))
         {
-            using (var b = new SolidBrush(_hover && !open ? Color.FromArgb(0x29, 0x35, 0x2E) : Theme.Surface2))
+            using (var b = new SolidBrush(_fill.To(_hover && !open ? Color.FromArgb(0x29, 0x35, 0x2E) : Theme.Surface2)))
                 g.FillPath(b, path);
             var edge = open || Focused ? Theme.Sheikah : _hover ? Color.FromArgb(0x4A, 0x58, 0x4F) : Theme.Border;
-            using var pen = new Pen(edge, open || Focused ? 1.6f : 1f);
+            using var pen = new Pen(_edge.To(edge), open || Focused ? 1.6f : 1f);
             g.DrawPath(pen, path);
         }
         var chevronW = (int)(30 * k);
@@ -987,11 +1072,9 @@ sealed class DarkCombo : Painted
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
         // Chevron: omlaag, open omhoog.
-        float cx = Width - chevronW / 2f - 2 * k, cy = Height / 2f, a = 4.5f * k, b2 = 2.4f * k;
-        using var chevron = new Pen(open ? Theme.Sheikah : Theme.Muted, 1.7f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        g.DrawLines(chevron, open
-            ? new[] { new PointF(cx - a, cy + b2), new PointF(cx, cy - b2), new PointF(cx + a, cy + b2) }
-            : new[] { new PointF(cx - a, cy - b2), new PointF(cx, cy + b2), new PointF(cx + a, cy - b2) });
+        float cx = Width - chevronW / 2f - 2 * k, cy = Height / 2f, a = 4.5f * k, b2 = _arrow.To(open ? -1 : 1) * 2.4f * k;
+        using var chevron = new Pen(_ink.To(open ? Theme.Sheikah : Theme.Muted), 1.7f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(chevron, new[] { new PointF(cx - a, cy - b2), new PointF(cx, cy + b2), new PointF(cx + a, cy - b2) });
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -1098,12 +1181,20 @@ sealed class DarkCombo : Painted
             _list.Size = size;
             Size = size;
             Items.Add(host);
-            Opened += (_, _) => _list.Focus();
+            Closing += (_, e) => { if (!e.Cancel) Anim.Leave(_list); };
+            Opened += (_, _) =>
+            {
+                _list.Focus();
+                if (Anim.On)
+                    Anim.Appear(this);
+            };
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (Anim.On)
+                Anim.Alpha(Handle, Anim.Faint);
             // Windows 11: kleine ronde hoeken en een randkleur uit het thema (elders genegeerd: dan de eigen rand).
             try
             {
@@ -1131,9 +1222,11 @@ sealed class DarkCombo : Painted
         readonly DarkCombo _owner;
         readonly ToolStripDropDown _popup;
         int _hot = -1, _top;
+        readonly Glide _spot, _slide;   // het vlak onder de muis en de lijst zelf schuiven mee
 
         public DropList(DarkCombo owner, ToolStripDropDown popup)
         {
+            (_spot, _slide) = (new(this, 90), new(this));
             _owner = owner;
             _popup = popup;
             SetStyle(ControlStyles.Selectable, true);
@@ -1143,7 +1236,7 @@ sealed class DarkCombo : Painted
             EnsureVisible(_hot);
         }
 
-        float K => _owner.DeviceDpi / 96f;
+        float K => Theme.Scale(_owner);
         int Pad => (int)Math.Round(5 * K);
         int Count => _owner.Items.Count;
         int Rows => Math.Max(1, Math.Min(Count, _owner.MaxDropDownItems));
@@ -1152,8 +1245,8 @@ sealed class DarkCombo : Painted
         public Size PreferredListSize() =>
             new(Math.Max(_owner.Width, _owner.DropDownWidth), Rows * _owner.ItemHeight + 2 * Pad + 2);
 
-        Rectangle RowRect(int index) =>
-            new(1 + Pad, 1 + Pad + (index - _top) * _owner.ItemHeight, Width - 2 - 2 * Pad - (Scrolls ? (int)(8 * K) : 0), _owner.ItemHeight);
+        Rectangle RowRect(float index, float top) =>
+            new(1 + Pad, 1 + Pad + (int)Math.Round((index - top) * _owner.ItemHeight), Width - 2 - 2 * Pad - (Scrolls ? (int)(8 * K) : 0), _owner.ItemHeight);
 
         int IndexAt(Point p)
         {
@@ -1182,19 +1275,23 @@ sealed class DarkCombo : Painted
             float k = K;
             using var check = new Pen(Theme.Sheikah, 1.8f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             using var line = new Pen(Theme.Border, 1f);
-            for (int i = _top; i < Math.Min(Count, _top + Rows); i++)
+            var top = _slide.To(_top);
+            if (Scrolls)
+                g.SetClip(new Rectangle(1, 1 + Pad, Width - 2, Rows * _owner.ItemHeight));
+            if (_hot >= 0)
             {
-                var r = RowRect(i);
+                var r = RowRect(_spot.To(_hot), top);
+                using var path = Theme.Round(new RectangleF(r.X + 0.5f, r.Y + 2.5f * k, r.Width - 1, r.Height - 5 * k), 6 * k);
+                using var b = new SolidBrush(Hot);
+                g.FillPath(b, path);
+            }
+            for (int i = (int)top; i < Math.Min(Count, (int)Math.Ceiling(top) + Rows); i++)
+            {
+                var r = RowRect(i, top);
                 var item = _owner.Items[i];
-                if ((item as IColoredItem)?.SeparatorAbove == true && i > _top)
+                if ((item as IColoredItem)?.SeparatorAbove == true && i > top)
                     g.DrawLine(line, r.X + 6 * k, r.Y + 0.5f, r.Right - 6 * k, r.Y + 0.5f);
                 bool selected = i == _owner._selected;
-                if (i == _hot)
-                {
-                    using var path = Theme.Round(new RectangleF(r.X + 0.5f, r.Y + 2.5f * k, r.Width - 1, r.Height - 5 * k), 6 * k);
-                    using var b = new SolidBrush(Hot);
-                    g.FillPath(b, path);
-                }
                 if (selected)
                 {
                     // Kleine streep links en een vinkje rechts: dit is de huidige keuze.
@@ -1208,11 +1305,12 @@ sealed class DarkCombo : Painted
                 TextRenderer.DrawText(g, item?.ToString() ?? "", Font, text, ItemColor(item),
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
+            g.ResetClip();
             if (Scrolls)
             {
                 // Dun schuifbalkje rechts.
                 float trackH = Height - 2 - 2 * Pad, thumbH = Math.Max(16 * k, trackH * Rows / Count);
-                float y = 1 + Pad + (trackH - thumbH) * _top / Math.Max(1, Count - Rows);
+                float y = 1 + Pad + (trackH - thumbH) * top / Math.Max(1, Count - Rows);
                 using var thumb = Theme.Round(new RectangleF(Width - 1 - Pad - 4 * k, y, 4 * k, thumbH), 2 * k);
                 using var b = new SolidBrush(Theme.Border);
                 g.FillPath(b, thumb);
@@ -1295,6 +1393,47 @@ sealed class DarkCombo : Painted
     }
 }
 
+/// <summary>Vinkje met tekst. Dat van Windows heeft op donker altijd een gevuld vak, ook als het uit staat.</summary>
+sealed class Tick : CheckBox
+{
+    public Tick()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        (AutoSize, Cursor, ForeColor) = (true, Cursors.Hand, Theme.Text);
+    }
+
+    int Box => (int)Math.Round(16 * Theme.Scale(this));
+    int Gap => (int)Math.Round(7 * Theme.Scale(this));
+
+    public override Size GetPreferredSize(Size proposed)
+    {
+        var text = TextRenderer.MeasureText(Text, Font);
+        return new Size(Box + 2 + Gap + text.Width, Math.Max(text.Height, Box) + 4);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float k = Theme.Scale(this);
+        var box = new RectangleF(1, (Height - Box) / 2f, Box, Box);
+        using (var shape = Theme.Round(box, 4 * k))
+        using (var fill = new SolidBrush(Checked ? Theme.Ok : Theme.Surface2))
+        using (var edge = new Pen(Focused && ShowFocusCues ? Theme.Sheikah : Checked ? Theme.Ok : Theme.Muted, 1.4f * k))
+        {
+            g.FillPath(fill, shape);
+            g.DrawPath(edge, shape);
+        }
+        if (Checked)
+        {
+            using var pen = new Pen(Theme.Bg, 2f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLines(pen, new[] { new PointF(box.X + box.Width * 0.24f, box.Y + box.Height * 0.52f), new PointF(box.X + box.Width * 0.43f, box.Y + box.Height * 0.71f), new PointF(box.X + box.Width * 0.77f, box.Y + box.Height * 0.31f) });
+        }
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(Box + 2 + Gap, 0, Width - Box - 2 - Gap, Height), Enabled ? ForeColor : Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+    }
+}
+
 /// <summary>Groot, duidelijk vinkje als knop: groot vakje met vinkje en tekst met AAN/UIT.</summary>
 sealed class BigCheck : CheckBox
 {
@@ -1302,8 +1441,29 @@ sealed class BigCheck : CheckBox
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string Label { get; set; } = "";
 
+    bool _locked;
+    /// <summary>Kan hier niet: grijs, doorgestreept en niet aan te klikken. Niet Enabled = false, want dan is er ook geen uitleg bij de muis.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Locked
+    {
+        get => _locked;
+        set
+        {
+            _locked = value;
+            AutoCheck = TabStop = !value;
+            Cursor = value ? Cursors.Default : Cursors.Hand;
+            AccessibleDescription = value ? L.T("kan hier niet", "not possible here") : null;
+            Invalidate();
+        }
+    }
+    internal void ClickForTest() => OnClick(EventArgs.Empty);
+
+    readonly Tint _fill, _edge, _ink;
+    readonly Glide _on;
+
     public BigCheck()
     {
+        (_fill, _edge, _ink, _on) = (new(this), new(this), new(this), new(this));
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
         AutoSize = false;
@@ -1312,7 +1472,7 @@ sealed class BigCheck : CheckBox
         CheckedChanged += (_, _) => Invalidate();
     }
 
-    float Scale => DeviceDpi / 96f * Theme.TestZoom;
+    float Scale => Theme.Scale(this);
     static string On => L.T("AAN", "ON");
     static string Off => L.T("UIT", "OFF");
     string Full => $"{Label}:  {(Checked ? On : Off)}";
@@ -1335,11 +1495,12 @@ sealed class BigCheck : CheckBox
         g.Clear(Parent?.BackColor ?? Theme.Surface);
         float s = Scale;
         var on = Checked;
-        var edge = on ? Theme.Ok : (_hover ? Theme.Muted : Theme.Border);
+        var off = _locked ? Color.FromArgb(0x5C, 0x67, 0x5F) : Theme.Muted;
+        var edge = on ? Theme.Ok : (_hover && !_locked ? Theme.Muted : Theme.Border);
         var pill = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         using (var path = Theme.Round(pill, 9 * s))
-        using (var fill = new SolidBrush(on ? Color.FromArgb(28, 52, 38) : Theme.Surface2))
-        using (var pen = new Pen(edge, 1.5f * s))
+        using (var fill = new SolidBrush(_fill.To(on ? Color.FromArgb(28, 52, 38) : Theme.Surface2)))
+        using (var pen = new Pen(_edge.To(edge), 1.5f * s))
         {
             g.FillPath(fill, path);
             g.DrawPath(pen, path);
@@ -1348,11 +1509,17 @@ sealed class BigCheck : CheckBox
         var br = new RectangleF(bx, by, box, box);
         using (var path = Theme.Round(br, 5 * s))
         {
-            if (on)
+            var full = _on.To(on ? 1 : 0);
+            if (full < 1)
             {
-                using var f = new SolidBrush(Theme.Ok);
+                using var pen = new Pen(off, 2f * s);
+                g.DrawPath(pen, path);
+            }
+            if (full > 0)
+            {
+                using var f = new SolidBrush(Color.FromArgb((int)(255 * full), Theme.Ok));
                 g.FillPath(f, path);
-                using var tick = new Pen(Theme.Bg, 3f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                using var tick = new Pen(Color.FromArgb((int)(255 * full), Theme.Bg), 3f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
                 g.DrawLines(tick, new[]
                 {
                     new PointF(bx + 5 * s, by + 11.5f * s),
@@ -1360,15 +1527,16 @@ sealed class BigCheck : CheckBox
                     new PointF(bx + 17 * s, by + 6.5f * s),
                 });
             }
-            else
-            {
-                using var pen = new Pen(Theme.Muted, 2f * s);
-                g.DrawPath(pen, path);
-            }
         }
         var textRect = new Rectangle((int)(bx + box + 10 * s), 0, Width - (int)(bx + box + 10 * s), Height);
-        TextRenderer.DrawText(g, Full, Font, textRect, on ? Theme.Text : Theme.Muted,
+        TextRenderer.DrawText(g, _locked ? Label : Full, Font, textRect, _ink.To(on ? Theme.Text : off),
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding);
+        if (_locked)
+        {
+            using var strike = new Pen(off, 1.5f * s);
+            var end = textRect.X + TextRenderer.MeasureText(g, Label, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            g.DrawLine(strike, bx - 1 * s, Height / 2f + s, end + 3 * s, Height / 2f + s);
+        }
         if (Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(textRect, -2, -6));
     }

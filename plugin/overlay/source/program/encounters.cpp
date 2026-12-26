@@ -2,17 +2,22 @@
 
 #include "anim_state.hpp"
 #include "clock.hpp"
+#include "config.hpp"
 #include "cutscene.hpp"
 #include "encounter_presence.hpp"
 #include "flags.hpp"
 #include "lib.hpp"
+#include "notify.hpp"
+#include "solo_rules.hpp"
 #include <lib/log/logger_mgr.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 namespace coop::encounters {
     namespace {
@@ -83,6 +88,15 @@ namespace coop::encounters {
             bool m_Beaten = false; /* de partner versloeg hem (KILL) : hier ook dood, zodra dat rustig kan */
             std::uint32_t m_RemainingEyes = 0xffffffffu;
             coop::anim_state::BeastEyeRequests m_PendingEyes;
+            /* Grote baas met een eigen exemplaar per speler (OnSoloEnemy). */
+            bool m_Solo = false;
+            bool m_Joined = false;      /* wij deden al mee voor m_Pool */
+            int m_PendingBefore = 0;    /* schade van voor m_Pool */
+            int m_Pool = 0;             /* leven bij het begin, nog toe te passen */
+            std::uint32_t m_ActorId = 0;
+            coop::solo_rules::Surface m_Surface;
+            std::uint64_t m_SinceMs = 0; /* sinds wanneer wij ertegen vechten */
+            std::uint64_t m_WaitedMs = 0, m_WaitLogMs = 0; /* verslagen, maar nog onder het zand */
         };
 
         Queue<Incoming> s_In;
@@ -90,6 +104,11 @@ namespace coop::encounters {
         std::atomic<std::uint64_t> s_Connection { 1 };
         std::atomic<bool> s_IndexedBeast { false };
         std::atomic<bool> s_KillCap { false };
+        std::atomic<bool> s_SoloCap { false };
+        std::uint64_t s_PassMs = 0; /* tijd sinds de vorige ronde */
+        /* Exemplaren waarvoor de melding "samen" al geweest is. */
+        std::uint32_t s_Told[8] = {};
+        int s_ToldNext = 0;
         Scope s_Scope;
         Encounter s_Table[8];
         std::uint64_t s_Now = 0;
@@ -143,9 +162,32 @@ namespace coop::encounters {
         }
 
         void Leave(Encounter& encounter) {
-            if (encounter.m_PresenceMs != 0 && !Send("ENC %08x 0 0", encounter.m_Hash))
+            if (encounter.m_PresenceMs != 0 && !Send(encounter.m_Solo ? "ENS %08x 0 0" : "ENC %08x 0 0", encounter.m_Hash))
                 return; /* Le prochain passage réessaie si la file se libère. */
             encounter = {};
+        }
+
+        /* Alleen onthouden ; OnSoloEnemy past het toe. */
+        void HandleSolo(Encounter& e, const Incoming& msg) {
+            if (msg.m_Kind == Kind::Open) {
+                if (e.m_Pool == 0)
+                    e.m_Joined = e.m_Attempt != 0;
+                e.m_Attempt = msg.m_Attempt;
+                e.m_PendingBefore = std::min(LifeLimit, e.m_PendingBefore + e.m_Pending);
+                e.m_Pending = 0;
+                e.m_Pool = msg.m_Value;
+                Logging.Log("[botw-coop] grote baas : %08x samen, poging nr.%u, leven %d", msg.m_Hash, msg.m_Attempt, msg.m_Value);
+            } else if (e.m_Attempt == 0 || e.m_Attempt != msg.m_Attempt) {
+                LogDamage("[botw-coop] grote baas : %08x bericht van poging %u genegeerd (hier %u)", msg.m_Hash, msg.m_Attempt, e.m_Attempt);
+            } else if (msg.m_Kind == Kind::Close) {
+                e.m_Attempt = 0;
+                Logging.Log("[botw-coop] grote baas : %08x weer van ons alleen, poging nr.%u", msg.m_Hash, msg.m_Attempt);
+            } else if (msg.m_Kind == Kind::Damage) {
+                if (msg.m_Value >= e.m_MaxLife)
+                    e.m_Beaten = true;
+                else
+                    e.m_Pending = std::min(LifeLimit, e.m_Pending + msg.m_Value);
+            }
         }
 
         void Handle(const Incoming& msg) {
@@ -155,6 +197,10 @@ namespace coop::encounters {
                 if (msg.m_Kind == Kind::Damage)
                     LogDamage("[botw-coop] ontmoeting : %08x ontvangen schade %d HP genegeerd (lokale aanwezigheid %s)",
                         msg.m_Hash, msg.m_Value, encounter == nullptr ? "afwezig" : "verouderd");
+                return;
+            }
+            if (encounter->m_Solo) {
+                HandleSolo(*encounter, msg);
                 return;
             }
             if (msg.m_Kind == Kind::Beaten) {
@@ -262,7 +308,9 @@ namespace coop::encounters {
             s_Scope = scope;
         }
 
+        const auto last = s_Now;
         s_Now = coop::clock::NowMs();
+        s_PassMs = last != 0 ? s_Now - last : 0;
         Incoming msg;
         for (int n = 0; n < 32 && s_In.Pop(msg); n++)
             if (Current(msg.m_Scope, scope))
@@ -384,6 +432,12 @@ namespace coop::encounters {
         }
         if (encounter->m_Attempt == 0)
             return;
+        /* Kohga staat er alleen bij wie zelf tot hier kwam ; de server opent het gevecht pas met twee van zulke spelers. */
+        if (std::strcmp(info.m_Name, "Enemy_Assassin_Senior") == 0
+            && std::find(std::begin(s_Told), std::end(s_Told), info.m_HashId) == std::end(s_Told)) {
+            s_Told[s_ToldNext++ % 8] = info.m_HashId;
+            coop::notify::Post(coop::solo_rules::TogetherText(info.m_Name, coop::config::g_English));
+        }
 
         if (!encounter->m_Closing && encounter->m_LastLife > life) {
             if (!Send("ENCD %08x %u %d", info.m_HashId, encounter->m_Attempt, encounter->m_LastLife - life))
@@ -405,6 +459,122 @@ namespace coop::encounters {
             encounter->m_Attempt = 0;
             encounter->m_Closing = false;
         }
+    }
+
+    int OnSoloEnemy(const coop::game::ActorInfo& info, std::uint32_t actorId, int life, int maxLife, std::uintptr_t lifePtr,
+        std::uint64_t sinceHitUs, bool& killed) {
+        namespace solo = coop::solo_rules;
+        killed = false;
+        if (!s_HavePlayer || !s_SoloCap.load(std::memory_order_acquire) || maxLife <= 1 || maxLife >= LifeLimit
+            || s_Scope.m_Connection != s_Connection.load(std::memory_order_acquire))
+            return life;
+
+        const float dx = info.m_Pos[0] - s_Player[0], dy = info.m_Pos[1] - s_Player[1], dz = info.m_Pos[2] - s_Player[2];
+        Encounter* e = Find(info.m_HashId, false);
+        if (e != nullptr && e->m_Solo && (e->m_ActorId != actorId || e->m_MaxLife != maxLife
+                || solo::Restarted(life, e->m_LastLife, e->m_Beaten)
+                || (!e->m_Beaten && e->m_PresenceMs != 0 && s_Now - e->m_PresenceMs > PresenceLifetimeMs))) {
+            /* Nieuw exemplaar (herladen, bloedmaan), leven dat het spel zelf teruggaf (Stalnox), of een tijd niet gezien :
+               opnieuw beginnen. */
+            Leave(*e);
+            return life;
+        }
+        const bool member = e != nullptr && e->m_Solo && e->m_PresenceMs != 0;
+        if (!s_Alive || !solo::Fights(std::sqrt(dx * dx + dy * dy + dz * dz), sinceHitUs, member, member && e->m_Beaten) || (life <= 0 && !member)) {
+            if (member)
+                Leave(*e);
+            return life;
+        }
+        if (life <= 0) {
+            /* Onze klap was de laatste : schade zo groot als zijn hele leven, zodat hij bij iedereen valt. */
+            if (e->m_Attempt != 0 && !e->m_Beaten) {
+                if (!Send("ENSD %08x %u %d", info.m_HashId, e->m_Attempt, maxLife))
+                    return life;
+                Logging.Log("[botw-coop] grote baas : %s %08x door ons verslagen, gemeld aan wie meevecht", info.m_Name, info.m_HashId);
+            }
+            Leave(*e);
+            return life;
+        }
+        if (e == nullptr) {
+            e = Find(info.m_HashId, true);
+            if (e == nullptr)
+                return life; /* tabel vol */
+            e->m_Solo = true;
+            e->m_ActorId = actorId;
+            e->m_MaxLife = maxLife;
+            e->m_LastLife = life;
+            e->m_SinceMs = s_Now;
+        }
+        if (!e->m_Solo)
+            return life;
+        const bool risen = solo::Risen(info.m_Name, s_Now - e->m_SinceMs);
+        const bool out = !solo::Burrows(info.m_Name) || e->m_Surface.Out(info.m_Pos[1], static_cast<float>(s_PassMs) / 1000.0f);
+
+        /* Onze eigen schade, behalve als wij er net bij komen : dan zit zij in het verschil met m_Pool. */
+        const bool joining = e->m_Pool > 0 && !e->m_Joined;
+        const bool hit = life < e->m_LastLife;
+        if (hit && !e->m_Beaten && e->m_Attempt != 0 && !joining) {
+            if (!Send("ENSD %08x %u %d", info.m_HashId, e->m_Attempt, e->m_LastLife - life))
+                return life;
+            LogDamage("[botw-coop] grote baas : %s %08x onze klap %d (%d -> %d), poging nr.%u", info.m_Name, info.m_HashId,
+                e->m_LastLife - life, e->m_LastLife, life, e->m_Attempt);
+        }
+        e->m_LastLife = life;
+
+        if (!s_Busy) {
+            const auto shared = solo::Share(life, e->m_PendingBefore, e->m_Pool, e->m_Pending, e->m_Joined);
+            if (shared.m_Report > 0 && e->m_Attempt != 0
+                && !Send("ENSD %08x %u %d", info.m_HashId, e->m_Attempt, shared.m_Report))
+                return life;
+            if (joining && std::find(std::begin(s_Told), std::end(s_Told), actorId) == std::end(s_Told)) {
+                s_Told[s_ToldNext++ % 8] = actorId;
+                coop::notify::Post(solo::TogetherText(info.m_Name, coop::config::g_English));
+            }
+            const bool together = solo::DiesTogether(info.m_Name);
+            if (shared.m_Life <= 0 && together && !e->m_Beaten) {
+                /* Alle klappen samen waren genoeg, ook al gaf niemand in zijn eigen spel de laatste : iedereen laten weten. */
+                if (e->m_Attempt != 0)
+                    Send("ENSD %08x %u %d", info.m_HashId, e->m_Attempt, maxLife);
+                e->m_Beaten = true;
+            }
+            e->m_PendingBefore = e->m_Pool = e->m_Pending = 0;
+            /* Leven 0 : dit spel speelt zelf zijn dood af en geeft zijn eigen buit. */
+            if (e->m_Beaten && together && !out) {
+                e->m_WaitedMs += std::min<std::uint64_t>(s_PassMs, 500);
+                if (e->m_WaitLogMs == 0 || s_Now - e->m_WaitLogMs >= 3000) {
+                    e->m_WaitLogMs = s_Now;
+                    LogDamage("[botw-coop] grote baas : %s %08x wacht onder het zand, %.1f s, hoogte %.1f, laagste %.1f, Link %.1f, leven %d", info.m_Name,
+                        info.m_HashId, static_cast<double>(e->m_WaitedMs) / 1000.0, static_cast<double>(info.m_Pos[1]),
+                        static_cast<double>(e->m_Surface.m_Low), static_cast<double>(s_Player[1]), life);
+                }
+            }
+            killed = e->m_Beaten && together && risen && solo::MayFall(out, e->m_WaitedMs);
+            if (killed && !out)
+                LogDamage("[botw-coop] grote baas : %s %08x komt niet boven, valt nu vanaf hoogte %.1f", info.m_Name, info.m_HashId,
+                    static_cast<double>(info.m_Pos[1]));
+            const int target = killed ? 0 : e->m_Beaten ? 1 : std::max(1, shared.m_Life);
+            if (target < life) {
+                std::memcpy(reinterpret_cast<void*>(lifePtr), &target, sizeof(target));
+                LogDamage("[botw-coop] grote baas : %s %08x leven %d -> %d (%s)", info.m_Name, info.m_HashId, life, target,
+                    killed ? "verslagen door wie meevecht, valt hier ook" : e->m_Beaten
+                        ? !together ? "laatste klap is voor ons" : risen ? "verslagen door wie meevecht, wacht tot hij boven het zand is"
+                            : "verslagen door wie meevecht, wacht tot hij staat"
+                        : "samen");
+                life = e->m_LastLife = target;
+            }
+            if (killed) {
+                Leave(*e);
+                return life;
+            }
+        }
+        if (e->m_Beaten) {
+            e->m_PresenceMs = s_Now; /* niets meer melden, wel onthouden */
+            return life;
+        }
+        if (e->m_PresenceMs == 0 || s_Now - e->m_PresenceMs >= PresenceEveryMs || (hit && e->m_Attempt == 0))
+            if (Send("ENS %08x %d %d", info.m_HashId, life, maxLife))
+                e->m_PresenceMs = s_Now;
+        return life;
     }
 
     bool OnLine(const char* line) {
@@ -435,6 +605,10 @@ namespace coop::encounters {
             s_KillCap.store(true, std::memory_order_release);
             Logging.Log("[botw-coop] net: de laatste klap op een baas in een Goddelijk Beest telt voor allebei");
             return true;
+        } else if (std::strcmp(line, "CAP SOLO 1") == 0) {
+            s_SoloCap.store(true, std::memory_order_release);
+            Logging.Log("[botw-coop] net: wie samen tegen een grote baas vecht, deelt zijn leven");
+            return true;
         } else if (std::strncmp(line, "ENCD ", 5) == 0) {
             msg.m_Kind = Kind::Damage;
             if (std::sscanf(line, "ENCD %d %x %u %d %63s", &from, &msg.m_Hash, &msg.m_Attempt, &msg.m_Value, scene) != 5 ||
@@ -457,6 +631,7 @@ namespace coop::encounters {
     void OnDisconnect() {
         s_IndexedBeast.store(false, std::memory_order_release);
         s_KillCap.store(false, std::memory_order_release);
+        s_SoloCap.store(false, std::memory_order_release);
         coop::anim_state::CancelBeastEyes();
         s_Connection.fetch_add(1, std::memory_order_release);
     }

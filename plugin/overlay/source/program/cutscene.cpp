@@ -5,10 +5,12 @@
 #include "config.hpp"
 #include "cutscene_rules.hpp"
 #include "dialogue.hpp"
+#include "minigame_signs.hpp"
 #include "flags.hpp"
 #include "game.hpp"
 #include "notify.hpp"
 #include "saves.hpp"
+#include "players.hpp"
 #include "session.hpp"
 #include "status.hpp"
 #include "warp.hpp"
@@ -171,6 +173,8 @@ namespace coop::cutscene {
             std::uint64_t m_QueuedMs = 0;     /* reception (pour « deja jouee ici entre-temps ») */
             std::uint64_t m_WaitUntilMs = 0;  /* tot dan wachten we op een rustig moment */
             char m_Stage[64] = {};            /* waar de partner toen was */
+            bool m_HaveSpot = false;          /* buitenwereld : de plek erbij, voor als hij intussen verder is */
+            float m_Spot[3] = {};
             const char* m_Reason = nullptr;   /* waarom hij wacht (logboek) */
             std::uint32_t m_SaveLoads = 0;    /* een andere save geladen : niet meer terug */
             bool m_HaveFrom = false;          /* Link ging ervoor naar de partner : hierna terug naar m_From */
@@ -222,25 +226,42 @@ namespace coop::cutscene {
             coop::warp::RequestReturn(s_GoBack.m_Pos);
         }
 
-        bool EnemyNear() {
-            struct Search { float m_Pos[3]; bool m_Found; } search {};
-            coop::game::PlayerState st;
-            if (!coop::game::ReadPlayer(st))
-                return false;
-            std::memcpy(search.m_Pos, st.m_Pos, sizeof(search.m_Pos));
-            coop::game::ForEachListedActor([](const coop::game::ActorInfo& info, void* user) {
-                auto& s = *static_cast<Search*>(user);
-                if (info.m_Name == nullptr || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
-                    return false;
-                const float dx = info.m_Pos[0] - s.m_Pos[0], dy = info.m_Pos[1] - s.m_Pos[1], dz = info.m_Pos[2] - s.m_Pos[2];
-                if (dx * dx + dy * dy + dz * dz > FightRadiusM * FightRadiusM)
-                    return false;
-                int life = 0, maxLife = 0;
-                std::uintptr_t ptr = 0;
-                s.m_Found = coop::game::GetEnemyLife(info.m_Actor, life, maxLife, ptr) && life > 0;
-                return s.m_Found;
-            }, &search);
-            return search.m_Found;
+        int Flag(const char* name) {
+            const int v = coop::flags::Query(coop::flags::Crc32(name));
+            return v < 0 ? -1 : v & 1;
+        }
+
+        /* Het spel zet IsPlayed_<gebeurtenis> aan het einde ervan (gemeten 24-12-2026) ; die vlaggen worden niet gedeeld. */
+        bool SeenHere(const char* event) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "IsPlayed_%s", event);
+            return Flag(name) == 1;
+        }
+
+        /* entry : ClearRemainsWind, ...Water, ...Fire, ...Electric. */
+        bool BossReady(const char* entry) {
+            constexpr std::size_t Prefix = sizeof("ClearRemains") - 1;
+            const char* beast = std::strlen(entry) > Prefix ? entry + Prefix : "";
+            char name[4][48];
+            std::snprintf(name[0], sizeof(name[0]), "Access_AllTerminal%s", beast);
+            std::snprintf(name[1], sizeof(name[1]), "Clear_Remains%s", beast);
+            std::snprintf(name[2], sizeof(name[2]), "Appear_PGanon%s", beast);
+            std::snprintf(name[3], sizeof(name[3]), "Die_PGanon%s", beast);
+            return BossPlayable(Flag(name[0]), Flag(name[1]), Flag(name[2]), Flag(name[3]));
+        }
+
+        /* Mag een binnengekomen filmpje hier spelen ; nullptr : ja. */
+        const char* RefuseIncoming(const Demo& d) {
+            const Link link = LinkFor(d.m_Event, d.m_Entry);
+            if (link.m_Kind == LinkKind::Boss)
+                return BossReady(d.m_Entry) ? nullptr : "de terminal kan hier nu niets";
+            if (link.m_Kind != LinkKind::First && !coop::config::IsSharedCutscene(d.m_Event))
+                return "geen filmpje van de lijst";
+#ifdef COOP_REMOTE_PAD
+            if (coop::config::g_CutsceneAgain)
+                return nullptr;
+#endif
+            return SeenHere(d.m_Event) ? "hier al eerder gezien" : nullptr;
         }
 
         /* Zonder zweefdoek blijft Link op het Grote Plateau, ook voor een filmpje. */
@@ -314,6 +335,10 @@ namespace coop::cutscene {
                     named = CopyName(*reinterpret_cast<const std::uintptr_t*>(meta + Metadata_EventName), d.m_Event);
                     CopyName(*reinterpret_cast<const std::uintptr_t*>(meta + Metadata_EntryName), d.m_Entry);
                 }
+                /* Bord en spelleider van een minigame : weigeren zoals het spel zelf doet als het nu niet kan. */
+                if (named && coop::minigame_signs::Refuse(coop::game::CanReadMemory(request + Request_Actor, 8)
+                        ? *reinterpret_cast<const std::uintptr_t*>(request + Request_Actor) : 0, d.m_Event, d.m_Entry))
+                    return false;
                 const bool replay = s_Replaying.load(std::memory_order_acquire);
                 if (named && !replay && SkipShortCamera(d, request, code))
                     return true;
@@ -336,19 +361,35 @@ namespace coop::cutscene {
                 const bool demo = ok && named && std::strncmp(d.m_Event, "Demo", 4) == 0;
                 if (demo && !replay)
                     RememberLocal(d.m_Event);
+                /* Filmpje in een andere gebeurtenis : dat filmpje melden, niet die gebeurtenis. */
+                const Link link = demo ? LinkFor(d.m_Event, d.m_Entry) : Link {};
+                bool linked = link.m_Kind == LinkKind::First || (link.m_Kind == LinkKind::Boss && BossReady(d.m_Entry));
+                if (link.m_Kind == LinkKind::Inner) {
+                    char inner[sizeof(d.m_Event)] = {};
+                    link.m_Play.copy(inner, sizeof(inner) - 1);
+                    if (!SeenHere(inner)) {
+                        linked = true;
+                        if (!replay)
+                            RememberLocal(inner);
+                        std::memcpy(d.m_Event, inner, sizeof(inner));
+                        std::memcpy(d.m_Entry, inner, sizeof(inner));
+                    }
+                }
                 if (demo && IsLocalQuestCutscene(d.m_Event)) {
                     Logging.Log("[botw-coop] cutscene : %s / %s geaccepteerd voor de lokale quest", d.m_Event, d.m_Entry);
                     return ok;
                 }
                 const auto since = s_InGameSinceMs.load(std::memory_order_relaxed);
                 const bool settled = since != 0 && coop::clock::NowMs() - since >= SettleMs;
+                /* Een gekoppeld filmpje (LinkFor) vraagt het spel nooit bij het laden : dat mag meteen, ook vlak na een reis
+                   (24-12-2026 : Medoh 2 s na aankomst). */
                 /* Seules les vraies cinematiques (liste tiree du jeu) sont partagees : un Game Over (Demo006_0)
                    rejoue chez l'autre lui donnait un Game Over (essai co2). */
-                const bool shared = demo && coop::config::IsSharedCutscene(d.m_Event) && !Excluded(d.m_Event);
-                if (demo && !replay && !tool && log && (!settled || !shared))
+                const bool shared = demo && (linked || coop::config::IsSharedCutscene(d.m_Event)) && !Excluded(d.m_Event);
+                if (demo && !replay && !tool && log && ((!settled && !linked) || !shared))
                     Logging.Log("[botw-coop] cutscene : %s niet aangekondigd (%s)", d.m_Event,
                         !shared ? "spelgebeurtenis, geen tussenfilm uit de lijst" : "laden of net in het spel");
-                if (demo && !replay && coop::config::g_Cutscene && (tool || (settled && shared))) {
+                if (demo && !replay && coop::config::g_Cutscene && (tool || ((settled || linked) && shared))) {
                     d.m_Ms = coop::clock::NowMs();
                     while (s_PushLock.test_and_set(std::memory_order_acquire)) { }
                     const bool pushed = g_Outgoing.Push(d);
@@ -369,6 +410,14 @@ namespace coop::cutscene {
             if (coop::clock::NowMs() - last.m_TimeMs > 3000)
                 return -1;
             const float dx = last.m_Mtx[3] - st.m_Pos[0], dy = last.m_Mtx[7] - st.m_Pos[1], dz = last.m_Mtx[11] - st.m_Pos[2];
+            return static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+
+        int SpotDistance(const float (&spot)[3]) {
+            coop::game::PlayerState st;
+            if (!coop::game::ReadPlayer(st))
+                return -1;
+            const float dx = spot[0] - st.m_Pos[0], dy = spot[1] - st.m_Pos[1], dz = spot[2] - st.m_Pos[2];
             return static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
         }
 
@@ -427,6 +476,27 @@ namespace coop::cutscene {
         out[sizeof(out) - 1] = '\0';
     }
 
+    bool EnemyNear() {
+        struct Search { float m_Pos[3]; bool m_Found; } search {};
+        coop::game::PlayerState st;
+        if (!coop::game::ReadPlayer(st))
+            return false;
+        std::memcpy(search.m_Pos, st.m_Pos, sizeof(search.m_Pos));
+        coop::game::ForEachListedActor([](const coop::game::ActorInfo& info, void* user) {
+            auto& s = *static_cast<Search*>(user);
+            if (info.m_Name == nullptr || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
+                return false;
+            const float dx = info.m_Pos[0] - s.m_Pos[0], dy = info.m_Pos[1] - s.m_Pos[1], dz = info.m_Pos[2] - s.m_Pos[2];
+            if (dx * dx + dy * dy + dz * dz > FightRadiusM * FightRadiusM)
+                return false;
+            int life = 0, maxLife = 0;
+            std::uintptr_t ptr = 0;
+            s.m_Found = coop::game::GetEnemyLife(info.m_Actor, life, maxLife, ptr) && life > 0;
+            return s.m_Found;
+        }, &search);
+        return search.m_Found;
+    }
+
     Shared Together() {
         if (!IsEventActive())
             return Shared::None;
@@ -456,13 +526,10 @@ namespace coop::cutscene {
                 Logging.Log("[botw-coop] cutscene van J%d : %s genegeerd (lokale quest)", in.m_From, in.m_Event);
                 continue;
             }
-#ifndef COOP_REMOTE_PAD
-            /* Un autre jeu (version plus ancienne) peut annoncer un evenement du jeu : jamais rejoue. */
-            if (!coop::config::IsSharedCutscene(in.m_Event)) {
-                Logging.Log("[botw-coop] cutscene van J%d : %s genegeerd (geen cutscene van de lijst)", in.m_From, in.m_Event);
+            if (const char* no = RefuseIncoming(in); no != nullptr) {
+                Logging.Log("[botw-coop] cutscene van J%d : %s / %s genegeerd (%s)", in.m_From, in.m_Event, in.m_Entry, no);
                 continue;
             }
-#endif
             if (PlayedLocallySince(in.m_Event, now > RecentMs ? now - RecentMs : 0)) {
                 Logging.Log("[botw-coop] cutscene van J%d : %s hier al gespeeld, geen herhaling", in.m_From, in.m_Event);
                 continue;
@@ -474,6 +541,7 @@ namespace coop::cutscene {
                     p.m_WaitUntilMs = now + QuietWaitMs;
                     if (!coop::session::g_Remote.RemoteStage(p.m_Stage))
                         p.m_Stage[0] = '\0';
+                    p.m_HaveSpot = std::strcmp(p.m_Stage, "MainField") == 0 && coop::warp::PartnerGround(p.m_Spot);
                     break;
                 }
         }
@@ -500,6 +568,10 @@ namespace coop::cutscene {
                 && std::strcmp(here, p.m_Stage) == 0 && coop::session::g_Remote.RemoteStage(there) && std::strcmp(there, p.m_Stage) == 0)
                 p.m_Demo.m_Scope = coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage());
             const bool moving = coop::warp::IsBusy();
+            /* Hij ging ondertussen een Divine Beast of schrijn in : dan spelen wij het op de plek waar hij toen stond. */
+            const bool left = p.m_HaveSpot && ready && p.m_Demo.m_From == coop::session::g_Remote.Id()
+                && coop::session::g_Remote.RemoteStage(there) && std::strcmp(there, p.m_Stage) != 0;
+            const bool atSpot = left && coop::game::ReadStageKey(here) && std::strcmp(here, p.m_Stage) == 0;
             if (!(joining && moving) && !PlayedLocallySince(p.m_Demo.m_Event, queuedMs)
                 && p.m_Demo.m_From == coop::session::g_Remote.Id()) {
                 const bool elsewhere = p.m_Demo.m_Scope.m_PeerTrack == 0 && p.m_Stage[0] != '\0'
@@ -507,7 +579,7 @@ namespace coop::cutscene {
                 const char* why = WhyNotNow(ready);
                 if (why == nullptr && moving)
                     why = "andere teleport of terugreis bezig";
-                if (why == nullptr && elsewhere)
+                if (why == nullptr && (elsewhere || (left && !atSpot)))
                     why = "andere kaart dan de partner";
                 if (why != nullptr && now >= p.m_WaitUntilMs) {
                     Logging.Log("[botw-coop] cutscene van J%d : %s te lang gewacht (%s) : alleen banner", p.m_Demo.m_From, p.m_Demo.m_Event, why);
@@ -542,18 +614,24 @@ namespace coop::cutscene {
             }
             const auto scope = ready ? coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage())
                                      : coop::session::SpatialScope {};
-            const bool canReplay = d.m_From == coop::session::g_Remote.Id()
-                && CanReplayForVisit(d.m_Scope.Matches(scope), d.m_Scope.m_PeerTrack, scope.m_PeerTrack, joining);
+            const bool canReplay = atSpot || (d.m_From == coop::session::g_Remote.Id()
+                && CanReplayForVisit(d.m_Scope.Matches(scope), d.m_Scope.m_PeerTrack, scope.m_PeerTrack, joining));
             if (d.m_From != coop::session::g_Remote.Id() ||
                 (ready && d.m_Scope.m_PeerTrack != 0 && !canReplay && (!joining || !coop::warp::IsBusy()))) {
                 Logging.Log("[botw-coop] cutscene van J%d : %s vervalt (de partner is weg of in een andere kaart)", d.m_From, d.m_Event);
+                if (coop::players::Info who; d.m_From != coop::session::g_Remote.Id() && coop::players::Many()
+                        && coop::players::g_Table.Find(d.m_From, who)) { /* de server gaf hem niet als maat : dan toch zeggen */
+                    char told[96];
+                    std::snprintf(told, sizeof(told), Tr("%s kijkt een filmpje", "%s is watching a cutscene"), coop::net_probe::Name(d.m_From).c);
+                    coop::notify::Post(told, coop::notify::TagExtra);
+                }
                 StartGoBack(p, now);
                 p = Pending {};
                 continue;
             }
-            const int dist = canReplay ? PartnerDistance() : -1;
+            const int dist = atSpot ? SpotDistance(p.m_Spot) : canReplay ? PartnerDistance() : -1;
             char msg[96];
-            const bool near = dist >= 0 && dist <= coop::config::g_CutsceneRangeM;
+            const bool near = dist >= 0 && dist <= (atSpot ? static_cast<int>(SpotRangeM) : coop::config::g_CutsceneRangeM);
             const bool localEvent = ready && IsEventActive();
             /*
              * Partenaire trop loin : on le rejoint (teleportation jusqu'a 250 m, voyage du jeu au-dela),
@@ -578,8 +656,12 @@ namespace coop::cutscene {
                         p.m_HaveFrom = true;
                     }
                     p.m_DueMs = now + 1000;
-                    coop::warp::RequestJoinPartner(JoinWaitMs);
-                    Logging.Log("[botw-coop] cutscene van J%d : %s, partner op %d m : we gaan naar hem toe voor we hem spelen", d.m_From, d.m_Event, dist);
+                    if (atSpot)
+                        coop::warp::RequestReturn(p.m_Spot, "naar de plek van het filmpje");
+                    else
+                        coop::warp::RequestJoinPartner(JoinWaitMs);
+                    Logging.Log("[botw-coop] cutscene van J%d : %s, %s op %d m : we gaan erheen voor we hem spelen", d.m_From, d.m_Event,
+                        atSpot ? "de plek van toen" : "partner", dist);
                     std::snprintf(msg, sizeof(msg), Tr("Filmpje van %s: je reist erheen", "Cutscene of %s: traveling there"), coop::net_probe::Name(d.m_From).c);
                     coop::notify::Post(msg);
                     continue;

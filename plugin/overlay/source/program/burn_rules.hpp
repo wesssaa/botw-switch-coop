@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "puzzle_names.hpp"
+#include "solo_rules.hpp"
 
 /* Welke dingen een brand delen en wanneer die gemeld wordt (burning.hpp). */
 namespace coop::burning {
@@ -15,7 +16,7 @@ namespace coop::burning {
     }
 
     constexpr bool IsShared(const char* name) {
-        if (coop::puzzle_names::IsPersonal(name))
+        if (coop::puzzle_names::IsPersonal(name) || coop::solo_rules::IsSolo(name)) /* eigen Lynel : brandt alleen hier */
             return false;
         static constexpr const char* Prefixes[] = { "Enemy_", "Obj_Tree", "SignalFireWood", "Kibako", "Barrel" };
         for (const char* p : Prefixes)

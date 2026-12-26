@@ -13,6 +13,9 @@
  * Desactivation : build avec -DCOOP_NO_SEPARATE_SAVE (le fichier de reglages est lu trop tard :
  * le jeu ouvre ses sauvegardes avant).
  */
+#include "quest_share_rules.hpp"
+#include "world_rules.hpp"
+
 #include <cstdint>
 
 namespace coop::saves {
@@ -22,6 +25,10 @@ namespace coop::saves {
 
     /* true si les chemins save:/ sont rediriges vers save:/coop/. */
     bool Active();
+
+    /* Tijdens een minigame (minigame_guard) : het spel mag niet opslaan, en wat het toch schrijft gaat naar save:/coop-mini.
+       Lezen gaat gewoon door. Speldraad, en alleen als er niet opgeslagen wordt. */
+    void SetReadOnly(bool on);
 
     /*
      * Evenements de sauvegarde pour le journal des transferts (docs/TRANSACTIONS_OBJETS.md). Un point est
@@ -101,10 +108,30 @@ namespace coop::saves {
     bool SetKorokMark(std::uint32_t mark, std::uint32_t load, int kind = 0);
 
     /*
+     * Kenmerk van de co-op-wereld (worlds.hpp) per spelstand, 0 : geen ; progress : hoe ver hij was toen hij werd opgeslagen.
+     * load : gaat omhoog bij elke geladen spelstand en bij een nieuw spel ; SetWorldMark weigert als die niet meer klopt.
+     */
+    std::uint64_t WorldMark(std::uint32_t& load, world_rules::Progress& progress);
+    bool SetWorldMark(std::uint64_t world, std::uint32_t load);
+    void SetWorldProgress(const world_rules::Progress& progress, std::uint32_t load);
+    void NewGame();
+
+    /*
+     * Geld per spelstand (rupee_rules.hpp, Load) : in welke wereld, de eigen teller, en de stand die daarbij hoort. SetMoney geldt
+     * voor de volgende opslag ; LoadedMoney is wat er in de laatst geladen spelstand stond. m_World 0 : niet bekend.
+     */
+    struct Money {
+        std::uint64_t m_World = 0;
+        std::int32_t m_Net = 0, m_Money = 0;
+    };
+    void SetMoney(const Money& money);
+    Money LoadedMoney();
+
+    /*
      * Questbeloningen die nog niet in de tas pasten (quest_share.cpp), ook per spelstand : de vlag van de stap staat er al,
      * dus zonder dit was de beloning weg zodra het spel sloot. Vlag << 32 | CRC32 van de naam ; hooguit MaxOwed.
      */
-    constexpr int MaxOwed = 16;
+    constexpr int MaxOwed = quest_share_rules::MaxOwed;
     void SetOwed(const std::uint64_t* keys, int count);
     int ReadOwed(std::uint64_t (&out)[MaxOwed]);
 

@@ -87,6 +87,13 @@ public sealed class Setup
         "/Actor/Pack/GameROMMotorcycle.sbactorpack", "/Actor/Pack/Dm_PlayerStole2.sbactorpack",
         "/Actor/Pack/PlayerStole2_Vagrant.sbactorpack", "/Actor/Pack/Item_Conductor.sbactorpack",
         "/Actor/Pack/GameRomHorse", "/Actor/Pack/Horse_Link_Mane",
+        // Doelen van de minigame boogschieten (build_puppet.py, TARGETS)
+        "/Actor/Pack/YabusameMato.sbactorpack", "/Actor/Pack/FldObj_KorokTarget_A_01.sbactorpack",
+        "/Actor/Pack/TwnObj_FlightTraningTarget_A_01.sbactorpack",
+        // Eigen banen voor de minigames (build_tracks.py, BASE_ACTOR en LOOKS)
+        "/Actor/Pack/DgnObj_Hrl_Box1x1x4Center_02_Col.sbactorpack", "/Actor/Pack/FldObj_StableHostelWoodDeck_A_01.sbactorpack",
+        "/Model/FldObj_StableHostelWoodDeck_A.",
+        "/Actor/Pack/FldObj_DLC_WaterShrineGround_A_01.sbactorpack", "/Model/FldObj_DLC_WaterShrineGround_A.",
         "/Actor/ActorInfo.product.sbyml", "/System/Resource/ResourceSizeTable.product.srsizetable",
         "/Event/Demo",
     };
@@ -95,6 +102,7 @@ public sealed class Setup
 
     readonly Action<string> _log;
     readonly Action<int> _progress;
+    int _at;   // waar de balk nu staat
     // Pas maken als er iets te downloaden is: dat scheelt bij het opstarten.
     static readonly Lazy<HttpClient> s_http = new(CreateHttp);
     static HttpClient Http => s_http.Value;
@@ -103,6 +111,15 @@ public sealed class Setup
     {
         _log = log;
         _progress = progress;
+    }
+
+    /// <summary>De balk gaat alleen vooruit, en alleen als er iets verandert.</summary>
+    void Report(int percent)
+    {
+        if (percent <= _at)
+            return;
+        _at = percent;
+        _progress(percent);
     }
 
     static HttpClient CreateHttp()
@@ -326,10 +343,18 @@ public sealed class Setup
         public Release Release;
     }
 
+    /// <summary>Plaatst de mod. Wat er daarna in de instellingen anders is zonder dat de speler het koos, gaat terug (SettingsGuard).</summary>
     public async Task InstallAsync(Options o)
     {
+        SettingsGuard.ByUpdate = true;   // alleen in deze taak en wat die aanroept
+        try { await InstallStepsAsync(o); }
+        finally { SettingsGuard.End(o.Settings, _log); }
+    }
+
+    async Task InstallStepsAsync(Options o)
+    {
         var s = o.Settings;
-        _progress(0);
+        _progress(_at = 0);
         CheckInputs(s);
         var dataDir = s.RyujinxDataDir(o.DataDirOverride);
         var keys = KeysFile(dataDir);
@@ -356,6 +381,7 @@ public sealed class Setup
             throw new InvalidOperationException(L.T("Modarchief onvolledig (subsdk9 ontbreekt).", "Mod archive incomplete (subsdk9 is missing)."));
         }
         SettingsBackup.Create(s, dataDir, _log);
+        SettingsGuard.Begin(s, dataDir, ryujinx: false);
         // Vanaf hier is de installatie half tot hij klaar is: dat staat op schijf, zodat « Spelen » hem na afbreken overdoet.
         s.InstallPending = true;
         s.Save();
@@ -364,7 +390,7 @@ public sealed class Setup
         Directory.Move(fresh, modDir);
         var modVersion = File.Exists(Path.Combine(modDir, "VERSION")) ? File.ReadAllText(Path.Combine(modDir, "VERSION")).Trim() : version;
         _log(L.T($"Mod: versie {SelfUpdate.Show(modVersion)}", $"Mod: version {SelfUpdate.Show(modVersion)}"));
-        _progress(10);
+        Report(10);
 
         // 2. Fichiers generes depuis le jeu de l'utilisateur (une fois par version et par copie du jeu)
         var generated = Path.Combine(Work, "generated", "romfs");
@@ -378,34 +404,31 @@ public sealed class Setup
             || !File.Exists(syncFlags) || (hasQuestAudit && !File.Exists(questLocal)))
         {
             var python = await EnsurePythonAsync();
-            _progress(30);
+            Report(20);
             var romfs = Path.Combine(Work, "romfs-1.9.0");
             ExtractRomfs(keys, s.BaseNsp, s.UpdateNsp, romfs, hasQuestAudit);
-            _progress(50);
             s.GeneratedKey = "";
             s.Save();
             if (Directory.Exists(Path.Combine(Work, "generated")))
                 Directory.Delete(Path.Combine(Work, "generated"), true);
             Directory.CreateDirectory(Path.Combine(generated, "botw-coop"));
             var flags = Path.Combine(Work, "generated", "flags.tsv");
-            await RunAsync(python, $"-I \"{Path.Combine(scripts, "gamedata_names.py")}\" \"{romfs}\" \"{flags}\"", L.T("catalogus van de vlaggen", "flag catalogue"));
+            await RunAsync(python, $"-I \"{Path.Combine(scripts, "gamedata_names.py")}\" \"{romfs}\" \"{flags}\"", L.T("catalogus van de vlaggen", "flag catalogue"), 42, 12);
             var syncArgs = $"-I \"{Path.Combine(scripts, "build_sync_flags.py")}\" \"{flags}\" \"{syncFlags}\"";
             if (hasQuestAudit)
             {
                 // La liste compilee dans le plugin couvre aussi le DLC, que le lanceur n'extrait pas.
-                await RunAsync(python, $"-I \"{questAudit}\" \"{romfs}\" - \"{flags}\" \"{questLocal}\"", L.T("persoonlijke questvoorwerpen", "personal quest items"));
+                await RunAsync(python, $"-I \"{questAudit}\" \"{romfs}\" - \"{flags}\" \"{questLocal}\"", L.T("persoonlijke questvoorwerpen", "personal quest items"), 52, 18);
                 syncArgs += $" \"{questLocal}\"";
             }
-            await RunAsync(python, syncArgs, L.T("witte lijst", "whitelist"));
-            _progress(60);
-            await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_travel_points.py")}\" \"{romfs}\" \"{Path.Combine(generated, "botw-coop", "travel-points.txt")}\"", L.T("reispunten", "travel points"));
-            await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_puppet.py")}\" \"{romfs}\" \"{generated}\"", L.T("Link van je partner, harnassen, wapens", "your partner's Link, armour, weapons"));
-            _progress(85);
-            await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_item_names.py")}\" \"{romfs}\" {ItemNameLanguage} \"{generated}\"", L.T("namen van voorwerpen (Nederlands)", "item names (Dutch)"));
+            await RunAsync(python, syncArgs, L.T("witte lijst", "whitelist"), 54, 3);
+            await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_travel_points.py")}\" \"{romfs}\" \"{Path.Combine(generated, "botw-coop", "travel-points.txt")}\"", L.T("reispunten", "travel points"), 55, 1);
+            await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_puppet.py")}\" \"{romfs}\" \"{generated}\" --kleding-volgt", L.T("Link van je partner, harnassen, wapens", "your partner's Link, armour, weapons"), 76, 30);
+            await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_item_names.py")}\" \"{romfs}\" {ItemNameLanguage} \"{generated}\"", L.T("namen van voorwerpen (Nederlands)", "item names (Dutch)"), 77, 1);
             // Engelse namen voor als de launcher op EN staat (lang=en, plugin config.cpp kiest item-names-en.bin).
             try
             {
-                await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_item_names.py")}\" \"{romfs}\" EUen \"{generated}\" item-names-en.bin", L.T("namen van voorwerpen (Engels)", "item names (English)"));
+                await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_item_names.py")}\" \"{romfs}\" EUen \"{generated}\" item-names-en.bin", L.T("namen van voorwerpen (Engels)", "item names (English)"), 78, 1);
             }
             catch (Exception e) when (!s_aborted)
             {
@@ -413,9 +436,9 @@ public sealed class Setup
                 _log(L.T($"Engelse namen van voorwerpen niet gemaakt: {e.Message}", $"English item names not created: {e.Message}"));
             }
             if (File.Exists(Path.Combine(scripts, "build_cutscenes.py")))
-                await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_cutscenes.py")}\" \"{romfs}\" \"{generated}\"", L.T("lijst met tussenfilmpjes", "list of cutscenes"));
+                await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_cutscenes.py")}\" \"{romfs}\" \"{generated}\"", L.T("lijst met tussenfilmpjes", "list of cutscenes"), 79, 1);
             if (File.Exists(Path.Combine(scripts, "build_combat_stats.py")))
-                await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_combat_stats.py")}\" \"{romfs}\" \"{generated}\"", L.T("aanvalskracht en verdediging (elkaar raken)", "attack power and defence (hitting each other)"));
+                await RunAsync(python, $"-I \"{Path.Combine(scripts, "build_combat_stats.py")}\" \"{romfs}\" \"{generated}\"", L.T("aanvalskracht en verdediging (elkaar raken)", "attack power and defence (hitting each other)"), 80, 2);
             // Layouts van het spel voor de co-op (Pack/Bootup.pack), na build_puppet (leest diens tabel met groottes) :
             // icoon van de partner op de kaart (pijl van Link in oranje i.p.v. het blad-stempel) en de tekstvakken voor
             // de partner in het pauzemenu en onder de klok. Niet nodig om te spelen: mislukt het, dan geen Bootup.pack
@@ -425,7 +448,7 @@ public sealed class Setup
             {
                 try
                 {
-                    await RunAsync(python, $"-I \"{coopLayout}\" \"{romfs}\" \"{generated}\"", L.T("icoon en teksten van je partner in het spel", "your partner's icon and texts in the game"));
+                    await RunAsync(python, $"-I \"{coopLayout}\" \"{romfs}\" \"{generated}\"", L.T("icoon en teksten van je partner in het spel", "your partner's icon and texts in the game"), 85, 8);
                 }
                 catch (Exception e) when (!s_aborted)
                 {
@@ -436,6 +459,22 @@ public sealed class Setup
                         $"Partner icon and texts not created (plain stamp, no text in the pause menu or by the clock): {e.Message}"));
                 }
             }
+            // Eigen banen voor de minigames, na build_puppet (vult diens lijst van acteurs en groottes aan). Mislukt het, dan speelt
+            // al het andere gewoon door: de mod zegt bij zo'n baan dat hij ontbreekt.
+            var tracks = Path.Combine(scripts, "build_tracks.py");
+            if (File.Exists(tracks))
+            {
+                try
+                {
+                    await RunAsync(python, $"-I \"{tracks}\" \"{romfs}\" \"{generated}\"", L.T("eigen banen voor de minigames", "custom minigame tracks"), 90, 8);
+                }
+                catch (Exception e) when (!s_aborted)
+                {
+                    RemoveTracks(generated);
+                    _log(L.T($"Eigen banen voor de minigames niet gemaakt; de rest werkt gewoon. {e.Message}",
+                        $"Custom minigame tracks not created; everything else works. {e.Message}"));
+                }
+            }
             s.GeneratedKey = key;
         }
         else
@@ -444,9 +483,10 @@ public sealed class Setup
             if (!File.Exists(PythonExe))
                 await EnsurePythonAsync();   // de server draait er ook op
         }
-        _progress(90);
+        Report(90);
 
-        // 3. Copie dans Ryujinx
+        // 3. Copie dans Ryujinx. Zijn instellingen pas nu onthouden: het maken hiervoor duurt minuten, en dan kan de speler er zelf in zitten.
+        SettingsGuard.AddRyujinx(s, dataDir);
         var target = ModTarget(dataDir);
         Directory.CreateDirectory(Path.Combine(target, "exefs"));
         File.Copy(Path.Combine(modDir, "subsdk9"), Path.Combine(target, "exefs", "subsdk9"), true);
@@ -454,6 +494,8 @@ public sealed class Setup
         var oldPack = Path.Combine(target, "romfs", "Pack", "Bootup.pack");
         if (!File.Exists(Path.Combine(generated, "Pack", "Bootup.pack")) && File.Exists(oldPack))
             File.Delete(oldPack);
+        // Banen van een eerdere installatie ook: zonder hun acteurs in de nieuwe ActorInfo zou de mod ze neerzetten terwijl ze niet bestaan.
+        RemoveTracks(Path.Combine(target, "romfs"));
         CopyTree(generated, Path.Combine(target, "romfs"));
         WriteModConfig(target, s);
         _log(L.T($"Mod geïnstalleerd in {target}", $"Mod installed in {target}"));
@@ -475,7 +517,18 @@ public sealed class Setup
         // (RollbackAsync zet HoldVersion daarna zelf weer op waar).
         s.HoldVersion = false;
         s.Save();
-        _progress(100);
+        Report(100);
+    }
+
+    /// <summary>Haalt de eigen banen (build_tracks.py) uit een romfs-map; de lijst eerst, want zonder die lijst zet de mod niets neer.</summary>
+    internal static void RemoveTracks(string romfs)
+    {
+        var list = Path.Combine(romfs, "botw-coop", "tracks.bin");
+        if (File.Exists(list))
+            File.Delete(list);
+        foreach (var dir in new[] { Path.Combine(romfs, "Model"), Path.Combine(romfs, "Actor", "Pack") }.Where(Directory.Exists))
+            foreach (var file in Directory.GetFiles(dir, "CoopTrack_*"))
+                File.Delete(file);
     }
 
     /// <summary>
@@ -522,8 +575,8 @@ public sealed class Setup
         await InstallAsync(o);
         s.HoldVersion = true;
         s.Save();
-        return L.T($"Versie {SelfUpdate.Show(s.InstalledVersion)} opnieuw geïnstalleerd. De andere speler moet dezelfde versie gebruiken.",
-            $"Version {SelfUpdate.Show(s.InstalledVersion)} reinstalled. The other player must use the same version.");
+        return L.T($"Versie {SelfUpdate.Show(s.InstalledVersion)} opnieuw geïnstalleerd. Iedereen moet dezelfde versie gebruiken.",
+            $"Version {SelfUpdate.Show(s.InstalledVersion)} reinstalled. Everyone must use the same version.");
     }
 
     static void CheckInputs(Settings s)
@@ -553,7 +606,7 @@ public sealed class Setup
             : L.T("Eden: update 1.9.0 was al geïnstalleerd.", "Eden: update 1.9.0 was already installed."));
     }
 
-    static string GenerationKey(Settings s, string modDir)
+    internal static string GenerationKey(Settings s, string modDir)
     {
         var sb = new StringBuilder();
         foreach (var f in new[] { s.BaseNsp, s.UpdateNsp })
@@ -769,7 +822,7 @@ public sealed class Setup
         if (!File.Exists(backup))
             File.Copy(cfg, backup);
         obj["ignore_missing_services"] = true;
-        File.WriteAllText(cfg, obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        RyujinxSession.WriteJson(cfg, obj);   // in een keer vervangen
         _log(L.T($"Ryujinx: « Ignore Missing Services » aangezet (reservekopie: {backup}).", $"Ryujinx: « Ignore Missing Services » turned on (backup: {backup})."));
     }
 
@@ -908,7 +961,11 @@ public sealed class Setup
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { /* al klaar */ }
     }
 
-    async Task RunAsync(string exe, string args, string what)
+    /// <summary>
+    /// Draait een script. De scripts melden zelf geen voortgang: de balk loopt daarom langzaam naar <paramref name="to"/>, op gevoel van
+    /// de tijd die het meestal duurt (<paramref name="seconds"/>), en komt daar pas als het script echt klaar is.
+    /// </summary>
+    async Task RunAsync(string exe, string args, string what, int to, int seconds)
     {
         if (s_aborted)
             throw new OperationCanceledException();
@@ -924,7 +981,12 @@ public sealed class Setup
         s_script = p;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        await p.WaitForExitAsync();
+        var exited = p.WaitForExitAsync();
+        var (from, clock) = (_at, Stopwatch.StartNew());
+        while (await Task.WhenAny(exited, Task.Delay(400)) != exited)
+            Report(from + (int)((to - from) * (1 - Math.Exp(-1.5 * clock.Elapsed.TotalSeconds / seconds))));
+        await exited;
+        Report(to);
         s_script = null;
         var outText = (await stdout).Trim();
         var errText = (await stderr).Trim();
@@ -951,13 +1013,13 @@ public sealed class Setup
         var program = ProgramNca(baseFile, keys, baseNsp);
         var update = ProgramNca(updFile, keys, updateNsp);
         var romfs = new RomFsFileSystem(program.OpenStorageWithPatch(update, NcaSectionType.Data, IntegrityCheckLevel.None));
-        int count = 0;
         long total = 0;
         var prefixes = hasQuestAudit ? RomfsPrefixes.Concat(QuestAuditPrefixes).ToArray() : RomfsPrefixes;
-        foreach (DirectoryEntryEx e in romfs.EnumerateEntries("/", "*", SearchOptions.RecurseSubdirectories))
+        var wanted = romfs.EnumerateEntries("/", "*", SearchOptions.RecurseSubdirectories)
+            .Where(e => e.Type == DirectoryEntryType.File && prefixes.Any(p => e.FullPath.StartsWith(p, StringComparison.Ordinal))).ToList();
+        var (from, all) = (_at, Math.Max(1, wanted.Sum(e => e.Size)));
+        foreach (DirectoryEntryEx e in wanted)
         {
-            if (e.Type != DirectoryEntryType.File || !prefixes.Any(p => e.FullPath.StartsWith(p, StringComparison.Ordinal)))
-                continue;
             var dest = Path.Combine(outDir, e.FullPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             using var file = new UniqueRef<IFile>();
@@ -973,13 +1035,13 @@ public sealed class Setup
                 output.Write(buffer, 0, (int)got);
                 at += got;
             }
-            count++;
             total += e.Size;
+            Report(from + (int)((35 - from) * total / all));
         }
-        if (count == 0)
+        if (wanted.Count == 0)
             throw new InvalidOperationException(L.T("Niets gelezen uit het spel: controleer of het echt BOTW en de update 1.9.0 is.",
                 "Nothing read from the game: check that it really is BOTW and update 1.9.0."));
-        _log(L.T($"   {count} bestanden gelezen ({total / (1024 * 1024)} MB)", $"   {count} files read ({total / (1024 * 1024)} MB)"));
+        _log(L.T($"   {wanted.Count} bestanden gelezen ({total / (1024 * 1024)} MB)", $"   {wanted.Count} files read ({total / (1024 * 1024)} MB)"));
     }
 
     /// <summary>
@@ -1209,8 +1271,8 @@ public sealed class Setup
         {
             var (ok, message) = await TestRelayAsync(address);
             if (relay.HasExited)
-                return (false, L.T($"De server stopte meteen weer (code {relay.ExitCode}). Kijk of je virusscanner Python tegenhoudt, en klik bij Instellingen op « Installeren / bijwerken ».",
-                    $"The server stopped right away (code {relay.ExitCode}). Check whether your antivirus blocks Python, and click « Install / update » in Settings."));
+                return (false, L.T($"De server stopte meteen weer (code {relay.ExitCode}). Kijk of je virusscanner Python tegenhoudt, en klik op het beginscherm op « Installeren / bijwerken ».",
+                    $"The server stopped right away (code {relay.ExitCode}). Check whether your antivirus blocks Python, and click « Install / update » on the main screen."));
             if (ok || Environment.TickCount64 >= until)
                 return (ok, message);
         }
@@ -1229,8 +1291,8 @@ public sealed class Setup
     {
         if (File.ReadAllText(relay).Contains("\"--friendly-fire\"", StringComparison.Ordinal))
         {
-            log(s.FriendlyFire ? L.T("Friendly fire: aan (voor jullie allebei).", "Friendly fire: on (for both of you).")
-                : L.T("Friendly fire: uit (voor jullie allebei).", "Friendly fire: off (for both of you)."));
+            log(s.FriendlyFire ? L.T("Friendly fire: aan (voor iedereen).", "Friendly fire: on (for everyone).")
+                : L.T("Friendly fire: uit (voor iedereen).", "Friendly fire: off (for everyone)."));
             return $" --friendly-fire {(s.FriendlyFire ? 1 : 0)}";
         }
         log(L.T("Friendly fire: deze versie van de mod kent de keuze van de host nog niet.", "Friendly fire: this version of the mod does not know the host's choice yet."));
@@ -1256,14 +1318,14 @@ public sealed class Setup
             args += $" --ledger \"{CoopLedgerPath}\"";
         args += FriendlyFireArgument(relay, s, _log);
         var save = ReadCoopSave();
-        _log(L.T($"Server start op {ip}:47800 (thuisnetwerk). Geef dit adres aan de andere speler als die bij jou thuis is.",
-                $"Server starting on {ip}:47800 (home network). Give this address to the other player if they are at your home."));
+        _log(L.T($"Server start op {ip}:47800 (thuisnetwerk). Geef dit adres aan wie bij jou thuis meespeelt.",
+                $"Server starting on {ip}:47800 (home network). Give this address to friends who play at your home."));
         if (vpn != null)
-            _log(L.T($"Via internet: server ook op {vpn}:47800 (VPN). Geef dit adres aan de andere speler als die van thuis speelt.",
-                $"Over the internet: server also on {vpn}:47800 (VPN). Give this address to the other player if they play from their own home."));
+            _log(L.T($"Via internet: server ook op {vpn}:47800 (VPN). Geef dit adres aan wie via internet meespeelt.",
+                $"Over the internet: server also on {vpn}:47800 (VPN). Give this address to friends who play over the internet."));
         if (vpn != null && string.IsNullOrEmpty(s.Password))
-            _log(L.T("Let op: zonder wachtwoord kan iedereen in je VPN-netwerk meedoen. Spreek een wachtwoord af en vul het bij allebei in.",
-                "Note: without a password, anyone in your VPN network can join. Agree on a password and enter it on both sides."));
+            _log(L.T("Let op: zonder wachtwoord kan iedereen in je VPN-netwerk meedoen. Spreek een wachtwoord af en vul het op elke pc in.",
+                "Note: without a password, anyone in your VPN network can join. Agree on a password and enter it on every PC."));
         if (vpn == null && s.UseVpn)
             _log(L.T("Via internet: geen VPN (Radmin VPN, Tailscale, ZeroTier) actief op deze pc, alleen het thuisnetwerk is open.",
                 "Over the internet: no VPN (Radmin VPN, Tailscale, ZeroTier) active on this PC, only the home network is open."));
@@ -1476,6 +1538,9 @@ public sealed class Setup
         // Van een vorige keer kan er nog iets terug moeten: eerst dat, dan pas de stand van nu onthouden.
         if (isMainPlayer)
             RyujinxProfiles.RestoreIfPending(s, _log);
+        // Voordat deze versie van de mod er voor het eerst mee speelt: een kopie van de save van alleen het co-op-profiel.
+        if (isMainPlayer)
+            SaveBackup.BeforePlay(s, s.RyujinxDataDir(rootDataDir), _log);
         try
         {
             Durability.Apply(s, s.RyujinxDataDir(rootDataDir), _log);
@@ -1530,7 +1595,7 @@ public sealed class Setup
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* log nog open: dan alleen het nieuwe */ }
     }
 
-    Process StartLoggedGame(ProcessStartInfo startInfo, Settings s, string dataDir, string who, string name, Action onExit = null)
+    internal Process StartLoggedGame(ProcessStartInfo startInfo, Settings s, string dataDir, string who, string name, Action onExit = null)
     {
         // Eden attend des descripteurs de sortie valides même depuis le lanceur WinForms sans console.
         startInfo.RedirectStandardOutput = true;
@@ -1547,6 +1612,7 @@ public sealed class Setup
         var loading = LoadingState.Of(p);
         var gate = new object();
         int streams = 2;
+        HostClose hostClose = null;
         void Write(string line)
         {
             lock (gate)
@@ -1555,8 +1621,10 @@ public sealed class Setup
                     return;
                 if (line != null)
                 {
-                    if (line.Contains(HostAway.ClosedLine, StringComparison.Ordinal))
-                        HostAway.Closed = p;
+                    if (hostClose != null)
+                        hostClose.Feed(line);
+                    else if (line.Contains(HostAway.ClosedLine, StringComparison.Ordinal))
+                        HostAway.Closed = hostClose = new HostClose(p);
                     writer.WriteLine(line);
                     if (loading.Feed(line) is { } note)
                         writer.WriteLine(note);
@@ -1604,6 +1672,7 @@ public sealed class Setup
     {
         var lines = old.Where(line =>
             !line.StartsWith("desktop_hud_port=", StringComparison.Ordinal)
+            && !line.StartsWith("mouse_port=", StringComparison.Ordinal)
             && !line.StartsWith("nickname_hex=", StringComparison.Ordinal)
             && !line.StartsWith("dialogue=", StringComparison.Ordinal)
             && !line.StartsWith("pvp=", StringComparison.Ordinal)
@@ -1633,9 +1702,19 @@ public sealed class Setup
         catch (UnauthorizedAccessException) { }
     }
 
+    /// <summary>Staat Player 1 op « Toetsenbord en muis »? Alleen met Ryujinx.</summary>
+    static bool PlaysWithMouse(Settings settings, string dataDir)
+    {
+        if (Eden.IsEdenExe(settings.RyujinxExe))
+            return false;
+        var now = RyujinxInput.Read(dataDir, settings.RyujinxExe);
+        return RyujinxInput.HasMouse(new ControlsMemory().Mark(now?.Entry));
+    }
+
     void StartWithPartnerHud(Process emulator, Settings settings, string dataDir, string who)
     {
         UdpClient receiver = null;
+        MouseFeed mouse = null;
         var nickname = (settings.PlayerNickname)?.Trim();
         bool enableHud = settings.EdenPartnerHud && System.Windows.Forms.Application.MessageLoop;
         bool sendName = nickname?.Length is > 0 and <= 24 && !nickname.Any(char.IsControl);
@@ -1651,6 +1730,11 @@ public sealed class Setup
                     receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
                     lines.Add($"desktop_hud_port={((IPEndPoint)receiver.Client.LocalEndPoint).Port}");
                 }
+                if ((who is null || who == Player1) && PlaysWithMouse(settings, dataDir))
+                {
+                    mouse = new MouseFeed(new ControlsMemory().Mouse, _log);
+                    lines.Add($"mouse_port={mouse.Port}");
+                }
                 if (sendName)
                     lines.Add("nickname_hex=" + Convert.ToHexString(Encoding.UTF8.GetBytes(nickname)));
                 File.WriteAllLines(config, lines);
@@ -1662,11 +1746,15 @@ public sealed class Setup
             {
                 receiver?.Dispose();
                 receiver = null;
+                mouse?.Dispose();
+                mouse = null;
                 _log(L.T("Partnerpaneel: ", "Partner panel: ") + e.Message);
             }
         }
         try { emulator.Start(); }
-        catch { receiver?.Dispose(); throw; }
+        catch { receiver?.Dispose(); mouse?.Dispose(); throw; }
+        try { mouse?.Start(emulator); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { mouse.Dispose(); }   // Ryujinx is alweer dicht
         if (receiver == null)
             return;
         try

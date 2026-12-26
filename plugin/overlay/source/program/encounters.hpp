@@ -19,6 +19,14 @@ namespace coop::encounters {
     /* Fil du jeu : un ennemi de quete protege rencontre pendant ce passage. */
     void OnQuestEnemy(const coop::game::ActorInfo& info);
 
+    /*
+     * Fil du jeu : een grote baas waarvan ieder zijn eigen exemplaar heeft (solo_rules.hpp). Vechten er meer spelers tegen, dan
+     * telt de schade van iedereen. actorId : dit exemplaar ; sinceHitUs : sinds onze laatste klap. Geeft zijn leven terug ;
+     * killed : hij is hier door de klap van een ander gestorven.
+     */
+    int OnSoloEnemy(const coop::game::ActorInfo& info, std::uint32_t actorId, int life, int maxLife, std::uintptr_t lifePtr,
+        std::uint64_t sinceHitUs, bool& killed);
+
     /* Fil reseau : ENCON / ENCOFF / ENCD du relais. Vrai si la ligne est prise. */
     bool OnLine(const char* line);
 

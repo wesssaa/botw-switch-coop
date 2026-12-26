@@ -10,6 +10,7 @@
 #include "item_share.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
+#include "players.hpp"
 #include "quest_share.hpp"
 #include "saves.hpp"
 #include "seqvalue.hpp"
@@ -464,6 +465,7 @@ namespace coop::transfers {
             return 0;
         }
 
+        /* "@<ontvanger> " ervoor : dan weet de netwerkdraad voor wie hij is (QuickReceiver haalt het eraf). */
         void QuickSend(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
         void QuickSend(const char* fmt, ...) {
             char line[176];
@@ -665,12 +667,11 @@ namespace coop::transfers {
         }
 
         /* Een voorwerp aanbieden ; onwaar : niets veranderd. what : beschrijving voor de berichten. */
-        bool QuickOffer(const coop::game::PouchEntry& item, int count, std::uint32_t serial, char (&what)[128]) {
-            const int partner = PartnerId();
+        bool QuickOffer(int partner, const coop::game::PouchEntry& item, int count, std::uint32_t serial, char (&what)[128]) {
             const bool cooked = coop::game::IsCooked(item.m_Type, item.m_Name);
             const bool stack = Stackable(item.m_Type) && !cooked;
             Quick* q = QuickFree();
-            if (partner == 0 || q == nullptr)
+            if (!coop::net_probe::Online(partner) || q == nullptr)
                 return false;
             Entry e;
             std::snprintf(e.m_Name, sizeof(e.m_Name), "%.47s", item.m_Name);
@@ -716,16 +717,16 @@ namespace coop::transfers {
                         n += std::snprintf(line + n, sizeof(line) - n, " %s", ingredient);
                 QuickSend("%s\n", line);
             }
-            QuickSend("GIVE %u %d %s %d %d %x %d\n", q->m_Serial, q->m_Type, e.m_Name, e.m_Count, e.m_Value, e.m_ModFlags, e.m_ModValue);
+            QuickSend("@%d GIVE %u %d %s %d %d %x %d\n", partner, q->m_Serial, q->m_Type, e.m_Name, e.m_Count, e.m_Value, e.m_ModFlags, e.m_ModValue);
             Logging.Log("[botw-coop] geven : aanbod %u aan J%d: %s x%d (duurzaamheid %d, bonus %x/%d)", q->m_Serial, partner,
                         e.m_Name, e.m_Count, e.m_Value, e.m_ModFlags, e.m_ModValue);
             QuickDescribe(*q, what, sizeof(what));
             return true;
         }
 
-        void SayOffered(const char* list) {
+        void SayOffered(int to, const char* list) {
             const char* format = Tr("%s voor %s · wacht op ja", "%s for %s · awaiting yes");
-            const auto name = coop::net_probe::Name(PartnerId());
+            const auto name = coop::net_probe::Name(to);
             char what[128], msg[288];
             std::snprintf(what, sizeof(what), "%s", list);
             FitBanner(what, format, name.c);
@@ -748,6 +749,7 @@ namespace coop::transfers {
         };
         BasketItem s_Basket[MaxBundle];
         int s_BasketCount = 0;
+        int s_BasketTo = 0;    /* alles in een aanbod is voor een speler */
 
         void BasketSend() {
             const int total = s_BasketCount;
@@ -764,22 +766,25 @@ namespace coop::transfers {
             int sent = 0;
             for (int i = 0; i < total; i++) {
                 char what[128];
-                if (QuickOffer(s_Basket[i].m_Item, s_Basket[i].m_Count, serial + static_cast<std::uint32_t>(i) * 8u, what))
+                if (QuickOffer(s_BasketTo, s_Basket[i].m_Item, s_Basket[i].m_Count, serial + static_cast<std::uint32_t>(i) * 8u, what))
                     AddToList(list, sizeof(list), sent++, total, what);
             }
             if (sent > 0)
-                SayOffered(list);
+                SayOffered(s_BasketTo, list);
         }
 
         void BasketAdd(const MenuPick& pick) {
             const auto& item = pick.m_Item;
-            const char* refusal = PartnerId() == 0 ? Tr("Geven kan niet: partner niet verbonden", "Can't give: partner not connected")
+            const char* refusal = !coop::net_probe::Online(pick.m_To) ? Tr("Geven kan niet: partner niet verbonden", "Can't give: partner not connected")
                                                    : WhyNotGive(item);
             if (refusal != nullptr) {
                 SayInMenu(refusal);
                 return;
             }
             const bool stack = Stackable(item.m_Type) && !coop::game::IsCooked(item.m_Type, item.m_Name);
+            if (s_BasketCount > 0 && pick.m_To != s_BasketTo)
+                BasketSend();
+            s_BasketTo = pick.m_To;
             BasketItem* slot = nullptr;
             for (int i = 0; i < s_BasketCount && slot == nullptr; i++)
                 if (stack ? SameItem(s_Basket[i].m_Item, item) : s_Basket[i].m_Item.m_Item == item.m_Item)
@@ -800,7 +805,7 @@ namespace coop::transfers {
                              weapon ? b.m_Item.m_Bonus.m_Flags : 0, weapon ? b.m_Item.m_Bonus.m_Value : 0, coop::config::g_English);
                 AddToList(list, sizeof(list), i, s_BasketCount, what);
             }
-            std::snprintf(msg, sizeof(msg), Tr("Aan %s: %s", "To %s: %s"), coop::net_probe::Name(PartnerId()).c, list);
+            std::snprintf(msg, sizeof(msg), Tr("Aan %s: %s", "To %s: %s"), coop::net_probe::Name(s_BasketTo).c, list);
             SayInMenu(msg);
         }
 
@@ -814,7 +819,7 @@ namespace coop::transfers {
             }
             if (s_BasketCount == 0)
                 return;
-            if (PartnerId() == 0)
+            if (!coop::net_probe::Online(s_BasketTo))
                 s_BasketCount = 0;
             else if (canTouch)
                 BasketSend();
@@ -969,7 +974,7 @@ namespace coop::transfers {
             coop::game::CookData m_Cook;
             char m_Ingredients[coop::game::CookIngredients][48] = {};
         };
-        CookNote s_CookNote;
+        CookNote s_CookNotes[coop::players::Max];   /* een per gever */
 
         bool ValidCook(const coop::game::CookData& c) {
             return c.m_Hearts >= 0 && c.m_Hearts <= 1000 && c.m_Seconds >= 0 && c.m_Seconds <= 100000 && c.m_Price >= 0
@@ -993,8 +998,16 @@ namespace coop::transfers {
             CookNote note;
             int end = 0;
             if (std::sscanf(line, "GIVK %d %u%n", &note.m_From, &note.m_Serial, &end) == 2
-                    && ReadCook(line + end, note.m_Cook, note.m_Ingredients))
-                s_CookNote = note;
+                    && ReadCook(line + end, note.m_Cook, note.m_Ingredients)) {
+                static int s_Next = 0;
+                CookNote* slot = nullptr;
+                for (CookNote& n : s_CookNotes)
+                    if (n.m_From == note.m_From)
+                        slot = &n;
+                if (slot == nullptr)
+                    slot = &s_CookNotes[s_Next++ % coop::players::Max];
+                *slot = note;
+            }
         }
 
         /* Kan dit gegeven worden ? (het gerecht zelf : ReadCook) */
@@ -1023,8 +1036,12 @@ namespace coop::transfers {
                                 &modFlags, &modValue, &end) != 8 || line[end] != '\0')
                     return true;
                 const bool cooked = coop::game::IsCooked(type, name);
+                const CookNote* note = nullptr;
+                for (const CookNote& n : s_CookNotes)
+                    if (cooked && n.m_From == from && n.m_Serial == serial)
+                        note = &n;
                 if (from <= 0 || from == local || serial == 0 || !ValidGift(type, name, count, durability, modFlags, modValue)
-                        || (cooked && (s_CookNote.m_From != from || s_CookNote.m_Serial != serial)))
+                        || (cooked && note == nullptr))
                     return true;
                 if (QuickFind(false, from, serial) != nullptr)
                     return true;
@@ -1043,8 +1060,8 @@ namespace coop::transfers {
                 q->m_Item.m_ModValue = modValue;
                 q->m_Item.m_Type = type;
                 if (cooked) {
-                    q->m_Item.m_Cook = s_CookNote.m_Cook;
-                    std::memcpy(q->m_Item.m_Ingredients, s_CookNote.m_Ingredients, sizeof(q->m_Item.m_Ingredients));
+                    q->m_Item.m_Cook = note->m_Cook;
+                    std::memcpy(q->m_Item.m_Ingredients, note->m_Ingredients, sizeof(q->m_Item.m_Ingredients));
                 }
                 q->m_Type = type;
                 q->m_Peer = from;
@@ -1217,23 +1234,23 @@ namespace coop::transfers {
                     case QStep::Agreed: {
                         const char* kept = Tr("Niet gegeven: %s", "Not given: %s");
                         const bool agreed = q.m_Step == QStep::Agreed;
-                        if (reset || partner != q.m_Peer) {
+                        if (reset || !coop::net_probe::Online(q.m_Peer)) {
                             Logging.Log("[botw-coop] geven : partner weg, aanbod %u vervalt", q.m_Serial);
                             QuickKept(q, kept);
                         } else if (q.m_Item.m_LoadEpoch != coop::saves::ReadEvents().m_Loaded) {
                             /* Een save wordt geladen : nu afschrijven zou in de oude wereld zijn en het voorwerp verdubbelen. */
                             Logging.Log("[botw-coop] geven : aanbod %u vervalt, save geladen", q.m_Serial);
-                            QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                            QuickSend("@%d GIVD %u 0 0\n", q.m_Peer, q.m_Serial);
                             QuickKept(q, kept);
                         } else if (agreed ? now - q.m_SinceMs >= QuickDebitMs : QuickExpired(q, now)) {
                             Logging.Log("[botw-coop] geven : aanbod %u verlopen, voorwerp blijft bij ons", q.m_Serial);
-                            QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                            QuickSend("@%d GIVD %u 0 0\n", q.m_Peer, q.m_Serial);
                             QuickKept(q, kept);
                         } else if (agreed && canTouch && coop::mail::g_Cap.load(std::memory_order_acquire)) {
                             if (const int have = Takeable(q.m_Item); have >= 0 && have < q.m_Item.m_Count) {
                                 Logging.Log("[botw-coop] geven : aanbod %u vervalt, %s x%d niet meer aanwezig", q.m_Serial,
                                             q.m_Item.m_Name, q.m_Item.m_Count);
-                                QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                                QuickSend("@%d GIVD %u 0 0\n", q.m_Peer, q.m_Serial);
                                 QuickKept(q, Tr("Geven mislukt: %s", "Giving failed: %s"));
                             } else if (have >= 0) {
                                 q.m_Step = QStep::Decided;
@@ -1253,7 +1270,7 @@ namespace coop::transfers {
                                 }
                                 Logging.Log("[botw-coop] geven : aanbod %u vervalt, %s x%d niet meer aanwezig", q.m_Serial,
                                             q.m_Item.m_Name, q.m_Item.m_Count);
-                                QuickSend("GIVD %u 0 0\n", q.m_Serial);
+                                QuickSend("@%d GIVD %u 0 0\n", q.m_Peer, q.m_Serial);
                                 QuickKept(q, Tr("Geven mislukt: %s", "Giving failed: %s"));
                                 break;
                             }
@@ -1351,7 +1368,7 @@ namespace coop::transfers {
                     }
                     case QStep::Offered:
                     case QStep::Accepting:
-                        if (reset || partner != q.m_Peer) {
+                        if (reset || !coop::net_probe::Online(q.m_Peer)) {
                             Logging.Log("[botw-coop] geven : gever J%d weg, aanbod %u vervalt", q.m_Peer, q.m_Serial);
                             std::snprintf(msg, sizeof(msg), Tr("%s is weg · aanbod vervallen", "%s left · offer cancelled"), q.m_From);
                             const bool offered = q.m_Step == QStep::Offered;
@@ -1577,10 +1594,12 @@ namespace coop::transfers {
         return Result::Busy;
     }
 
-    int QuickReceiver(const char* line) {
-        int first = 0, second = 0;
-        if (std::strncmp(line, "GIVE ", 5) == 0)
-            return PartnerId();
+    int QuickReceiver(char* line) {
+        int first = 0, second = 0, end = 0;
+        if (std::sscanf(line, "@%d %n", &first, &end) == 1 && end > 0) {
+            std::memmove(line, line + end, std::strlen(line + end) + 1);
+            return first;
+        }
         if (std::sscanf(line, "GIVR %d", &first) == 1)
             return first;
         if (std::sscanf(line, "GIVD %d %d", &first, &second) == 2)

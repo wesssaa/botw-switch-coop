@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 /*
  * De brandende fakkel van de partner houdt ook onze Link warm (nog niet in het spel gezien).
  *
@@ -13,5 +15,8 @@ namespace coop::warmth {
     void Install();
     /* Spelthread, elk beeld. */
     void OnFrame();
+
+    /* Tijdens een minigame : Link heeft het nooit te koud of te heet, dus zonder kleding is het voor iedereen gelijk. */
+    inline std::atomic<bool> g_Comfort { false };
 
 }

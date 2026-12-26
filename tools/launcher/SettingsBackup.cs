@@ -7,12 +7,13 @@ namespace BotwCoopLauncher;
 /// <summary>
 /// Reservekopie van de instellingen (gebruiker 23-12-2026: na een update waren ze weg). Gemaakt voor elke installatie van de
 /// mod en bij de eerste start van een nieuwe launcher, in WorkDir\instellingen-reserve\datum_tijd. De laatste vijf blijven.
-/// Alleen instellingen: launcher.json, de algemene Config.json van Ryujinx en die van Zelda. Nooit saves, sleutels of profielen.
+/// Alleen instellingen: launcher.json, besturing.json, de algemene Config.json van Ryujinx en die van Zelda. Nooit saves, sleutels of profielen.
 /// </summary>
 static class SettingsBackup
 {
     internal const int Keep = 5;
-    const string Launcher = "launcher.json", General = "ryujinx-Config.json", Game = "ryujinx-zelda-Config.json", Info = "versie.txt";
+    internal const string Launcher = "launcher.json", Controls = "besturing.json";
+    const string General = "ryujinx-Config.json", Game = "ryujinx-zelda-Config.json", Info = "versie.txt";
     const string NameFormat = "yyyy-MM-dd_HHmmss";
 
     /// <summary>Hoort bij wat er nu geïnstalleerd is of nu loopt, niet bij de keuzes: blijft bij terugzetten zoals het is.</summary>
@@ -20,11 +21,34 @@ static class SettingsBackup
     {
         nameof(Settings.InstalledVersion), nameof(Settings.InstallPending), nameof(Settings.InstalledDataDir), nameof(Settings.InstalledModZip),
         nameof(Settings.PreviousVersion), nameof(Settings.PreviousModZip), nameof(Settings.HoldVersion), nameof(Settings.GeneratedKey),
-        nameof(Settings.ProfileRestoreId), nameof(Settings.ProfileRestoreDataDir),
+        nameof(Settings.ProfileRestoreId), nameof(Settings.ProfileRestoreDataDir), nameof(Settings.WindowPlace),
     };
 
     /// <summary>Zo ook in Ryujinx: de spelmappen verhuizen met een nieuwe Ryujinx mee, en zonder de laatste stopt het spel na 2 minuten.</summary>
     static readonly string[] s_ryujinxState = { "game_dirs", "autoload_dirs", "ignore_missing_services" };
+
+    /// <summary>En in besturing.json: een keuze die nog op Ryujinx wacht.</summary>
+    static readonly string[] s_controlsState = { "wacht" };
+
+    static string[] State(string name) => name switch { Launcher => s_state, Controls => s_controlsState, _ => s_ryujinxState };
+
+    public static bool IsRyujinx(string name) => name is General or Game;
+
+    /// <summary>
+    /// Voor het vangnet (SettingsGuard): is dit een keuze van de speler, of iets dat bij een update hoort te veranderen? In
+    /// besturing.json is alleen het bewegen een losse keuze; de lijst en de knoppen houdt de launcher bij als er een controller bij komt.
+    /// </summary>
+    public static bool IsChoice(string name, string key) => name == Controls ? key == "beweging"
+        : key != "version" && !State(name).Contains(key) && !(name == Launcher && (s_paths.Contains(key) || key == nameof(Settings.IconRefreshedFor)));
+
+    static readonly string[] s_paths = { nameof(Settings.RyujinxExe), nameof(Settings.BaseNsp), nameof(Settings.UpdateNsp) };
+
+    /// <summary>Uit de nieuwste kopie waar dit bestand goed in staat, of null: voor als het echte bestand beschadigd is.</summary>
+    public static JsonObject Newest(string name)
+    {
+        try { return List().Select(c => RyujinxControllers.Read(Path.Combine(c.Folder, name))).FirstOrDefault(x => x != null); }
+        catch (Exception e) when (Expected(e)) { return null; }
+    }
 
     public sealed record Copy(string Folder, DateTime When, string Mod, string LauncherVersion);
 
@@ -50,9 +74,10 @@ static class SettingsBackup
     }
 
     /// <summary>Naam in de kopie en waar het bestand nu staat.</summary>
-    static IEnumerable<(string Name, string File)> Sources(Settings s, string dataDir)
+    internal static IEnumerable<(string Name, string File)> Sources(Settings s, string dataDir)
     {
         yield return (Launcher, Path.Combine(Settings.WorkDir, "launcher.json"));
+        yield return (Controls, Path.Combine(Settings.WorkDir, Controls));
         if (string.IsNullOrEmpty(s.RyujinxExe) || Eden.IsEdenDataDir(dataDir))
             yield break;
         // Zelfde volgorde als Ryujinx: een Config.json naast de exe gaat voor.
@@ -102,24 +127,30 @@ static class SettingsBackup
     static string Name(DateTime when) => when.ToString(NameFormat, CultureInfo.InvariantCulture);
 
     static bool Same(string folder, List<(string Name, byte[] Data)> files)
-        => new[] { Launcher, General, Game }.All(name =>
+        => new[] { Launcher, Controls, General, Game }.All(name =>
         {
             var kept = Path.Combine(folder, name);
             var now = files.FirstOrDefault(f => f.Name == name).Data;
             return now == null ? !File.Exists(kept) : File.Exists(kept) && File.ReadAllBytes(kept).AsSpan().SequenceEqual(now);
         });
 
-    /// <summary>Bij de start: nog geen kopie van deze launcher, dan eerst een maken, voordat die iets in de instellingen verandert.</summary>
+    /// <summary>
+    /// Bij de start, voordat er iets verandert: is de nieuwste kopie niet van deze launcher, dan eerst een maken. Daarna onthoudt het
+    /// vangnet de stand van nu (SettingsGuard.End in MainForm).
+    /// </summary>
     public static void OnStart(string dataDirOverride)
     {
         try
         {
-            if (!File.Exists(Path.Combine(Settings.WorkDir, "launcher.json")) || List().Any(c => c.LauncherVersion == Setup.LauncherVersion.ToString(3)))
+            if (!File.Exists(Path.Combine(Settings.WorkDir, "launcher.json")))
                 return;
             var s = Settings.Load();
             if (s.LoadFailed)
                 return;
-            Create(s, s.RyujinxDataDir(dataDirOverride), null);
+            var dataDir = s.RyujinxDataDir(dataDirOverride);
+            if (List().FirstOrDefault()?.LauncherVersion != Setup.LauncherVersion.ToString(3))
+                Create(s, dataDir, null);
+            SettingsGuard.Begin(s, dataDir);
         }
         catch (Exception e) when (Expected(e)) { }
     }
@@ -141,11 +172,11 @@ static class SettingsBackup
                 continue;
             var old = Parse(kept) ?? throw new InvalidDataException(L.T("Deze reservekopie is beschadigd; er is niets veranderd.", "This backup is damaged; nothing was changed."));
             var current = File.Exists(file) ? Parse(file) : null;
-            foreach (var key in name == Launcher ? s_state : s_ryujinxState)
+            foreach (var key in State(name))
                 Take(old, current, key);
             // Een spel of emulator dat intussen verhuisd is: het pad van nu houden.
             if (name == Launcher)
-                foreach (var key in new[] { nameof(Settings.RyujinxExe), nameof(Settings.BaseNsp), nameof(Settings.UpdateNsp) })
+                foreach (var key in s_paths)
                     if (old[key]?.ToString() is not { Length: > 0 } path || !File.Exists(path))
                         Take(old, current, key);
             write.Add((file, old.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));

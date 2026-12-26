@@ -46,6 +46,7 @@ namespace coop::dialogue {
         }
     };
     inline coop::SeqValue<Line> g_LocalLine;
+    inline constexpr std::uint64_t LineLifetimeMs = 4500; /* zolang na de laatste melding geldt een regel nog */
     inline coop::SeqValue<Line> g_RemoteLine;
 
     struct Spectator {

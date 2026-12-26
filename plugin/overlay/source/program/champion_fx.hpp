@@ -14,8 +14,12 @@ namespace coop::champion_fx {
     inline std::atomic<std::uint64_t> g_Remote[Count] {};
     inline std::atomic<unsigned> g_LocalShield { 0 };
 
+    constexpr const char* Names[Count] = { nullptr, "Kago_Wind", "Kago_Lightning" };
+    constexpr const char* ShieldNames[] = { nullptr, "Kago_ShieldCount_01", "Kago_ShieldCount_02", "Kago_ShieldCount_03" };
+
     void Install();
     void SetLocalActor(std::uintptr_t actor);
+    /* Op de pop (champion_pop.cpp). */
     void PlayPending(std::uintptr_t puppet);
     void ReceiveShield(unsigned charges);
     void ForgetPuppet();
@@ -24,6 +28,9 @@ namespace coop::champion_fx {
     /* Effecten die op de eigen Link kunnen lopen en die de pop overneemt (anim_state.cpp, NoteEffects). */
     constexpr const char* Watched[] = { "Chemical_Fire", "Chemical_Electricity", "Chemical_Wet", "Breath" };
     constexpr int WatchedCount = sizeof(Watched) / sizeof(Watched[0]);
+    /* Flits op het wapen als een trap van het opladen vol is, elk wapen : het spel start hem op Link zelf (main+0xcb32d4). */
+    constexpr const char* ChargeFlash = "ChargeLvUp";
+    inline std::atomic<bool> g_LocalFlash { false }; /* nog te melden */
     bool LocalRuns(int watched); /* loopt nu, of begon sinds de vorige vraag */
 
     /* Losse effecten van het spel (ELink), ook voor rune_share.cpp. Alleen 1.9.0. */

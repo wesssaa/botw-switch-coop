@@ -8,6 +8,8 @@
 #include "game.hpp"
 #include "leftovers.hpp"
 #include "log_budget.hpp"
+#include "minigame_archery.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
 #include "weapons.hpp"
 
@@ -46,6 +48,7 @@ namespace coop::arrows {
             float m_Prev[3] = {}, m_Move[3] = {}, m_Velocity[3] = {};
             std::uint64_t m_SinceMs = 0, m_SentMs = 0;
             int m_Still = 0;
+            int m_Bomb = BombUnread;                /* bompijl : ontploft, te nat, of nog niet (arrow_rules::BombLook) */
             bool m_Seen = false;
         };
         Track s_Tracks[48];
@@ -92,7 +95,12 @@ namespace coop::arrows {
             return false;
         }
 
+        /* Is er iemand om het aan te melden ? Boogschieten (minigame_archery) volgt onze pijlen ook als we alleen zijn. */
+        bool Partners() { return coop::session::g_Remote.IsActive() || coop::players::Many(); }
+
         void Send(Phase phase, const Track& t, std::uint64_t revision, std::uint64_t now) {
+            if (!Partners())
+                return;
             Msg m;
             m.m_Scope.m_StageRevision = revision;
             m.m_Phase = phase;
@@ -106,14 +114,18 @@ namespace coop::arrows {
         }
 
         void End(Track& t, bool hit, std::uint64_t revision, std::uint64_t now) {
+            /* Natte bompijl : ingeslagen zonder ontploffing (DudImpact). */
+            const bool dud = hit && t.m_Kind == Bomb && t.m_Bomb == BombDud;
+            if (dud)
+                std::memset(t.m_Velocity, 0, sizeof(t.m_Velocity));
             Send(hit ? Impact : Gone, t, revision, now);
             /* Het vuur begint bij de inslag. fire.cpp zag alleen dat de pijl verdween, en dat is pas seconden later. */
-            if (hit && t.m_Kind == Fire)
+            if (hit && t.m_Kind == Fire && Partners())
                 coop::fire::Announce(t.m_Actor, t.m_Prev, revision);
             if (Log())
                 Logging.Log("[botw-coop] pijlen : onze %s nr.%u %s op (%.1f, %.1f, %.1f) na %lu ms", Names[t.m_Kind], t.m_Number,
-                    hit ? "ingeslagen" : "uit het zicht", static_cast<double>(t.m_Prev[0]), static_cast<double>(t.m_Prev[1]),
-                    static_cast<double>(t.m_Prev[2]), now - t.m_SinceMs);
+                    dud ? "ingeslagen, te nat om te ontploffen," : hit ? "ingeslagen" : "uit het zicht", static_cast<double>(t.m_Prev[0]),
+                    static_cast<double>(t.m_Prev[1]), static_cast<double>(t.m_Prev[2]), now - t.m_SinceMs);
             t.m_State = Own::Done;
         }
 
@@ -122,6 +134,9 @@ namespace coop::arrows {
             float pos[3];
             coop::game::GetActorPos(t.m_Actor, pos);
             const float move[3] = { pos[0] - t.m_Prev[0], pos[1] - t.m_Prev[1], pos[2] - t.m_Prev[2] };
+            if (const int look = t.m_Kind == Bomb && t.m_Bomb != BombExploded ? coop::game::GetBombArrowLook(t.m_Actor) : -1; look >= 0)
+                t.m_Bomb = look;
+            const Own was = t.m_State;
             if (t.m_State == Own::Watched) {
                 const float moved = Length(move);
                 if (moved >= 0.05f && Distance(pos, scan.m_Chest) >= BowReach) {
@@ -137,7 +152,10 @@ namespace coop::arrows {
                     if (s_VolleyNow > s_VolleySeen && s_VolleyNow <= MaxVolley)
                         s_VolleySeen = s_VolleyNow;
                 }
-            } else {
+            }
+            if (t.m_State == Own::Flying && coop::minigame_archery::OnArrow(t.m_Kind, t.m_SinceMs, t.m_Prev, pos, now))
+                coop::game::DeleteActor(t.m_Actor);     /* volgend beeld is hij weg, dan melden we hem als ingeslagen */
+            if (was == Own::Flying) {
                 t.m_Still = Length(move) < 0.02f ? t.m_Still + 1 : 0;
                 if (t.m_Still == 1)
                     return;                         /* een beeld stilstand is vaak alleen de klap in het beeld */
@@ -247,7 +265,7 @@ namespace coop::arrows {
             Scan scan { { st.m_Pos[0], st.m_Pos[1] + 1.3f, st.m_Pos[2] }, now };
             for (Track& t : s_Tracks)
                 t.m_Seen = false;
-            coop::game::ForEachListedActor(OnArrow, &scan);
+            coop::game::ForEachNamedActor([](const char* name) { return KindOf(name) >= 0; }, OnArrow, &scan);
             const bool complete = coop::game::ActorListComplete();
             const float ms = s_ScanMs != 0 && now > s_ScanMs ? static_cast<float>(now - s_ScanMs < 200 ? now - s_ScanMs : 200) : 33.0f;
             const bool first = s_ScanMs == 0;
@@ -286,7 +304,7 @@ namespace coop::arrows {
         std::uint64_t s_BlastMs = 0;                /* laatste bompijl van manier 2 */
         /* Manier 2 voor de bompijl : een onzichtbare echte bom met het beeld van de pijl (bombs.cpp). testmaat "pijl variant 2"
            kiest hem met het nummer van de pijl. */
-        bool ByBomb(std::uint32_t kind, std::uint32_t number) { return kind == Bomb && number / 10000 == 2; }
+        bool ByBomb(std::uint32_t kind, std::uint32_t number) { return kind == Bomb && (number & 0xffff) / 10000 == 2; }
 #endif
         constexpr float ShowRadius = 200.0f;
         constexpr int Refused = 100;                /* s_Failures : het spel kent de acteur niet, nooit meer vragen */
@@ -328,7 +346,7 @@ namespace coop::arrows {
         coop::game::ActorHandle s_Handles[MaxCopies]; /* vast geheugen : het spel schrijft erin tot de acteur klaar is */
 
         struct Flight {
-            bool m_Used = false, m_Landing = false, m_Hit = false, m_Blast = false;
+            bool m_Used = false, m_Landing = false, m_Hit = false, m_Blast = false, m_Dud = false;
             int m_HitFrames = 0;
             std::uint32_t m_Kind = 0, m_Number = 0;
             int m_Copy = -1;
@@ -337,7 +355,7 @@ namespace coop::arrows {
         };
         Flight s_Flights[MaxFlights];
         std::uint64_t s_WantMs[KindCount] = {};
-        std::uint32_t s_WantCount[KindCount] = {};
+        std::uint32_t s_WantCount[KindCount] = {}, s_WantRow[KindCount] = {};
         int s_Failures[KindCount] = {};
         std::uint64_t s_RetryAt[KindCount] = {};
 
@@ -423,11 +441,17 @@ namespace coop::arrows {
             if (m.m_Phase == Ready) {
                 if (Distance(m.m_Pos, player) > ShowRadius)
                     return;
+                /* Hebben er twee dezelfde pijl, dan telt wie er het meest per schot heeft. */
+                const bool other = s_WantMs[m.m_Kind] != 0 && now - s_WantMs[m.m_Kind] <= KeepMs && s_WantRow[m.m_Kind] != m.m_Row;
                 s_WantMs[m.m_Kind] = now;
+                if (other && m.m_Number < s_WantCount[m.m_Kind])
+                    return;
                 s_WantCount[m.m_Kind] = m.m_Number;
+                s_WantRow[m.m_Kind] = m.m_Row;
                 return;
             }
-            Flight* f = FindFlight(m.m_Number);
+            const std::uint32_t number = FlightNumber(m.m_Row, m.m_Number);
+            Flight* f = FindFlight(number);
             if (f != nullptr && (f->m_Kind != m.m_Kind || (f->m_Landing && m.m_Phase == Flying))) {
                 EndFlight(*f, now);     /* zijn spel is opnieuw gestart en telt weer vanaf 1 */
                 f = nullptr;
@@ -447,7 +471,7 @@ namespace coop::arrows {
                         return;
                     f->m_Used = true;
                     f->m_Kind = m.m_Kind;
-                    f->m_Number = m.m_Number;
+                    f->m_Number = number;
                     f->m_Path.Start(m.m_Pos, m.m_Velocity, now);
                     if (now - s_WantMs[m.m_Kind] > KeepMs)
                         s_WantCount[m.m_Kind] = 1;
@@ -459,6 +483,7 @@ namespace coop::arrows {
                 EndFlight(*f, now);
             else if (f != nullptr && !f->m_Landing) {
                 f->m_Landing = true;
+                f->m_Dud = DudImpact(m.m_Kind, m.m_Velocity);
                 f->m_HeardMs = now;
                 f->m_Path.Land(m.m_Pos, now);
             }
@@ -607,7 +632,8 @@ namespace coop::arrows {
                 return;     /* even niet in de lijst van het spel : niets op het acteur schrijven */
             float m[12];
             f.m_Path.Matrix(now, m);
-            const bool visible = !f.m_Hit || now - f.m_HitMs < ShowMs[f.m_Kind];
+            const std::uint32_t looks = f.m_Dud ? Normal : f.m_Kind;    /* niet ontploft : slaat in en blijft staan als een gewone pijl */
+            const bool visible = !f.m_Hit || now - f.m_HitMs < ShowMs[looks];
             if (visible)
                 coop::game::SetActorMtx(c.m_Actor, m);
             else
@@ -632,12 +658,12 @@ namespace coop::arrows {
                 /* Een kopie die net gemaakt is, heeft zijn effecten soms nog niet klaar : even opnieuw proberen. */
                 const bool late = now - f.m_HeardMs >= LateMs;
 #ifdef COOP_TEST_KIT
-                if (ByBomb(f.m_Kind, f.m_Number) && !(f.m_Blast = coop::bombs::StartBlast({ m[3], m[7], m[11] }, c.m_Actor)) && !late)
+                if (!f.m_Dud && ByBomb(f.m_Kind, f.m_Number) && !(f.m_Blast = coop::bombs::StartBlast({ m[3], m[7], m[11] }, c.m_Actor)) && !late)
                     return;
 #endif
                 /* Zoals de gloed van de pijl op de boog (weapons.cpp) : op de effectgebruiker van een zichtbare acteur. */
                 if (const auto user = f.m_Blast ? 0 : fx::EffectUser(c.m_Actor); user != 0) {
-                    fx::Create(user, Hits[f.m_Kind][0].m_Name, c.m_Hit[0].m_Visual);
+                    fx::Create(user, Hits[looks][0].m_Name, c.m_Hit[0].m_Visual);
                     if (c.m_Hit[0].m_Visual.m_Effect == 0 && !late)
                         return;
                 }
@@ -648,16 +674,16 @@ namespace coop::arrows {
                 int visual = 0, sound = 0;
                 const float at[12] = { 1, 0, 0, m[3] + m[2] * TipReach, 0, 1, 0, m[7] + m[6] * TipReach, 0, 0, 1, m[11] + m[10] * TipReach };
                 for (int i = 0; i < HitEffects; i++)
-                    if (const Effect& e = Hits[f.m_Kind][i]; e.m_Name != nullptr && !f.m_Blast) {
+                    if (const Effect& e = Hits[looks][i]; e.m_Name != nullptr && !f.m_Blast) {
                         fx::Emit(c.m_Actor, e.m_Name, i == 0 ? fx::Sound : e.m_Part, c.m_Hit[i]);
                         fx::Place(c.m_Hit[i], at);
                         visual += c.m_Hit[i].m_Visual.m_Effect != 0;
                         sound += c.m_Hit[i].m_Sound.m_Effect != 0;
                     }
                 if (Log())
-                    Logging.Log("[botw-coop] pijl van de partner : nr.%u %s slaat in op (%.1f, %.1f, %.1f), %d effect(en), %d geluid(en), eigen ontploffing : %s, %lu ms na de melding",
+                    Logging.Log("[botw-coop] pijl van de partner : nr.%u %s slaat in op (%.1f, %.1f, %.1f), %d effect(en), %d geluid(en), eigen ontploffing : %s%s, %lu ms na de melding",
                         f.m_Number, Names[f.m_Kind], static_cast<double>(m[3]), static_cast<double>(m[7]), static_cast<double>(m[11]), visual, sound,
-                        f.m_Blast ? "ja" : "nee", now - f.m_HeardMs);
+                        f.m_Blast ? "ja" : "nee", f.m_Dud ? ", te nat" : "", now - f.m_HeardMs);
             }
             const std::uint64_t since = now - f.m_HitMs;
             f.m_HitFrames++;
@@ -676,11 +702,13 @@ namespace coop::arrows {
             /* Het licht aan de punt blijft branden zolang de pijl er staat : dat volgt de acteur en is altijd te zien. */
             if (!visible)
                 fx::Stop(c.m_Head);
+            else if (f.m_Dud)
+                fx::Stop(c.m_Head);     /* de lont is uit */
             else if (Heads[f.m_Kind].m_Name != nullptr && !fx::Playing(c.m_Head) && now - c.m_LoopMs >= 100) {
                 c.m_LoopMs = now;
                 fx::Emit(c.m_Actor, Heads[f.m_Kind].m_Name, fx::Visual, c.m_Head);
             }
-            if (since > (ShowMs[f.m_Kind] > EffectMs ? ShowMs[f.m_Kind] : EffectMs))
+            if (since > (ShowMs[looks] > EffectMs ? ShowMs[looks] : EffectMs))
                 EndFlight(f, now);
         }
 
@@ -741,7 +769,7 @@ namespace coop::arrows {
         coop::game::PlayerState st;
         if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
             return;
-        if (coop::session::g_Remote.IsActive())
+        if (Partners() || coop::minigame_archery::Watching())
             WatchOwn(st, stage.m_Revision, now);
         else {
             /* Niemand om het aan te melden. Later telt een pijl van nu niet alsnog als ingeslagen (met een haard erbij). */
@@ -749,7 +777,7 @@ namespace coop::arrows {
                 t = Track {};
             s_BowMs = s_ScanMs = 0;
         }
-        ShowPartner(st.m_Pos, coop::session::g_Remote.ScopeInStage(stage), now);
+        ShowPartner(st.m_Pos, coop::players::WorldScope(stage), now);
     }
 
 }

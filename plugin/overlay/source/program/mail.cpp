@@ -3,6 +3,7 @@
 #include "flags.hpp"
 #include "item_share.hpp"
 #include "mail_table.hpp"
+#include "minigame_guard.hpp"
 #include "saves.hpp"
 #include "transfers.hpp"
 
@@ -90,6 +91,8 @@ namespace coop::mail {
             else if (got != Table<96>::Got::Known)
                 Logging.Log("[botw-coop] post : %016" PRIx64 " binnen%s (%.60s)", id, got == Table<96>::Got::Full ? ", GEEN PLEK" : "", l.m_Text + end);
         }
+        if (coop::minigame_guard::Isolated())
+            return; /* na het terugladen komt het alsnog */
         std::uint64_t after = 0;
         while (auto* slot = s_Table.NextOpen(after)) {
             after = slot->m_Order;

@@ -190,7 +190,7 @@ static class RyujinxOnline
                 log(L.T("Windows Defender vond niets. Uitpakken…", "Windows Defender found nothing. Unpacking…"));
             }
             if (!File.Exists(current) || !RyujinxLocator.IsPortable(current))
-                return Unpack(zip, release.Version, Parents(current));
+                return KeepLocalConfig(current, Unpack(zip, release.Version, Parents(current)), log);
             // In de map van Ryujinx zelf uitpakken: dan is vervangen alleen hernoemen, op dezelfde schijf.
             var fresh = Unpack(zip, release.Version, new[] { Path.GetDirectoryName(Path.GetFullPath(current)) });
             return ReplaceProgram(fresh, current, release.Current, log);
@@ -199,6 +199,24 @@ static class RyujinxOnline
         {
             try { Directory.Delete(dir, true); } catch (Exception) { }
         }
+    }
+
+    /// <summary>
+    /// Staat er een Config.json naast de oude Ryujinx, dan gebruikt die dat bestand in plaats van dat in de gegevensmap. Zonder
+    /// kopie ervan zou de nieuwe Ryujinx met heel andere instellingen beginnen.
+    /// </summary>
+    static string KeepLocalConfig(string current, string fresh, Action<string> log)
+    {
+        if (!File.Exists(current) || fresh == null)
+            return fresh;
+        var own = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(current))!, "Config.json");
+        var next = Path.Combine(Path.GetDirectoryName(fresh)!, "Config.json");
+        if (File.Exists(own) && !File.Exists(next))
+        {
+            File.Copy(own, next);
+            log(L.T("Je instellingen van Ryujinx zijn meegenomen.", "Your Ryujinx settings were carried over."));
+        }
+        return fresh;
     }
 
     static async Task DownloadAsync(Release release, string dest, Action<int> progress)

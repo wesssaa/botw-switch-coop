@@ -156,6 +156,24 @@ namespace coop::players {
             return Find(id, info) ? info.m_Number : 0;
         }
 
+        /* De volgende speler op volgorde van nummer, na `id` en rond ; 0 : niemand. */
+        int Next(int id) const {
+            Info info, now;
+            Find(id, now);
+            int best = 0, first = 0, bestKey = 0, firstKey = 0;
+            const int key = Key(now);
+            for (int i = 0; i < Max; i++) {
+                if (!At(i, info))
+                    continue;
+                const int k = Key(info);
+                if (first == 0 || k < firstKey)
+                    first = info.m_Id, firstKey = k;
+                if (k > key && (best == 0 || k < bestKey))
+                    best = info.m_Id, bestKey = k;
+            }
+            return best != 0 ? best : first;
+        }
+
         /* Verse plek ; stage : alleen in deze scene (nullptr : overal). */
         bool SpotAt(int slot, const char* stage, std::uint64_t now, Spot& out) const {
             Info info;
@@ -168,7 +186,15 @@ namespace coop::players {
             return At(slot, info) && Load(m_Life[slot], out) && out.m_Id == info.m_Id && now - out.m_TimeMs < LifeLifetimeMs;
         }
 
+        /* Het laatst gemelde leven, hoe oud ook : in een laadscherm of menu meldt hij niets. */
+        bool LastLife(int slot, Life& out) const {
+            Info info;
+            return At(slot, info) && Load(m_Life[slot], out) && out.m_Id == info.m_Id;
+        }
+
     private:
+        static int Key(const Info& info) { return info.m_Number * 100000 + info.m_Id; }
+
         template <typename T>
         static bool Load(const SeqValue<T>& value, T& out) {
             for (int attempt = 0; attempt < 8; attempt++)
@@ -239,7 +265,78 @@ namespace coop::players {
 
     inline Table g_Table;
 
+    /* Rij per andere speler voor wat per speler in vakken staat (bommen, ijs, kampvuur) : zo loopt vak 0 van de een niet door
+       vak 0 van de ander. Met een partner is dat altijd dezelfde rij, dus verandert er dan niets. */
+    class Rows {
+    public:
+        /* Netwerkdraad. Rij van deze speler, zo nodig een nieuwe ; -1 : hij staat niet in de tabel. */
+        int Of(int id, bool many, const Table& table) {
+            if (id <= 0)
+                return -1;
+            for (int r = 0; r < Max; r++)
+                if (Owner(r) == id)
+                    return r;
+            if (!many) {
+                Clear();
+                m_Owner[0].store(id, std::memory_order_release);
+                return 0;
+            }
+            Info info;
+            if (!table.Find(id, info))
+                return -1;
+            for (int r = 0; r < Max; r++)
+                if (const int owner = Owner(r); owner == 0 || !table.Find(owner, info)) {
+                    m_Owner[r].store(id, std::memory_order_release);
+                    return r;
+                }
+            return -1;
+        }
+        void Clear() {
+            for (auto& owner : m_Owner)
+                owner.store(0, std::memory_order_release);
+        }
+        /* Elke draad. Verbindingsnummer van wie deze rij is, 0 : van niemand. */
+        int Owner(int row) const { return m_Owner[row].load(std::memory_order_acquire); }
+
+    private:
+        std::atomic<int> m_Owner[Max] {};
+    };
+    inline Rows g_Rows;
+
     /* Met drie of vier spelers staat overal bij wie iets is (nummer), en vragen we aan wie iets moet. */
     inline bool Many() { return g_Table.Count() >= 2; }
+
+    /* Verse plek van een speler in deze scene, ook van wie niet onze maat is. */
+    inline bool PosIn(int id, const char* stage, std::uint64_t now, float (&out)[3]) {
+        Spot spot;
+        for (int i = 0; id > 0 && i < Max; i++)
+            if (g_Table.SpotAt(i, stage, now, spot) && spot.m_Id == id) {
+                std::memcpy(out, spot.m_Pos, sizeof(out));
+                return true;
+            }
+        return false;
+    }
+
+    /* Kleinste verbindingsnummer van de anderen in deze scene : wie van ons iets gezamenlijks leidt (waterrad, klok). Met een
+       partner altijd hij. */
+    inline int LowestHere(int mate, const char* stage, std::uint64_t now) {
+        if (!Many())
+            return mate;
+        Spot spot;
+        int best = 0;
+        for (int i = 0; i < Max; i++)
+            if (g_Table.SpotAt(i, stage, now, spot) && (best == 0 || spot.m_Id < best))
+                best = spot.m_Id;
+        return best;
+    }
+
+    /* Hoeveel anderen een kleiner verbindingsnummer hebben : de volgorde waarin spelers hun eigen vijanden melden. */
+    inline int Before(int id) {
+        Info info;
+        int n = 0;
+        for (int i = 0; i < Max; i++)
+            n += g_Table.At(i, info) && info.m_Id < id;
+        return n;
+    }
 
 }

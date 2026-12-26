@@ -30,15 +30,18 @@ sealed class LoadingWindow : Form
     readonly Image _icon;
     readonly Action<string> _log;
     readonly Stopwatch _clock = Stopwatch.StartNew();
-    readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
+    readonly System.Windows.Forms.Timer _timer = new() { Interval = 30 };
     IntPtr _main;
     float _k, _spot;
-    int _tick;
+    double _looked = -1, _moved;   // seconden: wanneer er voor het laatst gekeken en geschoven is
     bool _front, _aside, _closing;
     LoadingState.Verdict _verdict = LoadingState.Verdict.Show;
     Bitmap _still;   // alles wat niet beweegt
     LoadingState.Steps _stillStep;
     bool _stillSlow;
+    Bitmap _old;     // de vorige stap, die er zacht uit loopt
+    double _oldSince;
+    const double StepFade = 0.25;
 
     /// <summary>Laat het laadvenster zien bij dit spel. Lukt dat niet, dan start het spel gewoon zonder.</summary>
     /// <param name="launcher">Venster van de launcher: tot Ryujinx er is, staat het laadvenster daar middenop.</param>
@@ -129,14 +132,24 @@ sealed class LoadingWindow : Form
     {
         if (_closing)
             return;
-        if (_tick++ % 2 == 0 && !Look())
-            return;
-        Place();
+        var now = _clock.Elapsed.TotalSeconds;
+        if (now - _looked >= 0.1)
+        {
+            _looked = now;
+            if (!Look())
+                return;
+            Place();
+        }
         // Rustig naar het volgende punt schuiven, nooit terug.
         var (from, to) = _state.Stretch;
         var goal = _spot < from ? from : to;
-        _spot += (goal - _spot) * (_spot < from ? 0.08f : 0.0012f);
-        if (Visible)
+        _spot += (goal - _spot) * (1 - MathF.Pow(1 - (_spot < from ? 0.08f : 0.0012f), (float)(now - _moved) / 0.05f));
+        _moved = now;
+        if (!Visible)
+            return;
+        if (_old != null)
+            Invalidate();
+        else
             Invalidate(LoadingArt.Moving(ClientSize, _k));
     }
 
@@ -228,7 +241,19 @@ sealed class LoadingWindow : Form
         _closing = true;
         _timer.Stop();
         Tell($"Laadvenster weg na {_clock.Elapsed.TotalSeconds:0} s: {reason}");
-        Close();
+        // Het spel is er: zacht overlopen. Bij een fout, een vraag of een klik op Verbergen is het venster meteen weg.
+        if (_state.Step != LoadingState.Steps.Done || !Anim.On || !IsHandleCreated || !Visible)
+        {
+            Close();
+            return;
+        }
+        Anim.Run(this, 200, at =>
+        {
+            if (at < 1)
+                Anim.Alpha(Handle, 1 - at);
+            else
+                Close();
+        });
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -251,7 +276,11 @@ sealed class LoadingWindow : Form
         if (_still == null || _still.Size != ClientSize || _stillStep != step || _stillSlow != slow)
         {
             var whole = _still != null;
-            _still?.Dispose();
+            _old?.Dispose();
+            _old = whole && _still.Size == ClientSize && Anim.On ? _still : null;
+            if (_old == null)
+                _still?.Dispose();
+            _oldSince = _clock.Elapsed.TotalSeconds;
             _still = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(_still))
                 LoadingArt.DrawStill(g, ClientSize, _k, step, slow, _icon);
@@ -263,6 +292,22 @@ sealed class LoadingWindow : Form
         e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
         e.Graphics.DrawImage(_still, e.ClipRectangle, e.ClipRectangle, GraphicsUnit.Pixel);
         e.Graphics.CompositingMode = CompositingMode.SourceOver;
+        if (_old != null)
+        {
+            var left = 1 - (float)((_clock.Elapsed.TotalSeconds - _oldSince) / StepFade);
+            if (left > 0)
+            {
+                using var fade = new System.Drawing.Imaging.ImageAttributes();
+                fade.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = left });
+                var c = e.ClipRectangle;
+                e.Graphics.DrawImage(_old, c, c.X, c.Y, c.Width, c.Height, GraphicsUnit.Pixel, fade);
+            }
+            else
+            {
+                _old.Dispose();
+                _old = null;
+            }
+        }
         LoadingArt.DrawMoving(e.Graphics, ClientSize, _k, _spot, (float)_clock.Elapsed.TotalSeconds);
     });
 
@@ -272,6 +317,7 @@ sealed class LoadingWindow : Form
         {
             _timer.Dispose();
             _still?.Dispose();
+            _old?.Dispose();
             _icon?.Dispose();
         }
         base.Dispose(disposing);

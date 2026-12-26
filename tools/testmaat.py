@@ -3,9 +3,16 @@
   follow [D]      vriend loopt mee, D m voor Link
   spiegel DX DZ [G]   vriend doet precies wat Link doet (houding, acties, wapens, kleding, voertuig), DX DZ m ernaast,
                   G graden gedraaid ; zo zie je wat de ander van jou ziet. spiegel uit : stoppen
+  filmpje EVENT [INGANG]  vriend meldt een filmpje (Demo348_1, Demo117_0, "Demo044_0 ClearRemainsWind")
+  vlieg VX VY VZ       (na "at") vriend beweegt zelf door, m/s, en kijkt die kant op ; alleen "vlieg" : stil
+  kijk GRADEN          vriend kijkt vast die kant op : 0 = +z, 90 = +x ; alleen "kijk" : weer naar Link
   houding N [HAND]    vriend neemt stand N aan (nummers : Category in anim_state.hpp), HAND 1 zwaard 2 tweehandig 3 speer 4 boog ;
                   houding 0 = gewoon staan
+  boog OMHOOG [OPZIJ]   vriend houdt een boog in zijn hand en wijst zoveel graden omhoog (min : omlaag) en naar links ; samen met
+                  houding 28 4 (te voet), 28 7 (in de lucht), 24 4 (gehurkt), 8 12 (surfend), 10 5 (paard), 11 5 (motor) ; boog uit : weg
   acties N [N ...]    vriend doet die acties (codes : volgorde van Actions in anim_state.cpp, vanaf 1), elke 2,5 s een
+  kleding N [N N] [los]   vriend trekt pak N aan (hoofd, romp en benen, of drie nummers ; - is niets aan), bv. kleding 5, kleding 20,
+                  kleding 1 5 - ; met los komen de stukken een halve seconde na elkaar. Pakken die er zijn : 1, 5, 9, 20, 98
   naam TEKST | N  andere naam doorgeven ; N 0..5 = Testmaat, lange naam, accenten, emoji ertussen, alleen emoji, Pools en Russisch
   move DX DZ      vaste plek verschuiven (meters)
   at X Y Z        vriend staat op een vaste plek in de wereld
@@ -48,6 +55,7 @@
   pijl X Y Z SOORT [N]    zelfde, naar een plek in de wereld
   pijl variant 1|2        ontploffing van de volgende bompijlen (alleen testbouw) : 1 het effect van de pijl zelf, 2 een onzichtbare
                   echte bom met het beeld van de pijl
+  pijl nat | pijl nat uit   zijn bompijlen zijn te nat en ontploffen niet / wel weer
   pijl klaar SOORT [N]    vriend heeft deze pijl uitgerust (elke 5 s gemeld, zoals een echte speler) : de kopieen liggen dan al
                   klaar en pijl schiet meteen ; pijl klaar niets : stoppen
   fakkel aan [NAAM]   vriend houdt een brandende fakkel vast (of een ander wapen, bv. Weapon_Lsword_001) ; Link een gewone
@@ -57,6 +65,9 @@
   brand X Y Z     het gras op die plek vat bij de vriend vlam ; brand voor = 8 m voor Link
   vuurtje [D]     vriend legt een brandend kampvuur D m (standaard 4) voor Link neer en meldt het elke seconde
   vuurtje uit|aan|weg   zijn kampvuur dooft / brandt weer / is op ; vuurtje stil : niets meer melden (hij laadt : Link neemt het over)
+  tabletbom [D] [kubus]   vriend legt een bom van de tablet D m (standaard 4) voor Link neer ; tabletbom af : laten ontploffen ;
+                  tabletbom weg : opbergen. Elke speler heeft zijn eigen rond en kubus
+  ijspilaar [D] [PLEK]    vriend maakt met Cryonis een pilaar D m (standaard 6) voor Link, PLEK 0..2 ; ijspilaar weg [PLEK]
   vuurtje link aan|uit  de kopie van Links laatste kampvuur ging bij de vriend aan of uit (Links eigen vuur hoort te volgen)
   vlam HASH|vijand [blauw]   dit ding brandt bij de vriend (vijand = de dichtste bij Link) ; vlam uit : gedoofd, vlam stil : niets meer
   speld KLEUR [D] vriend zet een kaartspeld D m (standaard 60) voor Link ; KLEUR 0 rood 1 blauw 2 geel 3 groen 4 paars
@@ -65,6 +76,7 @@
   vijand mee      vriend doet mee : zijn spel kent dezelfde vijanden (nodig voor de regels hieronder)
   vijand sla      vriend raakt de vijand het dichtst bij Link (haalt niets van zijn leven af)
   vijand gezien | gevecht | rustig   wat de vijanden in het spel van de vriend van hem weten
+  vijand leven N  vriend raakt die vijand echt : er is nog N kwart over (0 : verslagen)
   vijand los      vriend doet niet meer mee
   magneet HASH X Y Z   vriend houdt dit voorwerp met Magnesis vast (nummer en plek uit de logregel "raadselobject")
   magneet pak     zelfde, met het voorwerp dat Link het laatst vasthield of stilzette
@@ -77,14 +89,22 @@
                   kracht in stootgetallen van het spel (standaard 2000) en graden omhoog (standaard 20). Vervangt de vorige stoot
   stasis los      eerder loslaten
   klap N          de vriend raakt elke vijand die Link raakt op hetzelfde moment ook, voor N ; klap 0 : stoppen
-  raak SOORT AANVAL [KEER]   de vriend raakt Link (alleen met --friendly-fire 1) : zwaard, pijl, wapen (gegooid) of steen (ook met
+  raak SOORT AANVAL [KEER] [geen|vuur|ijs|stroom] [ZWAARTE 0..2]   de vriend raakt Link (alleen met --friendly-fire 1) : zwaard, pijl, wapen (gegooid) of steen (ook met
                   UIT) ; AANVAL in kwarten hart voor de verdediging, KEER treffers vlak na elkaar (moet er een worden)
+  samen HASH MAX [LEVEN]   de vriend vecht mee tegen een grote baas (Lynel, Hinox, Talus, Molduga, lopende Guardian) ; HASH en MAX
+                  uit de logregel "eigen vijand ... (leven .. van MAX)", LEVEN = wat de zijne nog heeft (standaard MAX)
+  samen sla N     de vriend slaat er N af ; samen versla : zijn laatste klap ; samen weg : hij loopt weg
   baas            de vriend geeft de baas van het Goddelijke Beest waar Link nu in is de laatste klap
   knop vast|los   de vriend gaat op de tijdschakelaar staan die Link het laatst aanzette, of gaat er weer af
+  race ...        vriend speelt een minigame mee of stelt er een voor : race ja, race vraag surf3 ; alles staat bovenaan neprace.py
   send LINE       ruwe regel sturen
   quit
 """
 import hashlib, math, os, socket, sys, threading, time
+try:
+    from neprace import Race
+except ImportError:
+    Race = None     # de launcher heeft alleen testmaat.py : dan zonder minigames
 
 # Poort, of host:poort (echte sessie). Wachtwoord van de sessie in de omgevingsvariabele COOP_PASSWORD (niet in dit bestand).
 HOST, _, PORT = sys.argv[1].rpartition(":")
@@ -95,6 +115,15 @@ NAME = "Testmaat"
 NAMES = (NAME, "Vriend met lange naam", "Zoë Müller ß ÄÖ", "\U0001F525Pro\U0001F525Gamer", "\U0001F525\U0001F451", "Łukasz Юрий")
 T0 = time.time()
 
+# Drie of vier spelers (testgroep.py start er meer naast elkaar) : COOP_TESTSPELER = 2, 3 of 4. Hij komt van een eigen adres, heeft een
+# eigen naam, kleding en plek, volgt alleen de host en zegt bij elke vraag en gift aan wie. Zonder die variabele : gewoon de testmaat.
+PLAYER = int(os.environ.get("COOP_TESTSPELER", "0"))
+if PLAYER:
+    NAME = {2: "Rood", 3: "Groen", 4: "Geel"}[PLAYER]
+BODY = {"MTX", "HP", "GEAR", "WPN", "ACT", "KAGO", "VEH", "HORS", "VPRK", "HPRK", "HPR2", "BOMB", "CAMP", "ICE"}  # gaan over een speler zelf
+host = None         # verbinding van P1
+asked = {}          # TPQ, GIVE -> wie dat het laatst aan ons vroeg
+
 
 def log(*a):
     print(f"{time.time() - T0:7.1f}s", *a, flush=True)
@@ -102,7 +131,7 @@ def log(*a):
 
 class Conn:
     def __init__(self):
-        self.s = socket.create_connection((HOST, PORT), timeout=10)
+        self.s = socket.create_connection((HOST, PORT), timeout=10, source_address=(f"127.0.0.{PLAYER}", 0) if PLAYER else None)
         self.buf = b""
         self.lines = []
         self.lock = threading.Lock()
@@ -113,6 +142,9 @@ class Conn:
         self.send("AUTH " + (hashlib.sha256((challenge + PASSWORD).encode("utf-8")).hexdigest() if PASSWORD else "0"))
         self.send("NICK " + NAME.encode().hex())
         self.send("CAP RSUM 1")  # de richtingspijl van Stasis
+        if PLAYER:
+            self.send("CAP ROST 1")
+            self.send("CAP POPS 2")
         self.s.settimeout(None)
         self.alive = True
         threading.Thread(target=self.reader, daemon=True).start()
@@ -137,6 +169,8 @@ class Conn:
             log("verbinding weg", e)
 
     def send(self, text):
+        if PLAYER:
+            text = "\n".join(addressed(line) for line in text.split("\n"))
         self.s.sendall((text + "\n").encode("utf-8"))
 
     def drain(self):
@@ -152,17 +186,57 @@ class Conn:
             pass
 
 
+def addressed(line):
+    """Met meer spelers hoort bij een vraag, gift of treffer aan wie : antwoorden naar wie het vroeg, de rest naar de host."""
+    verb = line.split(" ", 1)[0]
+    if verb == "GIVD":
+        return f"{line} {line.split()[2]}"
+    to = asked.get({"TPR": "TPQ", "GIVR": "GIVE"}.get(verb)) or host
+    return f"{line} {to}" if to and verb in ("TPQ", "TPR", "GIVE", "GIVR", "PVP", "PVPE") else line
+
+
+def for_host(line):
+    """Regel van de server zoals de testmaat hem kent : van iemands lijf telt alleen de host, ook als die niet onze maat is."""
+    global host
+    p = line.split()
+    if p[:1] == ["SEAT"] and len(p) >= 3:
+        if p[2] == "1":
+            host = p[1]
+        if p[1] == str(conn.pid):
+            log("is P" + p[2])
+        return None
+    if p[:1] == ["POP"]:
+        line, p = line[4:], p[1:]
+    if p and p[0] in BODY and p[1] != host:
+        return None
+    if p and p[0] in ("TPQ", "GIVE"):
+        asked[p[0]] = p[1]
+    elif p and (p[0] in ("SAVED", "GIVF", "MPIN") or p[0] == "RCLK" and p[2] != "0"):
+        log("ontvangen:", line)
+    return line
+
+
 conn = Conn()
 log("verbonden als speler", conn.pid)
+race = Race(lambda line: conn is not None and conn.send(line), log, PLAYER or 2) if Race else None
+race_act = None
 mtx = None
 stage = "MainField"
 mode = "spawn"  # staat meteen 4 m voor Link, op de grond
-dist = 4.0
+dist = {3: 6.0, 4: 8.0}.get(PLAYER, 4.0)
 fixed = None
 hp = (160, 160)  # 40 harten
 DEF = 30          # wapenrusting (Soldatenset): elke treffer 30 kwart minder, minstens 4
 import zlib
-GEAR = " ".join(f"{zlib.crc32(n.encode()):08x}" for n in ("Armor_005_Head", "Armor_005_Upper", "Armor_005_Lower"))
+PARTS = ("Head", "Upper", "Lower")
+gear_queue = []  # "kleding ... los" : (tijd, plek, waarde)
+
+
+def gear_value(part, number):
+    return "00000000" if number == "-" else f"{zlib.crc32(f'Armor_{int(number):03}_{part}'.encode()):08x}"
+
+
+GEAR = " ".join(f"{zlib.crc32(f'Armor_{ {3: 1, 4: 98}.get(PLAYER, 5):03}_{part}'.encode()):08x}" for part in ("Head", "Upper", "Lower"))
 down_until = 0
 ys = []          # (tijd, hoogte van Link) van de laatste halve seconde
 ground = [None]  # geschatte grondhoogte bij de vriend
@@ -206,6 +280,8 @@ if CMD:
 
 # Soorten van PVP (plugin pvp_rules.hpp) en wat Link doet als hij geraakt is (codes van anim_state.cpp).
 HITS = {"zwaard": 1, "pijl": 2, "wapen": 3, "steen": 4}
+ELEMENTS = {"geen": 0, "vuur": 1, "ijs": 2, "stroom": 3}
+ELEMENT_NAMES = {str(v): k for k, v in ELEMENTS.items()}
 HIT_NAMES = {str(v): k for k, v in HITS.items()}
 REACTIONS = {"11": "pareert", "12": "schrikt van een lichte klap", "13": "wankelt van een klap", "14": "gaat neer", "15": "is dood",
              "16": "staat op", "17": "vangt een klap op met zijn schild"}
@@ -295,6 +371,13 @@ class Enemies:
             self.on = word == "mee"
             for e in self.known.values():
                 e["sent"] = 0
+        elif word.isdigit():
+            h = self.near_link()
+            if h is None:
+                log("geen vijand bekend")
+                return
+            conn.send(f"LIFE {h} {word}")
+            log("vriend raakt vijand", h, "leven nu", word)
         elif word == "sla":
             h = self.near_link()
             if h is None or not self.on:
@@ -351,7 +434,56 @@ class Enemies:
                 self.play(h, "BattleWait")
 
 
+class BossFight:
+    """Grote baas waar de vriend ook tegen vecht (plugin encounters.cpp : OnSoloEnemy). De server telt de schade."""
+
+    def __init__(self):
+        self.hash, self.life, self.max, self.attempt, self.sent = None, 0, 0, 0, 0.0
+
+    def line(self, p):
+        if self.hash is None or len(p) < 4 or p[2].lower() != self.hash:
+            return
+        if p[0] == "ENCON":
+            self.attempt, self.life = int(p[3]), min(self.life, int(p[4]))
+            log(f"samen met Link tegen {self.hash}, poging {self.attempt}, leven {self.life}")
+        elif p[0] == "ENCOFF":
+            self.attempt = 0
+            log(f"niet meer samen tegen {self.hash}, leven bij de vriend {self.life}")
+        elif p[0] == "ENCD":
+            self.life = max(0, self.life - int(p[4]))
+            log(f"J{p[1]} slaat {p[4]} : leven bij de vriend {self.life}" + (", VERSLAGEN" if self.life == 0 else ""))
+            if self.life == 0:
+                self.hash = None
+
+    def command(self, a):
+        if a[:1] == ["sla"] and len(a) > 1 or a[:1] == ["versla"]:
+            if self.hash is None or not self.attempt:
+                log("de vriend vecht nog niet samen met Link (samen HASH MAX, en Link moet hem ook raken)")
+                return
+            damage = self.max if a[0] == "versla" else min(int(a[1]), self.life - 1)
+            conn.send(f"ENSD {self.hash} {self.attempt} {damage} {stage}")
+            self.life = max(0, self.life - damage)
+            log(f"vriend slaat {damage}, leven {self.life}")
+            if self.life == 0:
+                self.hash = None
+        elif a[:1] == ["weg"]:
+            if self.hash is not None:
+                conn.send(f"ENS {self.hash} 0 0 {stage}")
+            self.hash, self.attempt = None, 0
+        elif len(a) >= 2:
+            conn.send("CAP SOLO 1")
+            self.hash, self.max, self.attempt, self.sent = f"{int(a[0], 16):08x}", int(a[1]), 0, 0.0
+            self.life = int(a[2]) if len(a) > 2 else self.max
+            log(f"vriend vecht tegen {self.hash}, leven {self.life} van {self.max}")
+
+    def step(self):
+        if self.hash is not None and time.time() - self.sent >= 1:
+            self.sent = time.time()
+            conn.send(f"ENS {self.hash} {self.life} {self.max} {stage}")
+
+
 enemies = Enemies()
+boss_fight = BossFight()
 both_hit = 0       # klap N
 button = None      # laatste tijdschakelaar van Link (PULSE)
 button_held = False
@@ -404,6 +536,7 @@ ARROW_NAMES = ("NormalArrow", "FireArrow", "IceArrow", "ElectricArrow", "BombArr
 ARROW_V = 50.0      # m/s
 arrows = []         # vluchten van de vriend : [nr, soort, van, naar, begintijd, ingeslagen]
 arrow_nr = 0
+arrow_wet = False   # pijl nat : bompijlen ontploffen niet (Impact met snelheid 0)
 arrow_variant = 1   # pijl variant : zit in het nummer van de pijl (plugin arrows.cpp, ByBomb)
 arrow_ready = {}    # soort -> tijd tot wanneer de kopieen bij Link nog klaarstaan
 arrow_worn = None   # pijl klaar : [soort, aantal, laatst gemeld]
@@ -440,7 +573,8 @@ def arrow_step(now):
         if done < 0:
             continue
         spot = b if done >= far else tuple(p + w * done for p, w in zip(a, way))
-        lines.append(arrow_line(2 if done >= far else 1, kind, nr, spot, [w * ARROW_V for w in way]))
+        dud = arrow_wet and kind == ARROWS["bom"] and done >= far
+        lines.append(arrow_line(2 if done >= far else 1, kind, nr, spot, [0 if dud else w * ARROW_V for w in way]))
         if done >= far:
             arrows.remove(shot)
             log(f"pijl nr.{nr} van de vriend ingeslagen op", [round(v, 1) for v in b])
@@ -465,6 +599,21 @@ link_camp = None   # laatste CAMP van Link : (speler, plek, nummer)
 blaze = None       # wat bij de vriend brandt : [HashId, 1 of 2, volgende melding]
 
 
+tablet = {}         # bommen en pilaren van de vriend : (BOMB of ICE, plek) -> [nummer, soort of staat, plek, ontploft, tot wanneer]
+tablet_nr = 0
+tablet_at = 0.0
+
+
+def tablet_lines(now):
+    """Bommen en ijspilaren, 10 keer per seconde zoals een echte speler ; weg wordt nog 2 s gemeld."""
+    for (verb, slot), t in list(tablet.items()):
+        if now > t[4]:
+            del tablet[verb, slot]
+            continue
+        place = "1 0 0 {:.2f} 0 1 0 {:.2f} 0 0 1 {:.2f}".format(*t[2])
+        yield f"BOMB {slot} {t[1]} {t[0]} {place} {t[3]} {stage}" if verb == "BOMB" else f"ICE {slot} {t[0]} {t[1]} {place} {stage}"
+
+
 def fire_step(now):
     """Kampvuur (CAMP) elke seconde en brand (OFIR) elke 2 s, zoals een echte speler."""
     lines = []
@@ -480,8 +629,22 @@ def fire_step(now):
 MIRRORED = ("ACT", "WPN", "GEAR", "VEH", "HORS")  # zonder spelernummer terug te sturen
 mirror = None  # (dx, dz, graden)
 pose_nr = 0  # "houding"
+bow_aim = None  # "boog" : (graden omhoog, graden naar links)
+fly = None   # "vlieg" : snelheid in m/s
+fly_at = 0.0
+look = None  # "kijk" : vaste kijkrichting in graden
 act_queue, act_next = [], 0.0  # "acties"
 worn = {}  # plek -> laatste stand van wat Link draagt ("dragen" schrijft ze op)
+
+
+def bow_line(up, left):
+    """Boog in zijn linkerhand (houding van Bow_Attack_Charge, beeld 17), om zijn heup gekanteld en gedraaid."""
+    rows = ((0.066, -0.698, -0.713, -0.281), (-0.121, -0.715, 0.689, 1.351 - 0.854), (-0.990, 0.041, -0.131, 0.665))
+    p, y = -math.radians(up), math.radians(left)
+    bent = (rows[0], [math.cos(p) * a - math.sin(p) * b for a, b in zip(rows[1], rows[2])], [math.sin(p) * a + math.cos(p) * b for a, b in zip(rows[1], rows[2])])
+    out = ([math.cos(y) * a + math.sin(y) * b for a, b in zip(bent[0], bent[2])], bent[1], [math.cos(y) * b - math.sin(y) * a for a, b in zip(bent[0], bent[2])])
+    out[1][3] += 0.854
+    return f"WPN 1 {zlib.crc32(b'Weapon_Bow_001'):08x} " + " ".join(f"{v:.3f}" for r in out for v in r) + " 1"
 
 
 def mirror_line(p):
@@ -500,10 +663,53 @@ def mirror_line(p):
     return "MTX " + " ".join(f"{v:.4f}" for v in out) + " " + " ".join(p[14:])
 
 
+steer = None
+
+
+def steer_step(s):
+    """stuur X,Z X,Z ... : Link rijdt zelf langs deze punten (schildbaan) ; elke 1,2 s ZL, zodat de camera achter hem staat. stuur uit : stoppen"""
+    t = time.time()
+    if mtx is None or t - s["at"] < 0.12:
+        return
+    s["at"] = t
+    x, z, fx, fz = mtx[3], mtx[11], mtx[2], mtx[10]
+    n, gates = s["n"], s["gates"]
+    while n < len(gates):
+        before = gates[n - 1] if n else (x - fx, z - fz)
+        dx, dz = gates[n][0] - before[0], gates[n][1] - before[1]
+        if (gates[n][0] - x) * dx + (gates[n][1] - z) * dz > 8 * (math.hypot(dx, dz) or 1):
+            break
+        n += 1
+    if n != s["n"]:
+        log(f"stuur : langs punt {n}, op ({x:.0f}, {mtx[7]:.0f}, {z:.0f})")
+        s["n"] = n
+    tap = t - s["tap"]
+    if tap > 1.2:
+        s["tap"], tap = t, 0.0
+    if tap < 0.35 or s["cam"] is None:
+        fl = math.hypot(fx, fz) or 1.0
+        s["cam"] = (fx / fl, fz / fl)
+    cx, cz = s["cam"]
+    gx, gz = gates[min(n, len(gates) - 1)]
+    dx, dz = gx - x, gz - z
+    d = math.hypot(dx, dz) or 1.0
+    conn.send(f"PAD 0 {'100' if tap < 0.35 else '0'} {int(32000 * (-dx * cz + dz * cx) / d)} {int(32000 * (dx * cx + dz * cz) / d)} 500")
+
+
 while True:
     if conn is not None:
         for l in conn.drain():
+            if PLAYER and (l := for_host(l)) is None:
+                continue
             p = l.split()
+            if not race and p and p[0] == "MGHIT":
+                log("ontvangen:", l)
+                continue
+            if race and p and p[0] in ("MGAME", "MGO", "MGHIT"):
+                race.line(p, conn.pid)
+                if p[0] == "MGHIT":
+                    log("ontvangen:", l)
+                continue
             if p and p[0] == "WPN" and len(p) >= 16:
                 worn[p[2]] = p[3:]
             if mirror and p and (echo := mirror_line(p)):
@@ -511,11 +717,13 @@ while True:
             if p and p[0] == "DENY":
                 stop("de server weigert het wachtwoord")
             if p and p[0] == "FULL":
-                stop("de server is vol : er spelen al twee mensen mee")
+                stop("de server is vol")
             if p and p[0] == "REFUSE":
                 stop("de server weigert deze versie")
             if p and p[0] in ("EMTX", "EOWN"):
                 enemies.line(p)
+            if p and p[0] in ("ENCON", "ENCOFF", "ENCD"):
+                boss_fight.line(p)
             if p and p[0] == "CAMP" and len(p) >= 9:
                 if link_camp != (p[1], p[2], p[3]):
                     log("kampvuur van Link :", l)
@@ -541,7 +749,8 @@ while True:
                     link_arrows[nr] = time.time()
                     log(f"Link schiet {name} nr.{nr} vanaf", spot, f"{math.hypot(*(float(v) for v in p[8:11])):.0f} m/s")
                 elif p[2] in "23":
-                    log(f"{name} nr.{nr} {'ingeslagen' if p[2] == '2' else 'uit het zicht'} op", spot,
+                    dud = p[2] == "2" and p[3] == "4" and not any(float(v) for v in p[8:11])
+                    log(f"{name} nr.{nr} {'ingeslagen' if p[2] == '2' else 'uit het zicht'}{' zonder ontploffing' if dud else ''} op", spot,
                         f"na {time.time() - link_arrows.pop(nr, time.time()):.2f} s")
                 continue
             if p and p[0] == "RSUM" and len(p) >= 10:
@@ -631,6 +840,8 @@ while True:
                 clock = (float(p[2]), int(float(p[3])), p[4])
             elif p and p[0] == "MOON":
                 log("server over de bloedmaan :", " ".join(p), "(1 rode dag, 2 je mist er een)")
+            elif p and p[0] == "RUPT" and len(p) >= 2:
+                log("gedeeld geld:", p[1])
             elif p and p[0] in ("SKY", "SKYN"):
                 log("server over het weer :", " ".join(p)[:40])
             elif p and p[0] == "LIFE" and map_enemy and len(p) >= 4 and p[2] == map_enemy[0]:
@@ -645,6 +856,8 @@ while True:
                 log("Link", "groet" if p[-1] == "80" else "reikt iets aan of neemt het aan")
             elif p and p[0] == "ACT" and p[-1] in REACTIONS:
                 log("Link", REACTIONS[p[-1]])
+            elif p and p[0] == "PVPE" and len(p) >= 4:
+                log("treffer van Link: element", ELEMENT_NAMES.get(p[2], p[2]), "zwaarte", p[3], "(0 licht, 1 middel, 2 neer)")
             elif p and p[0] == "PVP" and len(p) >= 4:
                 log("treffer van Link:", HIT_NAMES.get(p[2], p[2]), "aanval", p[3])
                 # Een echte speler stuurt zijn eigen geraakt-reactie (ACT) ; de plugin van Link speelt de reactie op
@@ -714,10 +927,26 @@ while True:
             if conn is not None:
                 conn.send(f"ACT {240 + (int(a[2]) if len(a) > 2 else 0)}")
             log("houding:", pose_nr)
+        elif a[0] == "boog" and len(a) >= 2:
+            bow_aim = None if a[1] == "uit" else (float(a[1]), float(a[2]) if len(a) > 2 else 0.0)
+            if conn is not None:
+                conn.send(bow_line(*bow_aim) if bow_aim else "WPN 1 0 0 0 0 0 0 0 0 0 0 0 0 0")
+            log("boog:", bow_aim)
+        elif a[0] == "kleding" and len(a) >= 2:
+            numbers = [v for v in a[1:] if v != "los"]
+            numbers = numbers if len(numbers) == 3 else numbers[:1] * 3
+            gear_queue = [(time.time() + (0.5 * k if "los" in a else 0.0), k, gear_value(PARTS[k], n)) for k, n in enumerate(numbers)]
+            log("kleding:", *numbers)
         elif a[0] == "acties":
             act_queue = [int(v) for v in a[1:]]
         elif a[0] == "move" and fixed is not None:
             fixed = (fixed[0] + float(a[1]), fixed[1], fixed[2] + float(a[2]))
+        elif a[0] == "vlieg":
+            fly = tuple(float(v) for v in a[1:4]) if len(a) >= 4 else None
+            fly_at = time.time()
+            log("vlieg:", fly)
+        elif a[0] == "kijk":
+            look = float(a[1]) if len(a) >= 2 else None
         elif a[0] == "turn" and len(a) >= 2:
             globals()["turn"] = float(a[1])
         elif a[0] == "hide":
@@ -730,7 +959,11 @@ while True:
             conn.send("CAP LIFE 1")
         elif a[0] == "raak" and len(a) >= 3 and a[1] in HITS and conn is not None:
             for _ in range(int(a[3]) if len(a) > 3 else 1):
+                if len(a) > 4:
+                    conn.send(f"PVPE {ELEMENTS[a[4]]} {int(a[5]) if len(a) > 5 else 0}")
                 conn.send(f"PVP {HITS[a[1]]} {int(a[2])}")
+        elif a[0] == "samen" and conn is not None:
+            boss_fight.command(a[1:])
         elif a[0] == "baas" and conn is not None:
             boss = BOSSES.get(stage.rpartition("/")[2])
             if boss is None:
@@ -783,6 +1016,9 @@ while True:
             log("nog eens:", last_give)
         elif a[0] == "krijg" and len(a) >= 2 and a[1] in ("ja", "nee", "stil"):
             give_answer = a[1]
+        elif a[0] == "filmpje" and len(a) >= 2 and conn is not None:
+            conn.send(f"DEMO {a[1]} {a[2] if len(a) > 2 else a[1]}")
+            log("vriend begint filmpje", *a[1:])
         elif a[0] == "tpa" and len(a) >= 2 and conn is not None:
             if a[1] in ("hier", "naar"):
                 tpa_open = 2 if a[1] == "hier" else 1
@@ -937,6 +1173,9 @@ while True:
             if len(a) > 2 and a[2] in ARROWS:
                 arrow_worn = [ARROWS[a[2]], min(5, max(1, int(a[3]))) if len(a) > 3 and a[3].isdigit() else 1, 0.0]
             log("pijl die de vriend klaar heeft:", ARROW_NAMES[arrow_worn[0]] if arrow_worn else "geen")
+        elif a[:2] == ["pijl", "nat"]:
+            arrow_wet = a[2:] != ["uit"]
+            log("bompijlen van de vriend:", "te nat, geen ontploffing" if arrow_wet else "ontploffen")
         elif a[:2] == ["pijl", "variant"]:
             if len(a) > 2 and a[2] in ("1", "2"):
                 arrow_variant = int(a[2])
@@ -962,6 +1201,30 @@ while True:
                 arrow_nr = arrow_nr % 9999 + 1
                 arrows.append((arrow_variant * 10000 + arrow_nr, kind, bow, goal, now + wait))
             log(f"vriend schiet over {wait} s {count}x {ARROW_NAMES[kind]} naar", [round(v, 1) for v in target])
+        elif a[0] in ("tabletbom", "ijspilaar") and conn is not None and mtx is not None:
+            verb = "BOMB" if a[0] == "tabletbom" else "ICE"
+            if a[1:2] in (["af"], ["weg"]):
+                for (kind, slot), item in tablet.items():
+                    if kind != verb or verb == "ICE" and a[2:] and str(slot) != a[2]:
+                        continue
+                    if a[1] == "af":
+                        item[3], item[4] = 1, time.time() + 4
+                    else:
+                        item[1], item[4] = 0, time.time() + 2
+                continue
+            cube = verb == "BOMB" and a[-1] == "kubus"
+            words = a[1:-1] if cube else a[1:]
+            try:
+                far = float(words[0]) if words else 4 if verb == "BOMB" else 6
+                slot = int(cube) if verb == "BOMB" else int(words[1]) if len(words) > 1 else 0
+                assert 0 <= slot <= 2
+            except (ValueError, AssertionError):
+                log("tabletbom [D] [kubus] | af | weg ; ijspilaar [D] [0..2] | weg [0..2]")
+                continue
+            fl = math.hypot(mtx[2], mtx[10]) or 1.0
+            tablet_nr += 1
+            tablet[verb, slot] = [tablet_nr, (3 if cube else 1) if verb == "BOMB" else 1,
+                                  (mtx[3] + mtx[2] / fl * far, mtx[7] + (0.5 if verb == "BOMB" else 0), mtx[11] + mtx[10] / fl * far), 0, math.inf]
         elif a[0] == "vuurtje" and conn is not None:
             word = a[1] if len(a) > 1 else "4"
             if word == "link":
@@ -1032,7 +1295,14 @@ while True:
             conn.send(line)
             log(line)
         elif a[0] == "vijand" and conn is not None:
-            enemies.command(a[1] if len(a) > 1 else "")
+            enemies.command(a[2] if a[1:2] == ["leven"] and len(a) > 2 else a[1] if len(a) > 1 else "")
+        elif a[0] == "race" and race and conn is not None:
+            try:
+                race.command(a[1:])
+            except ValueError:
+                log("ongeldig commando:", c.strip())
+        elif a[0] == "stuur":
+            steer = None if len(a) < 3 else {"gates": [tuple(float(v) for v in g.split(",")) for g in a[1:]], "at": 0.0, "cam": None, "tap": 0.0, "n": 0}
         elif a[0] == "send" and conn is not None:
             conn.send(c.strip()[5:])
         elif a[0] == "pos":
@@ -1057,6 +1327,13 @@ while True:
             if not mirror:
                 conn.send(f"GEAR {GEAR}")
             last_hp = now
+        if gear_queue and now >= gear_queue[0][0]:
+            pieces = GEAR.split()
+            while gear_queue and now >= gear_queue[0][0]:
+                _, k, value = gear_queue.pop(0)
+                pieces[k] = value
+            GEAR = " ".join(pieces)
+            conn.send(f"GEAR {GEAR}")
         if act_queue and now >= act_next:
             log("actie", act_queue[0])
             conn.send(f"ACT {act_queue.pop(0)}")
@@ -1075,6 +1352,10 @@ while True:
         if arrow_worn and now - arrow_worn[2] >= 5 and fixed is not None:
             arrow_worn[2] = now
             conn.send(arrow_line(0, arrow_worn[0], arrow_worn[1], fixed))
+        if tablet and now - tablet_at >= 0.1:
+            tablet_at = now
+            for line in tablet_lines(now):
+                conn.send(line)
         for line in arrow_step(now) + fire_step(now):
             conn.send(line)
         if torch and now - torch[2] >= 0.4:  # de plugin rekent vuur na 1,5 s stilte als uit
@@ -1107,7 +1388,16 @@ while True:
                     conn.send(f"{head} {one} 0 0 {px:.2f} 0 {one} 0 {py:.2f} 0 0 {one} {pz:.2f} {stage}")
                     if spot is None:
                         del parked[kind]
-        if mode in ("spawn", "follow", "at"):
+        racing = race and race.step()
+        if racing:
+            (px, py, pz), yaw, pose = racing
+            pose, hand = (pose + " 0").split()[:2]
+            if race_act != hand:
+                race_act = hand
+                conn.send(f"ACT {240 + int(hand)}")
+            ux, uz = math.sin(yaw), math.cos(yaw)
+            conn.send(f"MTX {uz:.4f} 0 {ux:.4f} {px:.2f} 0 1 0 {py:.2f} {-ux:.4f} 0 {uz:.4f} {pz:.2f} {pose} MainField")
+        elif mode in ("spawn", "follow", "at"):
             x, y, z = mtx[3], mtx[7], mtx[11]
             fx, fz = mtx[2], mtx[10]
             fl = math.hypot(fx, fz) or 1.0
@@ -1116,6 +1406,9 @@ while True:
                 fixed = (x + fx * dist, y, z + fz * dist)
                 if mode == "spawn":
                     log("vriend staat op", fixed)
+            if fly and mode == "at":
+                gone, fly_at = min(time.time() - fly_at, 0.5), time.time()
+                fixed = tuple(p + v * gone for p, v in zip(fixed, fly))
             px, py, pz = fixed
             # Grondhoogte schatten : de vriend weet niet waar de grond is. Link staat op de grond als zijn hoogte een
             # halve seconde bijna gelijk blijft (geen sprong) ; dan zakt/stijgt de vriend langzaam naar die hoogte als
@@ -1135,10 +1428,17 @@ while True:
             if globals().get("turn", 0):  # "turn GRADEN" : extra draaiing (richting van de geraakt-reactie testen)
                 a = math.radians(globals()["turn"])
                 ux, uz = ux * math.cos(a) + uz * math.sin(a), -ux * math.sin(a) + uz * math.cos(a)
+            if fly and mode == "at" and (fly[0] or fly[2]):
+                ux, uz = fly[0] / math.hypot(fly[0], fly[2]), fly[2] / math.hypot(fly[0], fly[2])
+            elif look is not None:
+                ux, uz = math.sin(math.radians(look)), math.cos(math.radians(look))
             if not mirror:
               conn.send(f"MTX {uz:.4f} 0 {ux:.4f} {px:.2f} 0 1 0 {py:.2f} {-ux:.4f} 0 {uz:.4f} {pz:.2f} "
                       f"{MAGNE_ANIM if rune and rune[0] == 1 else pose_nr} {stage}")
+        if steer:
+            steer_step(steer)
         enemies.step()
+        boss_fight.step()
         if moon and time.time() - moon[2] >= 1:
             moon_line()
         if weather and not moon and time.time() - weather[1] >= 1:

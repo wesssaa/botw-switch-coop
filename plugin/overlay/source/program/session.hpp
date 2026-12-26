@@ -280,6 +280,9 @@ namespace coop::session {
 
     inline RemotePlayer g_Remote;
 
+    /* Speldraad -> netwerkdraad : deze speler moet onze maat zijn (we teleporteren naar hem), 0 : maakt niet uit. */
+    inline std::atomic<int> g_WantMate { 0 };
+
     /* Huidige interpolatievertraging, voor de regel "net tempo". */
     inline std::atomic<float> g_InterpDelayMs { 0.0f };
 

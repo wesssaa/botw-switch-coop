@@ -4,6 +4,7 @@
 #include "game.hpp"
 #include "host_wait.hpp"
 #include "pvp.hpp"
+#include "test_switch.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -31,6 +32,15 @@
  *   richting-functies de bewaarde velden +0x90 (plek), +0x9c (richting), +0xa8 (raakrichting), +0xb4 (stoot).
  *   De richting is de reisrichting van de klap (aanvaller -> slachtoffer) ; zonder aanvaller neemt het spel de
  *   negatieve kijkrichting, dus « van voren ».
+ *
+ * Schild van Daruk (26-12-2026, nagekeken in de disassembly) : +0x1cd4 = ladingen (1 tot 3), +0x1e04 = tijd tot hij weer werkt ;
+ * main+0xcd9428 noemt hem alleen actief als die tijd 0 is. main+0xcddf48 haalt een lading weg, met het barsteffect, en start bij de
+ * laatste de hersteltijd. De AI roept dat alleen aan bij een klap die hij zelf zag (main+0xcaab64), dus niet bij de onze : in de
+ * speltest ving Daruk acht klappen achter elkaar op zonder dat er een lading af ging.
+ *
+ * Vuur, ijs en stroom (25-12-2026, nagekeken in de disassembly) lopen niet via de reactiecode. De speler heeft daarvoor een eigen
+ * object op actor+0x2550 (ctor main+0xcc3eec, vtable main+0x1cd76e0). Vtable-plek 12 (main+0xcc41f4) begint een toestand en plek 13
+ * beeindigt hem ; de AI van Link leest de bits op +0x08 en kiest dan zelf 凍る (bevroren) of 痺れる (schok : wapen valt).
  */
 namespace coop::player_damage {
 
@@ -54,10 +64,21 @@ namespace coop::player_damage {
         constexpr std::uintptr_t Dm_Size = 0x2f0;
 
         constexpr int EventForwarded = 9;
+
+        constexpr std::uintptr_t Actor_Status = 0x2550;
+        constexpr std::uintptr_t StatusVtable = 0x1cd76e0, StatusStart = 0xcc41f4;
+        constexpr std::uintptr_t St_Running = 0x08; /* bit n : toestand n loopt (2 brandt, 3 bevroren, 4 schok) */
+        constexpr std::uintptr_t St_Recent = 0xc0;  /* bit n : net gehad, of bestand (het spel wist hem zelf ; ijs na 5 s) */
+        constexpr std::uintptr_t St_Factor = 0xcc;  /* gevoeligheid voor vuur, ijs en stroom ; 0 : bestand door kleding of drankje */
+        constexpr std::uintptr_t St_Immune = 0x138; /* bit 0 vuur, 1 ijs, 2 stroom */
+        constexpr std::uintptr_t St_Size = 0x14c;
+        constexpr std::uintptr_t Daruk_Charges = 0x1cd4, Daruk_Wait = 0x1e04, Daruk_WaitFull = 0x1e08, Daruk_Rate = 0x1e0c;
+        constexpr std::uintptr_t DarukUse = 0xcddf48;
         /* Reactiecodes (namen uit main+0xb8e208) : 通常ダメージ 0xf, 中ダメージ 0x11, 大ダメージ 0x15. */
         constexpr int ReactLight = 0xf;
         constexpr int ReactMedium = 0x11;
         constexpr int ReactHeavy = 0x15;
+        constexpr int ReactNone = 1;     /* 完全無反応 : bevriezen of een schok is de reactie */
 
         using AddDamageFn = bool (*)(std::uintptr_t, int, int, int, int, int, int, int);
 
@@ -72,6 +93,7 @@ namespace coop::player_damage {
             int m_Damage = 0;
             int m_Reaction = 0;
             int m_Kind = 0;
+            int m_Element = 0;
             std::uint64_t m_Ms = 0;
             float m_Pos[3] = { 0, 0, 0 };
             float m_Dir[3] = { 0, 0, 0 };
@@ -87,12 +109,20 @@ namespace coop::player_damage {
             int m_Damage = 0;
         };
 
+        /* Daruk ving onze klap op : haalde het spel er een lading voor weg ? */
+        struct Charge {
+            int m_Calcs = 0;     /* zoveel beurten krijgt het spel nog ; 0 = niets na te kijken */
+            std::uintptr_t m_Actor = 0;
+            int m_Before = 0;
+        };
+
         /* Zo lang mag de haak zwijgen (trage beelden) voor we zeggen dat het spel stilstaat. */
         constexpr std::uint64_t RunningMs = 500;
 
         std::atomic<bool> s_Lock { false };
         Pending s_Pending;
         Check s_Check;
+        Charge s_Charge;
 
         std::atomic<bool> s_Installed { false };
         std::atomic<std::uintptr_t> s_LastDm { 0 };
@@ -127,6 +157,9 @@ namespace coop::player_damage {
             if (Field<std::uintptr_t>(dm, Dm_Actor) != s_Check.m_Actor)
                 return;
             int& life = Field<int>(s_Check.m_LifePtr, 0);
+#ifdef COOP_TEST_KIT
+            Logging.Log("[botw-coop] test : leven na de klap %d -> %d", s_Check.m_LifeBefore, life);
+#endif
             if (life != s_Check.m_LifeBefore || life <= 0)
                 return;
             const int after = life - s_Check.m_Damage < 0 ? 0 : life - s_Check.m_Damage;
@@ -134,6 +167,41 @@ namespace coop::player_damage {
             if (LogAllowed())
                 Logging.Log("[botw-coop] geraakt-reactie : spel trok geen leven af (applyDamage overgeslagen), zelf geschreven %d -> %d",
                     s_Check.m_LifeBefore, after);
+        }
+
+        void RunCharge(std::uintptr_t dm) {
+            if (s_Charge.m_Calcs == 0)
+                return;
+            const std::uintptr_t actor = Field<std::uintptr_t>(dm, Dm_Actor);
+            const int charges = actor == s_Charge.m_Actor ? Field<int>(actor, Daruk_Charges) : -1;
+            if (charges != s_Charge.m_Before || Field<float>(actor, Daruk_Wait) > 0.0f) {
+                s_Charge.m_Calcs = 0; /* het spel deed het zelf, of een andere wereld */
+                return;
+            }
+            if (--s_Charge.m_Calcs > 0)
+                return;
+            reinterpret_cast<void (*)(std::uintptr_t)>(Base() + DarukUse)(actor);
+            if (LogAllowed())
+                Logging.Log("[botw-coop] geraakt-reactie : schild van Daruk, lading %d -> %d%s", charges, charges - 1, charges == 1 ? " (laadt weer op)" : "");
+        }
+
+        /* Kan onze Link nu vlam vatten (1), bevriezen (2) of een schok krijgen (3) ? Zelfde vragen als het spel (main+0xb8818c). */
+        bool CanStart(std::uintptr_t actor, int element) {
+            const std::uintptr_t st = actor + Actor_Status;
+            if (element < 1 || element > 3 || !coop::game::CanReadMemory(st, St_Size) || Field<std::uintptr_t>(st, 0) != Base() + StatusVtable)
+                return false;
+            const int bit = 1 << (element + 1);
+            return (Field<std::uint16_t>(st, St_Running) & bit) == 0 && (Field<std::uint16_t>(st, St_Recent) & bit) == 0
+                && Field<float>(st, St_Factor + (element - 1) * 4) > 0.0f && (Field<std::uint8_t>(st, St_Immune) >> (element - 1) & 1) == 0;
+        }
+
+        void Start(std::uintptr_t actor, int element) {
+            const std::uintptr_t st = actor + Actor_Status;
+            reinterpret_cast<void (*)(std::uintptr_t, int)>(Base() + StatusStart)(st, element + 1);
+            constexpr const char* Names[] = { "vuur", "ijs", "stroom" };
+            if (LogAllowed())
+                Logging.Log("[botw-coop] geraakt-reactie : %s %s", Names[element - 1],
+                    (Field<std::uint16_t>(st, St_Running) >> (element + 1) & 1) != 0 ? "begonnen" : "niet begonnen");
         }
 
         void Inject(std::uintptr_t dm) {
@@ -155,10 +223,12 @@ namespace coop::player_damage {
             const int damageBefore = Field<int>(dm, Dm_Damage);
             const int reactBefore = Field<int>(dm, Dm_Reaction);
             const int lifeBefore = Field<int>(p.m_LifePtr, 0);
+            const bool start = p.m_Element != 0 && lifeBefore > p.m_Damage && CanStart(p.m_Actor, p.m_Element);
+            const int reaction = start && p.m_Element != coop::pvp::swings::Fire ? ReactNone : p.m_Reaction;
             /* f48 = zelfde schade (zoals de vijandenklappen), minDmg 0, f50 0 = NSword (kan altijd schade nemen,
                main+0xb95d54) en kiest de gewone terugduw-tabel, f40 0 = geen bijzondere soort (vuur, elektriciteit…). */
             const bool lead = reinterpret_cast<AddDamageFn>(Base() + PlayerAddDamage)(dm, EventForwarded, p.m_Damage, p.m_Damage, 0, 0,
-                p.m_Reaction, 0);
+                reaction, 0);
             const int damageAfter = Field<int>(dm, Dm_Damage);
             const bool accepted = damageAfter != damageBefore;
             if (lead) {
@@ -171,6 +241,11 @@ namespace coop::player_damage {
                 }
                 Field<std::uint16_t>(dm, Dm_Flags) |= 2;
             }
+            if (lead && !accepted && s_Charge.m_Calcs == 0) {
+                const int charges = Field<int>(p.m_Actor, Daruk_Charges);
+                if (charges >= 1 && charges <= 3 && Field<float>(p.m_Actor, Daruk_Wait) <= 0.0f)
+                    s_Charge = { 3, p.m_Actor, charges };
+            }
             if (accepted) {
                 s_Check.m_Valid = true;
                 s_Check.m_Dm = dm;
@@ -178,11 +253,15 @@ namespace coop::player_damage {
                 s_Check.m_LifePtr = p.m_LifePtr;
                 s_Check.m_LifeBefore = lifeBefore;
                 s_Check.m_Damage = damageAfter - damageBefore;
+                if (start)
+                    Start(p.m_Actor, p.m_Element);
+                else if (p.m_Element != 0 && LogAllowed())
+                    Logging.Log("[botw-coop] geraakt-reactie : element %d niet (bestand, net gehad of dood)", p.m_Element);
             }
             if (LogAllowed())
                 Logging.Log("[botw-coop] geraakt-reactie : %s, soort %d, %d kwart, reactie 0x%x (stond 0x%x)%s, richting %.2f %.2f",
                     accepted ? "aangenomen" : lead ? "opgevangen zonder schade (schild van Daruk)" /* main+0xcc5058 : schade 0, de AI haalt een lading weg */
-                        : "afgewezen door het spel (onkwetsbaar of net geraakt)", p.m_Kind, p.m_Damage, p.m_Reaction,
+                        : "afgewezen door het spel (onkwetsbaar of net geraakt)", p.m_Kind, p.m_Damage, reaction,
                     reactBefore, lead ? " -> eigen animatie" : (accepted ? ", zwaardere klap had voorrang" : ""), p.m_Dir[0], p.m_Dir[2]);
         }
 
@@ -197,10 +276,25 @@ namespace coop::player_damage {
             /* Voor Inject : alleen klappen die het spel zelf verzamelde, niet die van de partner. */
             if (const int damage = Field<int>(dm, Dm_Damage); damage > 0)
                 g_KitDamage.store(damage, std::memory_order_release);
+            static bool s_DarukOff = false;
+            const bool noLuck = coop::test_switch::g_NoLuck.load(std::memory_order_acquire);
+            if (const auto actor = Field<std::uintptr_t>(dm, Dm_Actor); actor != 0 && (noLuck || s_DarukOff)) {
+                Field<float>(actor, Daruk_Wait) = Field<float>(actor, Daruk_WaitFull) = noLuck ? 9000.0f : 0.0f;
+                Field<float>(actor, Daruk_Rate) = -1.0f;
+                s_DarukOff = noLuck;
+            }
 #endif
             Guard g;
             RunCheck(dm);
+            RunCharge(dm);
             Inject(dm);
+            if (const int damage = Field<int>(dm, Dm_Damage); damage > 0 && coop::clock::NowMs() < g_SafeUntilMs.load(std::memory_order_relaxed)) {
+                Field<int>(dm, Dm_Damage) = 0;
+                Field<int>(dm, Dm_Reaction) = 0;
+                s_Check.m_Valid = false;
+                if (LogAllowed())
+                    Logging.Log("[botw-coop] teleport : %d kwart schade tegengehouden", damage);
+            }
         }
 
         HOOK_DEFINE_TRAMPOLINE(PlayerDmgCalcHook) {
@@ -265,8 +359,10 @@ namespace coop::player_damage {
             }
         };
 
-        int ReactionFor(int damage, int kind) {
-            /* Het treffer-bericht kent de zwaarte van de zwaai niet : afgeleid uit de schade (kwarten hart). */
+        int ReactionFor(int damage, int kind, int level) {
+            if (level >= 0)
+                return level == 0 ? ReactLight : level == 1 ? ReactMedium : ReactHeavy;
+            /* Een oudere mod zegt niet hoe zwaar de zwaai was : afgeleid uit de schade (kwarten hart). */
             if (kind == 2) /* pijl */
                 return damage >= 20 ? ReactMedium : ReactLight;
             if (damage >= 20)
@@ -288,7 +384,7 @@ namespace coop::player_damage {
         return last != 0 && (now <= last || now - last < RunningMs);
     }
 
-    bool ApplyReaction(int damage, int kind, const float attacker[3]) {
+    bool ApplyReaction(int damage, int kind, const float attacker[3], int level, int element) {
         if (!s_Installed.load(std::memory_order_acquire) || damage <= 0)
             return false;
         coop::game::PlayerState st;
@@ -337,15 +433,18 @@ namespace coop::player_damage {
         Guard g;
         if (s_Pending.m_Valid && s_Pending.m_Dm == dm) {
             s_Pending.m_Damage += damage;
-            const int r = ReactionFor(damage, kind);
+            const int r = ReactionFor(damage, kind, level);
             if (r > s_Pending.m_Reaction)
                 s_Pending.m_Reaction = r;
             if (s_Pending.m_Kind == coop::pvp::Natural)
                 kind = s_Pending.m_Kind;
         } else {
             s_Pending.m_Damage = damage;
-            s_Pending.m_Reaction = ReactionFor(damage, kind);
+            s_Pending.m_Reaction = ReactionFor(damage, kind, level);
+            s_Pending.m_Element = 0;
         }
+        if (element != 0)
+            s_Pending.m_Element = element;
         s_Pending.m_Valid = true;
         s_Pending.m_Dm = dm;
         s_Pending.m_Actor = actor;

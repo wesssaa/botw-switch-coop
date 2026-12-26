@@ -35,4 +35,14 @@ constexpr float Ahead[12] = { 1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 10 };
 static_assert(LooksAt(Ahead, { 10, 0, 15 }) && LooksAt(Ahead, { 12, 30, 15 }));
 static_assert(!LooksAt(Ahead, { 10, 0, 5 }) && !LooksAt(Ahead, { 15, 0, 15 }) && !LooksAt(Ahead, { 10, 0, 10 }));
 
+/* Samen gewonnen : lang genoeg, partner erbij, iets verslagen, en dan rust. */
+constexpr int Wins(bool together, std::uint32_t downAfter, std::uint64_t length) {
+    Fight f;
+    int n = f.Step(1000, true, together, 5) + f.Step(1000 + length, true, false, downAfter);
+    n += f.Step(1500 + length, false, together, downAfter);
+    n += f.Step(3100 + length, false, together, downAfter);
+    return n + f.Step(9000 + length, false, together, downAfter);
+}
+static_assert(Wins(true, 6, 5000) == 1 && Wins(true, 5, 5000) == 0 && Wins(false, 6, 5000) == 0 && Wins(true, 6, 1000) == 0);
+
 int main() { }

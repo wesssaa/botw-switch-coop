@@ -18,6 +18,12 @@ static class Program
         // Net binnengehaald door de vorige launcher (SelfUpdate.WarmUp): alleen even starten.
         if (args is [SelfUpdate.WarmArg])
             return 0;
+        if (LookOnly.On)
+        {
+            LookOnly.Prepare();
+            if (args.Length > 0 && args[0] is not (ControllerScan.Option or BluetoothScan.Option or "--startup-timing"))
+                args = [];
+        }
         // Test: --startup-timing <bestand> : opstarttijd meten met het venster buiten beeld, daarna meteen sluiten.
         if (args.Length >= 2 && args[0] is "--startup-timing" or "--startup-timing-kort")
         {
@@ -35,14 +41,19 @@ static class Program
         if (plain || Probe.Active)
         {
             StartSplash.Open();
+            MainForm.PrefetchIcon();
             MainForm.PrefetchAddresses();
         }
         // Test: --render-test <map> : venster, keuzelijst en besturing als PNG tekenen, zonder iets te tonen.
+        if (args.Length >= 2 && args[0] == "--render-test")
+            Anim.ForTest = false;   // altijd het eindbeeld
         if (args.Length >= 2 && args[0] == "--render-test")
             return Probe.Render(Path.GetFullPath(args[1]), args[2..]);
         // Hulpproces dat naar de controllers kijkt (ControllerScan): een kapotte driver raakt zo de launcher niet.
         if (args.Length > 0 && args[0] == ControllerScan.Option)
             return ControllerScan.Helper(args);
+        if (args is [BluetoothScan.Option])
+            return BluetoothScan.Helper();
         // Taal van de launcher (NL/EN-schakelaar), ook voor het partnerpaneel en de hulpprocessen.
         L.Use(Settings.Load().Language);
         // Hulpproces na het sluiten van de launcher: wacht tot het spel dicht is en zet het Ryujinx-profiel terug.
@@ -91,7 +102,7 @@ static class Program
             ApplicationConfiguration.Initialize();
             return PartnerHud.Run(pid, port, args.Length == 4 ? args[3] : "");
         }
-        string dataDir = null, zip = null, ryujinx = null, baseNsp = null, update = null, guest = null, password = null;
+        string dataDir = LookOnly.On ? LookOnly.DataDir : null, zip = null, ryujinx = null, baseNsp = null, update = null, guest = null, password = null;
         bool headless = false, updateOnly = false, rollback = false;
         string resume = null;
         string screenshot = null, page = "main", playTest = null;
@@ -165,10 +176,13 @@ static class Program
         if (langTestUsed)
             // Test: een fout laat het proces vallen (exitcode) in plaats van een foutvenster te tonen.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        bool full = false;
         while (true)
         {
             Probe.Mark("form-ctor-start");
             var form = new MainForm(dataDir, zip) { Resume = resume };
+            if (full)
+                form.Load += (_, _) => form.FullScreen = true;
             resume = null;   // eenmalig, niet weer na het wisselen van taal
             Probe.Mark("form-ctor-done");
             if (Probe.TimingFile != null)
@@ -190,6 +204,7 @@ static class Program
             if (!form.RestartForLanguage)
                 return 0;
             L.Use(Settings.Load().Language);
+            full = form.FullScreen;   // de maat en plek staan in de instellingen
         }
     }
 

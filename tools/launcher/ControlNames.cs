@@ -29,8 +29,8 @@ static class ControlNames
             "RightTrigger" => ps ? "R2" : xbox ? "RT" : nintendo ? "ZR" : "R2",
             "Minus" => ps ? "Share / Create" : nintendo ? L.T("Min (−)", "Minus (−)") : xbox ? "View" : "Select",
             "Plus" => ps ? "Options" : nintendo ? "Plus (+)" : xbox ? "Menu" : "Start",
-            "LeftStick" => L.T("Links indrukken", "Press left"),
-            "RightStick" => L.T("Rechts indrukken", "Press right"),
+            "LeftStick" => L.T("Links drukken", "Press left"),
+            "RightStick" => L.T("Rechts drukken", "Press right"),
             "DpadUp" => L.T("Kruis omhoog", "D-pad up"),
             "DpadDown" => L.T("Kruis omlaag", "D-pad down"),
             "DpadLeft" => L.T("Kruis links", "D-pad left"),
@@ -106,6 +106,20 @@ static class ControlNames
                 : s_logical.GetValueOrDefault(virtualKey);
         var name = s_keys.GetValueOrDefault(code);
         return !physical && name == "Enter" ? "KeypadEnter" : name;   // die twee haalde de oude Ryujinx niet uit elkaar
+    }
+
+    static readonly Dictionary<string, int> s_virtual = new();
+
+    /// <summary>De toets van Windows bij een naam van Ryujinx, op de plek van dit toetsenbord. 0 = onbekend.</summary>
+    public static int VirtualKey(string name)
+    {
+        lock (s_virtual)
+        {
+            if (!s_virtual.TryGetValue(name, out var key))
+                s_virtual[name] = key = !s_codes.TryGetValue(name, out var code) ? 0
+                    : (int)MapVirtualKeyW((uint)(code >= 0x100 ? 0xE000 | code & 0xFF : code), 3);
+            return key;
+        }
     }
 
     static string Key(string value, bool physical)

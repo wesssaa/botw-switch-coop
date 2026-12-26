@@ -60,3 +60,5 @@ consteval int Run() {
     return 0;
 }
 static_assert(Run() == 0);
+
+int main() { return 0; }

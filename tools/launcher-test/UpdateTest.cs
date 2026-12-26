@@ -30,14 +30,29 @@ static class UpdateTest
 
     static Offer s_offer;
 
+    static string ProjectDir([System.Runtime.CompilerServices.CallerFilePath] string file = null) => Path.GetDirectoryName(file);
+
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == ControllerScan.Option)
             return ControllerScan.Helper(args);   // de test start zichzelf als hulpproces, net als de launcher
+        if (args is [BluetoothScan.Option])
+            return BluetoothScan.Helper();
+        if (args.Length > 0 && args[0] == HostGoneTest.Option)
+            return HostGoneTest.Fake();
+        if (args.Length == 2 && args[0] == WindowTest.Option)
+            return WindowTest.Play(args[1]);
+        if (args.Length >= 2 && args[0] == MouseTry.Option)
+            return MouseTry.Run(args);
         if (args.Length == 2 && args[0] == "--echte-ryujinx")
             return RyujinxOnlineTest.RealAsync(Path.GetFullPath(args[1])).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--snelkoppelingen")
             return RyujinxSetupTest.Look(args[1]);
+        // --deel bijwerken|besturing|vensters|groot : een deel van de tests, zodat ze naast elkaar kunnen. Zonder: alles.
+        var only = args is ["--deel", var name] ? name : null;
+        if (only is not (null or "bijwerken" or "besturing" or "vensters" or "groot"))
+            return 2;
+        bool Part(string part) => only == null || only == part;
         s_dir = Path.Combine(Path.GetTempPath(), "botwcoop-updatetest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(s_dir);
         Settings.WorkDirOverride = Path.Combine(s_dir, "werk");
@@ -55,23 +70,18 @@ static class UpdateTest
         _ = Task.Run(() => Serve(server, root));
         try
         {
-            RunAsync().GetAwaiter().GetResult();
-            Check("geen Ryujinx gekozen telt niet als open", RyujinxProfiles.RyujinxRunning("") == RyujinxProfiles.RyujinxRunning());
-            PartnerModTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
-            TogetherTest.Run(Check, s_dir);
-            ProfileSetupTest.Run(Check, s_dir);
-            // Een venster maken zet een berichtenlus-context op deze draad; zonder lus zou elke await daarna blijven hangen.
-            SynchronizationContext.SetSynchronizationContext(null);
-            NewGameTest.Run(Check, s_dir);
-            SettingsBackupTest.Run(Check, s_dir);
-            PerformanceTest.Run(Check, s_dir);
-            RyujinxSetupTest.Run(Check, s_dir);
-            ControlsTest.Run(Check, s_dir);
-            GameListTest.Run(Check, s_dir);
-            RelayStartTest.Run(Check, s_dir).GetAwaiter().GetResult();
-            StartScreenTest.Run(Check, Path.Combine(s_dir, "beginscherm"));
-            PartnerHudPanelTest.Run(Check, Path.Combine(s_dir, "vriend-in-beeld"));
-            RyujinxOnlineTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
+            if (Part("bijwerken"))
+                RunAsync().GetAwaiter().GetResult();
+            if (Part("bijwerken"))
+                First();
+            if (Part("besturing"))
+                Controls();
+            if (Part("vensters"))
+                Windows();
+            if (Part("groot"))
+                WindowTest.Run(Check, Path.Combine(s_dir, "venster"));
+            if (Part("bijwerken"))
+                RyujinxOnlineTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
         }
         catch (Exception e)
         {
@@ -84,6 +94,39 @@ static class UpdateTest
         }
         Console.WriteLine($"{s_ok} goed, {s_bad} fout");
         return s_bad == 0 ? 0 : 1;
+
+        static void First()
+        {
+            Check("geen Ryujinx gekozen telt niet als open", RyujinxProfiles.RyujinxRunning("") == RyujinxProfiles.RyujinxRunning());
+            PartnerModTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
+            TogetherTest.Run(Check, s_dir);
+            ProfileSetupTest.Run(Check, s_dir);
+            // Een venster maken zet een berichtenlus-context op deze draad; zonder lus zou elke await daarna blijven hangen.
+            SynchronizationContext.SetSynchronizationContext(null);
+            NewGameTest.Run(Check, s_dir);
+            SettingsBackupTest.Run(Check, s_dir);
+            KeepSettingsTest.RunAsync(Check, s_dir).GetAwaiter().GetResult();
+            SaveBackupTest.Run(Check, s_dir);
+            PerformanceTest.Run(Check, s_dir);
+            RyujinxSetupTest.Run(Check, s_dir);
+        }
+
+        static void Controls()
+        {
+            ControlsTest.Run(Check, s_dir);
+            GameListTest.Run(Check, s_dir);
+            HostGoneTest.Run(Check, s_dir);
+            RelayStartTest.Run(Check, s_dir).GetAwaiter().GetResult();
+        }
+
+        static void Windows()
+        {
+            SynchronizationContext.SetSynchronizationContext(null);   // zie First
+            WordsTest.Run(Check, Path.Combine(s_dir, "woorden"));
+            StartScreenTest.Run(Check, Path.Combine(s_dir, "beginscherm"));
+            AnimTest.Run(Check);
+            PartnerHudPanelTest.Run(Check, Path.Combine(s_dir, "vriend-in-beeld"));
+        }
     }
 
     static async Task RunAsync()
@@ -263,21 +306,22 @@ static class UpdateTest
         Check("in het aanbod", info.Notes == "Kop\n• punt");
     }
 
-    const string V11 = "v1.1-nl.10.1", V714 = "v1.0.0-rc.5-nl.7.14";
+    const string V11 = "v1.1-nl.10.1", V12 = "v1.2-nl.11.0", V714 = "v1.0.0-rc.5-nl.7.14";
 
     /// <summary>Gewone versienamen (V1.1) naast de oude (v1.0.0-rc.5-nl.7.14).</summary>
     static async Task NamesAsync()
     {
         Console.WriteLine("versienamen");
-        foreach (var (name, shown) in new[] { (V11, "V1.1"), ("v1.1", "V1.1"), ("v1.1.0", "V1.1"), ("V1.2.3", "V1.2.3"), ("v1.10-nl.10.10", "V1.10"), (V714, "V0.7.14"),
+        foreach (var (name, shown) in new[] { (V12, "V1.2"), (V11, "V1.1"), ("v1.1", "V1.1"), ("v1.1.0", "V1.1"), ("V1.2.3", "V1.2.3"), ("v1.10-nl.10.10", "V1.10"), (V714, "V0.7.14"),
             ("v1.0.0-rc.5-nl.6", "V0.6"), ("v1.0.0-rc.5-nl.7.11.1", "V0.7.11.1"), ("local", "local"), ("v1.0.0-rc.5", "v1.0.0-rc.5"), ("", ""), (null, null) })
             Check($"{name ?? "null"} heet {shown ?? "null"}", SelfUpdate.Show(name) == shown);
         Check("launcher 1.1.0.0 heet V1.1", SelfUpdate.Show(new Version(1, 1, 0, 0)) == "V1.1" && SelfUpdate.Show(new Version(0, 99, 4, 0)) == "V0.99.4");
-        var order = new[] { "v1.0.0-rc.5-nl.6", OldMod, "v1.0.0-rc.5-nl.7.10", V714, "v1.0.0-rc.5-nl.99.9", V11, "v1.1.1", "v1.2-nl.10.2", "v1.10", "v2.0" };
+        var order = new[] { "v1.0.0-rc.5-nl.6", OldMod, "v1.0.0-rc.5-nl.7.10", V714, "v1.0.0-rc.5-nl.99.9", V11, "v1.1.1", V12, "v1.2.1-nl.11.0.1", "v1.10", "v2.0" };
         Check("volgorde", Enumerable.Range(0, order.Length).All(i => Enumerable.Range(0, order.Length).All(j => SelfUpdate.IsNewerMod(order[i], order[j]) == i > j)));
         Check("met en zonder staart is gelijk", !SelfUpdate.IsNewerMod("v1.1", V11) && !SelfUpdate.IsNewerMod(V11, "v1.1.0")
             && PartnerMod.Compare("v1.1", V11) == PartnerMod.Diff.Same && PartnerMod.Compare(V714, V11) == PartnerMod.Diff.MineOlder && PartnerMod.Compare(V11, V714) == PartnerMod.Diff.TheirsOlder);
-        Check("naam past in het bericht aan de server", PartnerMod.IsVersion(V11));
+        Check("deze launcher heet V1.2 en hoort bij V1.2", File.ReadAllText(Path.Combine(ProjectDir(), "..", "launcher", "BotwCoopLauncher.csproj")).Contains("<Version>1.2.0</Version>") && SelfUpdate.Show(new Version(1, 2, 0, 0)) == "V1.2" && SelfUpdate.Show(V12) == "V1.2");
+        Check("naam past in het bericht aan de server", PartnerMod.IsVersion(V11) && PartnerMod.IsVersion(V12));
         Check("launcher 1.1.0 is nieuwer dan 0.99.4 en niet nieuwer dan zichzelf", Version.Parse("1.1.0") > new Version(0, 99, 4, 0) && !(Version.Parse("1.1.0") > new Version(1, 1, 0, 0)));
 
         // Zo vergelijken de launchers van nl.7.11 en nl.7.14 (niet aanpassen: die staan bij spelers).
@@ -286,7 +330,7 @@ static class UpdateTest
             var m = System.Text.RegularExpressions.Regex.Match(x, @"-nl\.(\d+(?:\.\d+){0,3})");
             return m.Success ? Version.Parse(m.Groups[1].Value.Contains('.') ? m.Groups[1].Value : m.Groups[1].Value + ".0") : null;
         }
-        Check("oude launchers vinden V1.1 nieuwer dan nl.7.14, en V1.2 nieuwer dan V1.1", Old(V11) > Old(V714) && Old("v1.2-nl.10.2") > Old(V11) && Old("v1.1") == null);
+        Check("oude launchers vinden V1.1 nieuwer dan nl.7.14, en V1.2 nieuwer dan V1.1", Old(V11) > Old(V714) && Old(V12) > Old(V11) && Old("v1.2.1-nl.11.0.1") > Old(V12) && Old("v1.1") == null);
 
         var info = await Case("V1.1 aanbieden aan nl.7.14", new Offer { Mod = V11, Zip = MakeZip(V11), Launcher = Setup.LauncherVersion.ToString(3) });
         info = await Latest(V714);

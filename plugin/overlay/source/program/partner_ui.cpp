@@ -6,16 +6,19 @@
 #include "game.hpp"
 #include "host_wait.hpp"
 #include "menu_give.hpp"
+#include "minigame_menu.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "partner_ui_text.hpp"
 #include "players.hpp"
+#include "pops.hpp"
 #include "remote_actor.hpp"
 #include "revive.hpp"
 #include "seqvalue.hpp"
 #include "session.hpp"
 #include "status.hpp"
 #include "tpa.hpp"
+#include "world_rules.hpp"
 #include "transfers.hpp"
 
 #include "lib.hpp"
@@ -226,7 +229,7 @@ namespace coop::partner_ui {
         }
 
         void PauseText(char (&out)[128]) {
-            if (coop::tpa::HoldText(out, sizeof(out)))
+            if (coop::tpa::HoldText(out, sizeof(out)) || coop::tpa::PickText(out, sizeof(out), false))
                 return;
             const int peer = coop::session::g_Remote.Id();
             if (peer != 0) {
@@ -234,6 +237,17 @@ namespace coop::partner_ui {
                 std::snprintf(s_LastName, sizeof(s_LastName), "%s", name.c);
                 s_EverPartner = true;
             }
+            if (const int question = coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed); question == coop::tpa::Game) {
+                std::snprintf(out, sizeof(out), Tr("%s? \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s? \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"), coop::minigame_menu::QuestionGame());
+                return;
+            } else if (question >= coop::tpa::World) {
+                std::snprintf(out, sizeof(out), "%s", question == int { coop::tpa::World } + int { coop::world_rules::AskHost }
+                        ? Tr("Oude co-op-wereld? \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nieuw", "Old co-op world? \xc2\xb7 Press left stick: yes \xc2\xb7 right: new")
+                        : Tr("Save delen? \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "Share save? \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"));
+                return;
+            }
+            if (coop::minigame_menu::HelpText(out, sizeof(out)))
+                return;
             if (!s_EverPartner) {
                 out[0] = '\0';
                 return;
@@ -241,7 +255,8 @@ namespace coop::partner_ui {
             if (const int question = coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed); question != 0) {
                 std::snprintf(out, sizeof(out), question == coop::tpa::Here
                         ? Tr("%s roept jou \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s calls you \xc2\xb7 Press left stick: yes \xc2\xb7 right: no")
-                        : Tr("%s wil komen \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s wants in \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"), s_LastName);
+                        : Tr("%s wil komen \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s wants in \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"),
+                    coop::net_probe::ShortName(coop::tpa::g_OpenFrom.load(std::memory_order_relaxed), 20).c);
                 return;
             }
             if (coop::host_wait::Waiting()) {
@@ -257,12 +272,8 @@ namespace coop::partner_ui {
                 coop::players::Info info;
                 for (int i = 0; i < coop::players::Max; i++)
                     if (coop::players::g_Table.At(i, info)) {
-                        auto name = coop::net_probe::Name(info.m_Id);
-                        int end = 16;   /* drie namen passen zo in het tekstvak ; niet midden in een teken knippen */
-                        while (end > 0 && (static_cast<unsigned char>(name.c[end]) & 0xC0) == 0x80)
-                            end--;
-                        name.c[end] = '\0';
-                        len += std::snprintf(out + len, sizeof(out) - len, "%s \xc2\xb7 ", name.c);
+                        /* Drie namen passen zo in het tekstvak. */
+                        len += std::snprintf(out + len, sizeof(out) - len, "%s \xc2\xb7 ", coop::net_probe::ShortName(info.m_Id, 16).c);
                     }
                 len += std::snprintf(out + len, sizeof(out) - len, "online");
             } else
@@ -303,7 +314,7 @@ namespace coop::partner_ui {
                 coop::host_wait::Text(out, sizeof(out), true);
                 return;
             }
-            if (coop::tpa::HoldText(out, sizeof(out)))
+            if (coop::tpa::HoldText(out, sizeof(out)) || coop::tpa::PickText(out, sizeof(out), true))
                 return;
             if (coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed) != 0) {
                 std::snprintf(out, sizeof(out), "%s", Tr("Linkerstick in = ja", "Press left stick = yes"));
@@ -346,22 +357,33 @@ namespace coop::partner_ui {
             map.m_Text.Show(layout, text);
         }
 
-        /* ---- Levensbalk boven het poppetje van de partner ---- */
+        /* ---- Levensbalk boven elke pop : vak 0 is de maat, daarna de extra poppen (pops.hpp) ---- */
 
         struct PuppetSample {
             std::uint64_t m_TimeMs = 0;
             float m_Pos[3] = {};
+            int m_Id = 0;            /* extra pop : van wie */
             bool m_Valid = false;
         };
-        coop::SeqValue<PuppetSample> s_Puppet;
+        constexpr int Pops = 1 + coop::pops::Extra;
+        coop::SeqValue<PuppetSample> s_Puppet[Pops];
 
         bool s_GaugeWarned = false;
-        bool s_GaugeRequested = false;
-        int s_GaugeLife = -1, s_GaugeMax = -1;
-        float s_GaugeDistance = 0.0f;
-        std::uint64_t s_GaugeLogAt = 0;
+        struct Gauge {
+            bool m_Requested = false;
+            int m_Peer = 0;
+            int m_Life = -1, m_Max = -1;
+            float m_Distance = 0.0f;
+            std::uint64_t m_LogAt = 0;
+            int m_Slot = -2;
+            GaugeRequest m_Last {};
+            std::uint64_t m_LastMs = 0;
+            char16_t m_Name[coop::partner_ui_text::NameChars + 1] = {};
+            int m_Number = 0;        /* zijn spelernummer, naast de balk in zijn kleur (T_CoopNr1_00 .. 4) */
+            int m_NameAge = 0;
+        };
+        Gauge s_Gauges[Pops];
         int s_GaugeLogs = 0;
-        int s_GaugeSlot = -2;
 
         bool PartnerLife(int& life, int& maxLife) {
             const int peer = coop::session::g_Remote.Id();
@@ -373,39 +395,50 @@ namespace coop::partner_ui {
             return life >= 0 && maxLife > 0 && maxLife <= 1000;
         }
 
+        bool PopLife(int id, int& life, int& maxLife) {
+            coop::players::Life last;
+            for (int i = 0; id != 0 && i < coop::players::Max; i++)
+                if (coop::players::g_Table.LifeAt(i, coop::clock::NowMs(), last) && last.m_Id == id) {
+                    life = last.m_Life;
+                    maxLife = last.m_Max;
+                    return life >= 0 && maxLife > 0 && maxLife <= 1000;
+                }
+            return false;
+        }
+
         /* Laatste goede aanvraag : mislukt een lezing een enkel beeld (gelijktijdig schrijven, haperend beeld), dan die
            nog even herhalen in plaats van de balk een beeld weg te laten (gebruiker 21-12-2026 : "flikkeren van de
            health bar boven iemands hoofd"). */
-        GaugeRequest s_LastGauge {};
-        std::uint64_t s_LastGaugeMs = 0;
         constexpr std::uint64_t GaugeHoldMs = 400;
 
-        void RepeatLastGauge(std::uintptr_t self) {
-            if (s_LastGaugeMs == 0 || coop::clock::NowMs() - s_LastGaugeMs > GaugeHoldMs)
+        void RepeatLastGauge(std::uintptr_t self, Gauge& gauge) {
+            if (gauge.m_LastMs == 0 || coop::clock::NowMs() - gauge.m_LastMs > GaugeHoldMs)
                 return;
-            reinterpret_cast<RequestFn>(Base() + RequestGauge)(self, &s_LastGauge);
-            s_GaugeRequested = true;
+            reinterpret_cast<RequestFn>(Base() + RequestGauge)(self, &gauge.m_Last);
+            gauge.m_Requested = true;
         }
 
-        void RequestPartnerGauge(std::uintptr_t self) {
-            s_GaugeRequested = false;
+        void RequestPartnerGauge(std::uintptr_t self, int pop) {
+            Gauge& gauge = s_Gauges[pop];
+            gauge.m_Requested = false;
             if (coop::cutscene::IsEventActive() || !coop::game::IsWorldReady()) {
-                s_LastGaugeMs = 0;
+                gauge.m_LastMs = 0;
                 return;
             }
             PuppetSample puppet;
-            if (!s_Puppet.TryLoad(puppet) || !puppet.m_Valid || coop::clock::NowMs() - puppet.m_TimeMs > PuppetMaxAgeMs)
-                return RepeatLastGauge(self);
+            if (!s_Puppet[pop].TryLoad(puppet) || !puppet.m_Valid || coop::clock::NowMs() - puppet.m_TimeMs > PuppetMaxAgeMs)
+                return RepeatLastGauge(self, gauge);
             int life = -1, maxLife = -1;
             coop::game::PlayerState player;
-            if (!PartnerLife(life, maxLife) || !coop::game::ReadPlayer(player))
-                return RepeatLastGauge(self);
+            const int peer = pop == 0 ? coop::session::g_Remote.Id() : puppet.m_Id;
+            if (!(pop == 0 ? PartnerLife(life, maxLife) : PopLife(peer, life, maxLife)) || !coop::game::ReadPlayer(player))
+                return RepeatLastGauge(self, gauge);
             const float dx = puppet.m_Pos[0] - player.m_Pos[0];
             const float dy = puppet.m_Pos[1] - player.m_Pos[1];
             const float dz = puppet.m_Pos[2] - player.m_Pos[2];
             const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (!std::isfinite(distance) || distance > GaugeRangeM) {
-                s_LastGaugeMs = 0;
+                gauge.m_LastMs = 0;
                 return;
             }
             GaugeRequest request {};
@@ -414,16 +447,17 @@ namespace coop::partner_ui {
             request.m_Pos[2] = puppet.m_Pos[2];
             request.m_Life = static_cast<std::uint32_t>(life > maxLife ? maxLife : life);
             request.m_MaxLife = static_cast<std::uint32_t>(maxLife);
-            request.m_Id = GaugeId;
+            request.m_Id = GaugeId + pop;
             request.m_Show = 1;
             request.m_Unk19 = 1;
             reinterpret_cast<RequestFn>(Base() + RequestGauge)(self, &request);
-            s_GaugeRequested = true;
-            s_LastGauge = request;
-            s_LastGaugeMs = coop::clock::NowMs();
-            s_GaugeLife = life;
-            s_GaugeMax = maxLife;
-            s_GaugeDistance = distance;
+            gauge.m_Requested = true;
+            gauge.m_Peer = peer;
+            gauge.m_Last = request;
+            gauge.m_LastMs = coop::clock::NowMs();
+            gauge.m_Life = life;
+            gauge.m_Max = maxLife;
+            gauge.m_Distance = distance;
         }
 
         /* Tekstvak van de balk : opnieuw gezocht, alleen geschreven als het echt een tekstvak van het spel is. */
@@ -455,10 +489,11 @@ namespace coop::partner_ui {
            De naam hangt aan de balk en verdwijnt dus samen met de balk. Een leeg vak houdt hem zolang de balk uitvliegt ;
            krijgt een vijand het vak, dan gaat de tekst eruit voordat het beeld getekend wordt. */
         std::uintptr_t s_NameRoots[GaugeSlots] = {}; /* vakken waar de naam in staat */
-        char16_t s_Name[coop::partner_ui_text::NameChars + 1] = {};
-        int s_NameNumber = 0;                        /* zijn spelernummer, naast de balk in zijn kleur (T_CoopNr1_00 .. 4) */
+        int s_NamePops[GaugeSlots] = {};             /* van welke pop */
         std::uintptr_t s_NameMissing = 0;            /* scherm zonder dit tekstvak */
-        int s_NameAge = 0;
+
+        /* Welke pop bij het id van een balk hoort ; -1 : geen. */
+        int PopOf(std::uint32_t id) { return id - GaugeId < static_cast<std::uint32_t>(Pops) ? static_cast<int>(id - GaugeId) : -1; }
 
         bool AnyName() {
             for (const auto root : s_NameRoots)
@@ -483,48 +518,51 @@ namespace coop::partner_ui {
             for (int i = 0; i < GaugeSlots; i++) {
                 const auto id = Read<std::uint32_t>(self + 0x36d4 + 0x1c * i);
                 const auto root = GaugeRoot(self, i);
-                if (s_NameRoots[i] != 0 && id != GaugeId && (id != 0xffffffff || root != s_NameRoots[i])) {
+                const int pop = PopOf(id);
+                if (s_NameRoots[i] != 0 && pop != s_NamePops[i] && (id != 0xffffffff || root != s_NameRoots[i])) {
                     if (root == s_NameRoots[i]) {
                         SetPaneText(root, Pane, u"");
                         SetNumber(root, 0);
                     }
                     s_NameRoots[i] = 0;
                 }
-                if (id != GaugeId || root == 0 || self == s_NameMissing)
+                if (pop < 0 || root == 0 || self == s_NameMissing)
                     continue;
+                Gauge& gauge = s_Gauges[pop];
                 /* Zelden werk : de naam vier keer per seconde nalezen, en alleen schrijven als er iets nieuws is (of om de 2 s). */
                 bool write = root != s_NameRoots[i];
-                if (const int peer = coop::session::g_Remote.Id(); peer != 0 && (write || s_NameAge % 8 == 0)) {
+                if (const int peer = pop == 0 ? coop::session::g_Remote.Id() : gauge.m_Peer; peer != 0 && (write || gauge.m_NameAge % 8 == 0)) {
                     char16_t name[coop::partner_ui_text::NameChars + 1] = {};
                     const int number = coop::players::g_Table.NumberOf(peer);
-                    write |= number != s_NameNumber;
-                    s_NameNumber = number;
+                    write |= number != gauge.m_Number;
+                    gauge.m_Number = number;
                     if (coop::partner_ui_text::PartnerName(coop::net_probe::PlainName(peer).c, name) == 0) {
                         char fallback[24];
                         std::snprintf(fallback, sizeof(fallback), Tr("Speler %d", "Player %d"), number > 0 ? number : peer);
                         coop::partner_ui_text::PartnerName(fallback, name);
                     }
-                    if (std::memcmp(name, s_Name, sizeof(s_Name)) != 0) {
-                        std::memcpy(s_Name, name, sizeof(s_Name));
+                    if (std::memcmp(name, gauge.m_Name, sizeof(gauge.m_Name)) != 0) {
+                        std::memcpy(gauge.m_Name, name, sizeof(gauge.m_Name));
                         write = true;
                     }
                 }
-                if (!write && ++s_NameAge < 60)
+                if (!write && ++gauge.m_NameAge < 60)
                     continue;
-                s_NameAge = 1;
-                if (!SetPaneText(root, Pane, s_Name)) {
+                gauge.m_NameAge = 1;
+                if (!SetPaneText(root, Pane, gauge.m_Name)) {
                     s_NameMissing = self;
                     s_NameRoots[i] = 0;
                     Logging.Log("[botw-coop] partner in het spel : tekstvak %s niet gevonden : Pack/Bootup.pack van de mod is oud ; geen naam boven de partner", Pane);
                     continue;
                 }
-                SetNumber(root, s_NameNumber);
+                SetNumber(root, gauge.m_Number);
                 static bool s_Said = false;
                 if (!s_Said) {
                     s_Said = true;
                     Logging.Log("[botw-coop] partner in het spel : naam boven de levensbalk van de partner gezet (vak %d)", i);
                 }
                 s_NameRoots[i] = root;
+                s_NamePops[i] = pop;
             }
         }
 
@@ -606,12 +644,46 @@ namespace coop::partner_ui {
             }
         }
 
-        void DecoratePartnerGauge(std::uintptr_t self) {
-            if (!s_GaugeRequested)
+        /* ---- Uitslag van een minigame, midden in beeld (T_CoopMg0_00 .. 5), in hetzelfde scherm ---- */
+        char16_t s_Result[coop::minigame_menu::HudLines][coop::minigame_menu::HudChars + 1] = {};
+        std::uintptr_t s_ResultRoot = 0, s_ResultMissing = 0;
+        bool s_ResultOn = false;
+
+        void UpdateResult(std::uintptr_t self) {
+            const bool on = coop::minigame_menu::HudOn() && !coop::cutscene::IsEventActive();
+            if (!on && !s_ResultOn)
+                return;
+            const auto layout = Read<std::uintptr_t>(self + 0x30);
+            const auto root = Plausible(layout) ? Read<std::uintptr_t>(layout + 0x18) : 0;
+            if (!Plausible(root) || root == s_ResultMissing || (on && (Read<std::uint16_t>(self + 0x2aa) & 2) == 0))
+                return;
+            const bool fresh = root != s_ResultRoot;
+            s_ResultRoot = root;
+            s_ResultOn = on;
+            for (int n = 0; n < coop::minigame_menu::HudLines; n++) {
+                char16_t line[coop::minigame_menu::HudChars + 1] = {};
+                if (on)
+                    coop::minigame_menu::HudLine(n, line);
+                if (!fresh && std::memcmp(line, s_Result[n], sizeof(line)) == 0)
+                    continue;
+                char pane[24];
+                std::snprintf(pane, sizeof(pane), "T_CoopMg%d_00", n);
+                if (!SetPaneText(root, pane, line)) {
+                    s_ResultMissing = root;
+                    Logging.Log("[botw-coop] minigame : tekstvak %s niet gevonden : Pack/Bootup.pack van de mod is oud ; uitslag alleen in het menu", pane);
+                    return;
+                }
+                std::memcpy(s_Result[n], line, sizeof(line));
+            }
+        }
+
+        void DecoratePartnerGauge(std::uintptr_t self, int pop) {
+            Gauge& gauge = s_Gauges[pop];
+            if (!gauge.m_Requested)
                 return;
             int slot = -1;
             for (int i = 0; i < GaugeSlots; i++)
-                if (Read<std::uint32_t>(self + 0x36d4 + 0x1c * i) == GaugeId) {
+                if (Read<std::uint32_t>(self + 0x36d4 + 0x1c * i) == GaugeId + pop) {
                     slot = i;
                     break;
                 }
@@ -619,7 +691,7 @@ namespace coop::partner_ui {
             if (slot >= 0 && Read<std::int32_t>(self + 0x36a0) > slot) {
                 const auto animators = Read<std::uintptr_t>(self + 0x36a8);
                 if (const auto root = GaugeRoot(self, slot); root != 0) {
-                    texts = SetGaugeText(root, "T_HP_00", s_GaugeLife) && SetGaugeText(root, "T_HPFull_00", s_GaugeMax);
+                    texts = SetGaugeText(root, "T_HP_00", gauge.m_Life) && SetGaugeText(root, "T_HPFull_00", gauge.m_Max);
                     const auto number = Plausible(animators) ? Read<std::uintptr_t>(animators + 8 * slot) : 0;
                     if (texts && Plausible(number) && Read<std::uintptr_t>(number) == Base() + AnimatorVtable)
                         reinterpret_cast<AnimatorFn>(Read<std::uintptr_t>(Base() + AnimatorVtable + 0xd8))(number);
@@ -628,21 +700,24 @@ namespace coop::partner_ui {
                 }
             }
             const auto now = coop::clock::NowMs();
+            char who[16] = "de partner";
+            if (pop != 0)
+                std::snprintf(who, sizeof(who), "pop %d", pop + 1);
             const int shown = slot >= 0 && texts ? slot : slot >= 0 ? -3 : -1;
-            if ((shown != s_GaugeSlot || now - s_GaugeLogAt >= 10000) && s_GaugeLogs < 600) {
+            if ((shown != gauge.m_Slot || now - gauge.m_LogAt >= 10000) && s_GaugeLogs < 600) {
                 s_GaugeLogs++;
-                s_GaugeLogAt = now;
+                gauge.m_LogAt = now;
                 if (shown >= 0)
-                    Logging.Log("[botw-coop] partner in het spel : levensbalk boven de partner in vak %d (%d/%d kwarten, %.1f m)",
-                        slot, s_GaugeLife, s_GaugeMax, static_cast<double>(s_GaugeDistance));
+                    Logging.Log("[botw-coop] partner in het spel : levensbalk boven %s in vak %d (%d/%d kwarten, %.1f m)",
+                        who, slot, gauge.m_Life, gauge.m_Max, static_cast<double>(gauge.m_Distance));
                 else if (shown == -3)
                     Logging.Log("[botw-coop] partner in het spel : levensbalk in vak %d maar tekstvakken of animatie niet gevonden : alleen de balk",
                         slot);
                 else
-                    Logging.Log("[botw-coop] partner in het spel : levensbalk gevraagd (%d/%d kwarten, %.1f m) maar niet gekregen "
-                        "(achter de camera, HUD verborgen of 10 dichtere balken)", s_GaugeLife, s_GaugeMax, static_cast<double>(s_GaugeDistance));
+                    Logging.Log("[botw-coop] partner in het spel : levensbalk van %s gevraagd (%d/%d kwarten, %.1f m) maar niet gekregen "
+                        "(achter de camera, HUD verborgen of 10 dichtere balken)", who, gauge.m_Life, gauge.m_Max, static_cast<double>(gauge.m_Distance));
             }
-            s_GaugeSlot = shown;
+            gauge.m_Slot = shown;
         }
 
         HOOK_DEFINE_TRAMPOLINE(PauseInfoUpdateHook) {
@@ -668,17 +743,18 @@ namespace coop::partner_ui {
 
         HOOK_DEFINE_TRAMPOLINE(GaugeUpdateHook) {
             static void Callback(std::uintptr_t self) {
-                const bool known = (Enabled() || AnyName() || s_ListOn)
+                const bool known = (Enabled() || AnyName() || s_ListOn || s_ResultOn || coop::minigame_menu::HudOn())
                     && HasVtable(self, MainScreen3DVtable, "MainScreen3D (levensbalken)", s_GaugeWarned);
                 const bool ours = known && Enabled();
-                if (ours)
-                    RequestPartnerGauge(self);
+                for (int pop = 0; ours && pop < Pops; pop++)
+                    RequestPartnerGauge(self, pop);
                 Orig(self);
-                if (ours)
-                    DecoratePartnerGauge(self);
+                for (int pop = 0; ours && pop < Pops; pop++)
+                    DecoratePartnerGauge(self, pop);
                 if (known) {
                     UpdateNames(self);
                     UpdateList(self);
+                    UpdateResult(self);
                 }
                 coop::notify::UpdateShownText();
             }
@@ -699,7 +775,11 @@ namespace coop::partner_ui {
         PuppetSample sample;
         sample.m_TimeMs = coop::clock::NowMs();
         sample.m_Valid = Enabled() && coop::remote_actor::PuppetPos(sample.m_Pos);
-        s_Puppet.Store(sample);
+        s_Puppet[0].Store(sample);
+        for (int i = 0; i < coop::pops::Extra; i++) {
+            sample.m_Valid = Enabled() && coop::pops::At(i, sample.m_Id, sample.m_Pos);
+            s_Puppet[i + 1].Store(sample);
+        }
         ClearFrozenList();
     }
 

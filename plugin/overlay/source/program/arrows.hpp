@@ -25,7 +25,10 @@ namespace coop::arrows {
         std::uint32_t m_Phase = 0, m_Kind = 0, m_Number = 0;
         float m_Pos[3] = {}, m_Velocity[3] = {};
         std::uint64_t m_TimeMs = 0;     /* alleen bij het sturen */
+        std::uint32_t m_Row = 0;        /* alleen bij ontvangst : rij van de schutter (players.hpp) */
     };
+    /* Ieder telt zijn pijlen vanaf 1 : met de rij erbij is een nummer van een schutter. Rij 0, de enige partner : ongewijzigd. */
+    constexpr std::uint32_t FlightNumber(std::uint32_t row, std::uint32_t number) { return row << 16 | number; }
     constexpr std::uint64_t MaxAgeMs = 500; /* langer in de rij : niet meer sturen */
     inline coop::rune_share::Queue<Msg, 128> g_Outgoing, g_Incoming;
 

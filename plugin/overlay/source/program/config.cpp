@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "minigame_ramp.hpp"
 #include "rupees.hpp"
 
 #include "dynsym.hpp"
@@ -72,6 +73,8 @@ namespace coop::config {
                 g_CutsceneRangeM = static_cast<int>(flag);
             if (std::sscanf(line, "partner_range=%u", &flag) == 1 && flag >= 30 && flag <= 2000)
                 g_PartnerRangeM = static_cast<int>(flag);
+            if (std::sscanf(line, "other_pops=%u", &flag) == 1 && flag <= 2)
+                g_OtherPops = static_cast<int>(flag);
             if (std::sscanf(line, "partner_hide=%u", &flag) == 1)
                 g_PartnerHide = flag != 0;
             /* Niet meer "meal=" : een oudere botw-coop.txt zet daar nog 1. */
@@ -81,8 +84,12 @@ namespace coop::config {
                 g_ExtraMessages = flag != 0;
             if (std::sscanf(line, "gestures=%u", &flag) == 1)
                 g_Gestures = flag != 0;
+            if (std::sscanf(line, "warp_look=%u", &flag) == 1)
+                g_WarpLook = flag != 0;
             if (std::sscanf(line, "starter_kit=%u", &flag) == 1)
                 g_StarterKit = flag != 0;
+            if (std::sscanf(line, "minigames=%u", &flag) == 1)
+                g_Minigames = flag != 0;
             if (std::sscanf(line, "minimap_edge=%u", &flag) == 1 && flag >= 40 && flag <= 1000)
                 g_MinimapEdgeM = static_cast<int>(flag);
             /* pvp= uit een oudere launcher telt niet meer : de host kiest (RULE FF, pvp.hpp). */
@@ -96,6 +103,10 @@ namespace coop::config {
                 g_PartnerHudInGame.store(flag != 0, std::memory_order_relaxed);
             if (std::sscanf(line, "partner_icon=%u", &flag) == 1)
                 g_PartnerIcon.store(flag != 0, std::memory_order_relaxed);
+#ifdef COOP_REMOTE_PAD
+            if (std::sscanf(line, "cutscene_again=%u", &flag) == 1)
+                g_CutsceneAgain = flag != 0;
+#endif
             if (std::sscanf(line, "partner_pins=%u", &flag) == 1)
                 g_PartnerPins.store(flag != 0, std::memory_order_relaxed);
             if (std::strncmp(line, "role=guest", 10) == 0)
@@ -104,6 +115,8 @@ namespace coop::config {
                 g_English = (line[5] == 'e' || line[5] == 'E') && (line[6] == 'n' || line[6] == 'N');
             if (std::sscanf(line, "desktop_hud_port=%u", &flag) == 1 && flag <= 65535)
                 g_DesktopHudPort.store(static_cast<std::uint16_t>(flag));
+            if (std::sscanf(line, "mouse_port=%u", &flag) == 1 && flag <= 65535)
+                g_MousePort.store(static_cast<std::uint16_t>(flag));
             if (std::sscanf(line, "revive_delay=%u", &flag) == 1 && flag <= 3600)
                 g_ReviveDelayS = static_cast<int>(flag);
             if (std::strncmp(line, "share_groups=", 13) == 0) {
@@ -186,8 +199,9 @@ namespace coop::config {
             char          (*m_Names)[NameLen];
             int           m_Max;
             std::atomic<int>* m_Count;
+            const char*   m_FollowMagic = nullptr;   /* tweede soort van hetzelfde bestand : g_GearFollows */
         };
-        ModelMap s_GearMap { "content:/botw-coop/gear-map.bin", "CGM1", "pieces d'armure", s_GearHashBuf, s_GearNameBuf, MaxGear, &g_GearCount };
+        ModelMap s_GearMap { "content:/botw-coop/gear-map.bin", "CGM1", "pieces d'armure", s_GearHashBuf, s_GearNameBuf, MaxGear, &g_GearCount, "CGM2" };
         ModelMap s_WeaponMap { "content:/botw-coop/weapon-map.bin", "CWM1", "armes", s_WeaponHashBuf, s_WeaponNameBuf, MaxWeapon, &g_WeaponCount };
         ModelMap s_ItemNameMap { "content:/botw-coop/item-names.bin", "CIN1", "noms d'objets", s_ItemHashBuf, s_ItemNameBuf, MaxItemNames, &g_ItemNameCount };
 
@@ -210,7 +224,8 @@ namespace coop::config {
             if (rc == 0)
                 rc = reinterpret_cast<ReadFn>(s_Read)(&got, file, 0, header, sizeof(header));
             std::memcpy(&n, header + 4, 4);
-            const bool valid = rc == 0 && got == 8 && std::memcmp(header, map.m_Magic, 4) == 0 && n > 0 && n <= cap
+            const bool follows = map.m_FollowMagic != nullptr && std::memcmp(header, map.m_FollowMagic, 4) == 0;
+            const bool valid = rc == 0 && got == 8 && (follows || std::memcmp(header, map.m_Magic, 4) == 0) && n > 0 && n <= cap
                 && size == static_cast<long>(8 + (4ull + GearNameLen) * n);
             if (valid) {
                 rc = reinterpret_cast<ReadFn>(s_Read)(&gotHashes, file, 8, s_GearHashes, 4ull * n);
@@ -228,6 +243,10 @@ namespace coop::config {
                     Logging.Log("[botw-coop] config: %s niet gesorteerd (item %u)", map.m_Path, i);
                     return;
                 }
+            }
+            if (map.m_FollowMagic != nullptr) {
+                g_GearFollows.store(follows);
+                Logging.Log("[botw-coop] config: kleding van de partner %s", follows ? "volgt de botten van het lijf (geen eigen reeksen)" : "speelt eigen reeksen");
             }
             map.m_Count->store(static_cast<int>(n), std::memory_order_release);
             Logging.Log("[botw-coop] config: %u %s te tonen bij de partner", n, map.m_What);
@@ -403,6 +422,21 @@ namespace coop::config {
             Logging.Log("[botw-coop] config: gevechtswaarden : %d wapens, %d stukken harnas", weapons, n - weapons);
         }
 
+        /* Eigen banen voor de minigames (tools/build_tracks.py). Zonder dit bestand zijn er geen, en zegt minigame_ramp dat zelf. */
+        void LoadTracks() {
+            static std::uint8_t s_Data[24576];
+            FileHandle file {};
+            long size = 0;
+            std::size_t got = 0;
+            if (reinterpret_cast<OpenFn>(s_Open)(&file, "content:/botw-coop/tracks.bin", OpenMode_Read) == 0) {
+                const bool fits = reinterpret_cast<GetSizeFn>(s_Size)(&size, file) == 0 && size > 0 && size <= static_cast<long>(sizeof(s_Data));
+                if (!fits || reinterpret_cast<ReadFn>(s_Read)(&got, file, 0, s_Data, static_cast<std::size_t>(size)) != 0)
+                    got = 0;
+                reinterpret_cast<CloseFn>(s_Close)(file);
+            }
+            coop::minigame_ramp::Take(s_Data, static_cast<long>(got));
+        }
+
         const CombatStat* FindCombat(std::uint32_t hash) {
             int lo = 0, hi = s_CombatCount.load(std::memory_order_acquire) - 1;
             while (lo <= hi) {
@@ -515,7 +549,7 @@ namespace coop::config {
         s_Read = readAddr;
         s_Close = closeAddr;
         struct AfterConfig {
-            ~AfterConfig() { LoadSyncFlags(); LoadGearMap(); CheckPuppet(); LoadTravelPoints(); LoadCutscenes(); LoadCombatStats(); } /* apres la lecture des reglages (share_groups) */
+            ~AfterConfig() { LoadSyncFlags(); LoadGearMap(); CheckPuppet(); LoadTravelPoints(); LoadCutscenes(); LoadCombatStats(); LoadTracks(); } /* apres la lecture des reglages (share_groups) */
         } afterConfig;
 
         /*

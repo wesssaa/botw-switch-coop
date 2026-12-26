@@ -33,6 +33,9 @@ namespace coop::puppet_pose {
         int m_Curve = 0;                  /* idem voor wie rent (Curve) : pas bij een echte bocht */
         int m_Slope = 0;                  /* loopt een helling op (1) of af (-1) (Slope) */
         int m_Rise = 0;                   /* Magnesis : het voorwerp hangt hoog (1) of laag (-1) (Rise) */
+        bool m_Low = false;               /* hurkte toen hij bevroor */
+        int m_Pitch = 0;                  /* boog omhoog (1, 2) of omlaag (-1, -2) (BowPitch) */
+        int m_Aim = 0;                    /* rijdend richten : 0 = recht vooruit, dan om de 30 graden linksom (AimSector) */
     };
 
     constexpr bool Same(const char* a, const char* b) {
@@ -63,6 +66,7 @@ namespace coop::puppet_pose {
         const char* m_Base = nullptr;
         const char* m_Mid = "";
         const char* m_Tail = "";
+        const char* m_End = "";
     };
 
     constexpr const char* HoldTail(std::uint8_t hold) {
@@ -81,6 +85,15 @@ namespace coop::puppet_pose {
         if (ahead && BigTorch(in))
             return in.m_Hold == HoldLsword ? "_FL" : "_FP";
         return in.m_Burning && in.m_Hold == HoldSword ? "_F" : HoldTail(in.m_Hold);
+    }
+    /* Wat hij boven zijn hoofd draagt, en dan alles wat hij in de lucht in zijn handen kan hebben : die armen blijven staan terwijl
+       zijn benen springen, vallen of neerkomen (Player_Jump.bas en Fall.bas). */
+    constexpr const char* CarryTail(std::uint8_t state) {
+        return state == Carry ? "_HR" : state == CarryBomb ? "_HB" : state == CarryBarrel ? "_HT" : state == CarryPot ? "_HP" : "";
+    }
+    constexpr const char* AirTail(const Input& in) {
+        const char* const carried = CarryTail(in.m_State);
+        return *carried != '\0' ? carried : HeldTail(in);
     }
     /* Zonder bekend wapen : zwaard. */
     constexpr const char* MeleeTail(std::uint8_t melee) { return melee == HoldLsword ? "_L" : melee == HoldSpear ? "_P" : "_S"; }
@@ -120,7 +133,6 @@ namespace coop::puppet_pose {
             case ClimbWait: return "ClimbWait";
             case SwimWait: return "SwimWait";
             case SwimDash: return "SwimDash";
-            case Fall: return "Fall";
             case Slide: return "Slide";
             case LadderDown: return "LadderDown";
             case LadderWait: return "LadderWait";
@@ -147,8 +159,11 @@ namespace coop::puppet_pose {
 
     constexpr const char* Side(int lean) { return lean > 0 ? "L" : lean < 0 ? "R" : ""; }
 
-    /* Motor zonder iets in het bovenlijf : bochten, omdraaien op de plek, slip, schuin glijden, gas geven. */
+    /* Motor zonder actie : bochten, omdraaien op de plek, slip, schuin glijden, gas geven, wheelie ; met of zonder wapen in de hand. */
     constexpr Pose BikePose(const Input& in) {
+        const char* const tail = HoldTail(in.m_Hold);
+        if (in.m_State == Wheelie)
+            return { "BikeWheelie", Side(in.m_Lean), tail };
         if (in.m_Hold == HoldRideDrift)
             return { "BikeDrift", in.m_Lean < 0 ? "R" : "L" };
         if (in.m_Hold == HoldRideSlide)
@@ -156,8 +171,70 @@ namespace coop::puppet_pose {
         if (in.m_Hold == HoldRideBoost && in.m_Flat < 2.0f)
             return { "BikeBoost" };
         if (in.m_Lean != 0 && in.m_Flat < 2.0f)
-            return { "BikeTurn", Side(in.m_Lean) };
-        return { BikeGait(in.m_Flat), in.m_Flat < 2.0f ? "" : Side(in.m_Lean) };
+            return { "BikeTurn", Side(in.m_Lean), tail };
+        return { BikeGait(in.m_Flat), in.m_Flat < 2.0f ? "" : Side(in.m_Lean), tail };
+    }
+
+    /*
+     * Richten in het zadel : zijn onderlijf draait mee met de boog. De hoek staat niet in een bericht ; de boog zelf wel (WPN, plek
+     * t.o.v. zijn eigen plek : x links, y omhoog, z voor). Bij recht vooruit staat die 18 graden naar rechts en op ruim een halve meter
+     * van zijn midden (clips Bow_Attack_*_Draw_Lower_F en _B met Bow_Attack_Charge). before : vorige keuze ; de grens ligt 5 graden
+     * verder dan het midden, anders wisselt hij heen en weer. Op zijn rug of nog onderweg : geen nieuwe keuze.
+     */
+    constexpr int AimSectors = 12;
+    constexpr bool BowDrawnAt(float x, float y, float z) { return y > 0.2f && x * x + z * z > 0.4f * 0.4f; }
+    constexpr int AimSector(int before, float bowDegrees) {
+        const auto turned = [](float d) {
+            while (d < -180.0f)
+                d += 360.0f;
+            while (d >= 180.0f)
+                d -= 360.0f;
+            return d;
+        };
+        const float aim = turned(bowDegrees + 18.0f);
+        if (before >= 0 && before < AimSectors && Abs(turned(aim - 30.0f * static_cast<float>(before))) <= 20.0f)
+            return before;
+        const int sector = static_cast<int>((aim + 360.0f + 15.0f) / 30.0f);
+        return sector % AimSectors;
+    }
+    /*
+     * Boog omhoog en omlaag. Het spel buigt daarvoor zijn rug ; geen bericht zegt hoeveel, maar de boog zelf wijst erheen (de min-x-as van
+     * Weapon_L ; bij recht vooruit 7 graden omhoog en 4 naar rechts, clip Bow_Attack_Charge). De pop heeft vaste hoeken : te voet stil 22 en
+     * 48 graden, lopend en rijdend 32 (build_puppet.py, AIM_KNOTS). Ruimer eruit dan erin, zoals hierboven.
+     */
+    constexpr float BowLevel = 7.0f, BowAxisRight = 4.0f;
+    constexpr int BowPitch(int before, float degrees) {
+        const float up = degrees - BowLevel, size = Abs(up);
+        const bool same = before != 0 && (before > 0) == (up > 0.0f);
+        const int deep = same ? (before > 0 ? before : -before) : 0;
+        const int level = size > (deep >= 2 ? 31.0f : 36.0f) ? 2 : size > (deep >= 1 ? 9.0f : 14.0f) ? 1 : 0;
+        return up > 0.0f ? level : -level;
+    }
+    /* near : de reeksen met vier hoeken. */
+    constexpr Pose Pitched(Pose p, const Input& in, bool near) {
+        if (in.m_Pitch != 0)
+            p.m_End = in.m_Pitch > 0 ? (!near ? "_U" : in.m_Pitch > 1 ? "_U2" : "_U1") : (!near ? "_D" : in.m_Pitch < -1 ? "_D2" : "_D1");
+        return p;
+    }
+
+    constexpr const char* AimNumbers[AimSectors] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11" };
+
+    /* Te paard of op de motor. */
+    constexpr Pose RidePose(const Input& in) {
+        const bool horse = in.m_State == Horse;
+        if (in.m_Shot || in.m_Drawing || in.m_Hold == HoldRideAim)
+            return Pitched({ horse ? "Horse" : "Bike", in.m_Shot && in.m_Pitch == 0 ? "Shot" : "Aim", AimNumbers[in.m_Aim >= 0 && in.m_Aim < AimSectors ? in.m_Aim : 0] }, in, false);
+        if (in.m_Hold == HoldRideCharge)
+            return { horse ? "HorseCharge" : "BikeCharge", horse ? "" : Side(in.m_Lean), MeleeTail(in.m_Melee) };
+        if (in.m_Hold == HoldRideThrow)
+            return { horse ? "Horse" : "Bike", "Throw", MeleeTail(in.m_Melee) };
+        if (in.m_Hold == HoldRideWhistle && in.m_State != Wheelie)
+            return { horse ? HorseGait(in.m_Flat) : BikeGait(in.m_Flat), "_Whistle" };
+        if (!horse)
+            return BikePose(in);
+        if (in.m_Flat >= Still && in.m_Forward < -0.5f)
+            return { "HorseBack", HoldTail(in.m_Hold) };
+        return { HorseGait(in.m_Flat), in.m_Flat >= Still ? Side(in.m_Lean) : "", HoldTail(in.m_Hold) };
     }
 
     /* Paraglider : de clip volgt waar hij heen gaat t.o.v. zijn lijf (Player_ParashawlGlide.bas). */
@@ -199,21 +276,13 @@ namespace coop::puppet_pose {
 
     constexpr Pose Choose(const Input& in) {
         const std::uint8_t s = in.m_State;
-        if (s == Horse || s == Bike) {
-            const char* act = in.m_Shot ? "_Shot" : in.m_Hold == HoldRideAim || in.m_Drawing ? "_Aim"
-                : in.m_Hold == HoldRideWhistle ? "_Whistle" : in.m_Hold == HoldRideCharge ? "_Charge" : "";
-            if (in.m_Hold == HoldRideCharge && !in.m_Shot && !in.m_Drawing)
-                return { s == Horse ? HorseGait(in.m_Flat) : BikeGait(in.m_Flat), act, MeleeTail(in.m_Melee) + 1 };
-            if (s == Bike && *act == '\0')
-                return BikePose(in);
-            if (s == Horse && *act == '\0' && in.m_Flat >= Still && in.m_Forward < -0.5f)
-                return { "HorseBack" };
-            if (s == Horse && *act == '\0' && in.m_Flat >= Still)
-                return { HorseGait(in.m_Flat), Side(in.m_Lean) };
-            return { s == Horse ? HorseGait(in.m_Flat) : BikeGait(in.m_Flat), act };
+        if (Riding(s))
+            return RidePose(in);
+        if (s == ZoraRide && (in.m_Shot || in.m_Drawing || in.m_Hold == HoldRideAim)) { /* zit zoals op een paard */
+            Input rides = in;
+            rides.m_State = Horse;
+            return RidePose(rides);
         }
-        if (s == Wheelie)
-            return { "BikeWheelie", Side(in.m_Lean) };
         if (s == Glide)
             return GlidePose(in);
         if (s == Swim)
@@ -223,15 +292,20 @@ namespace coop::puppet_pose {
         if (s == Surf || s == SurfAir) {
             const bool air = s == SurfAir || in.m_Hold == HoldAirAim, aim = in.m_Hold == HoldSurfAim || in.m_Hold == HoldAirAim || in.m_Drawing;
             if (in.m_Shot || aim)
-                return { air ? "SurfAir" : "Surf", in.m_Shot ? "_Shot" : "_Aim" };
+                return Pitched({ air ? "SurfAir" : "Surf", in.m_Shot ? "_Shot" : "_Aim" }, in, true);
             return { air ? "SurfAir" : in.m_Lean > 0 ? "SurfL" : in.m_Lean < 0 ? "SurfR" : in.m_Flat < 1.5f ? "SurfN" : "Surf" };
         }
         /* Boog : ook als hij tussen twee berichten al gespannen en geschoten heeft. */
-        if (s == SneakAim || (s == Sneak && (in.m_Shot || in.m_Drawing)))
+        if (s == SneakAim || (s == Sneak && (in.m_Shot || in.m_Drawing))) {
+            if (in.m_Pitch != 0)
+                return Pitched({ in.m_Shot ? "SneakShot" : in.m_Flat >= 0.3f ? "SneakAimWalk" : "SneakAim" }, in, in.m_Shot || in.m_Flat < 0.3f);
             return { in.m_Shot ? "SneakShot" : in.m_Flat >= 0.3f ? "SneakAimWalk" : in.m_Lean > 0 ? "SneakTurnL" : in.m_Lean < 0 ? "SneakTurnR" : "SneakAim" };
+        }
         if (s == Aim || ((in.m_Shot || in.m_Drawing) && (s == Ground || s == Guard || s == Lock || s == Fall))) {
             if (in.m_Hold == HoldAirAim || s == Fall || in.m_Vy < -2.0f)
-                return { in.m_Shot ? "ShotAir" : "AimAir" };
+                return Pitched({ in.m_Shot ? "ShotAir" : "AimAir" }, in, true);
+            if (in.m_Pitch != 0) /* ook tijdens het pakken van een pijl : anders zakt hij na elk schot even terug */
+                return Pitched({ in.m_Shot ? "Shot" : "Aim", AimedLegs(in) }, in, in.m_Flat < Still);
             if (!in.m_Shot && !in.m_Loading)
                 return { "Aim", TurningLegs(in) };
             return { in.m_Shot ? "Shot" : "Load", AimedLegs(in) };
@@ -240,6 +314,10 @@ namespace coop::puppet_pose {
             return { "SlideB" };
         if (s == Fall && in.m_Hold == HoldRoll)
             return { "Rolling" };
+        if (s == Fall || (in.m_Vy < -4.0f && *CarryTail(s) != '\0'))
+            return { "Fall", AirTail(in) };
+        if (s == Frozen && in.m_Low)
+            return { "SneakFrozen" };
         if (const char* fixed = FixedSequence(s))
             return { fixed };
         switch (s) {
@@ -274,7 +352,7 @@ namespace coop::puppet_pose {
             default: break;
         }
         if (in.m_Vy < -6.0f)
-            return { "Fall" };
+            return { "Fall", AirTail(in) };
         if (in.m_Flat < Still)
             return { "Wait", HeldTail(in) };
         if (in.m_Slope == 0 && in.m_Curve != 0 && in.m_Flat >= WalkMax && !BigTorch(in))
@@ -320,8 +398,44 @@ namespace coop::puppet_pose {
         return {};
     }
 
-    /* Rijden met een slag : naam bij de gang van het paard of de motor. */
-    constexpr const char* RideCut(std::uint8_t melee) { return melee == HoldLsword ? "_CutL" : melee == HoldSpear ? "_CutP" : "_CutS"; }
+    /* Slag in het zadel : hele lijf (Player_CutHorseRide.bas), links of rechts, en hoe hoog. */
+    enum class CutWay : std::uint8_t { Straight, Down2, Down1, Up1, Up2, BackUp, BackDown }; /* Down2 .. BackDown reizen als ActRideAim + 0 .. 5 */
+    constexpr Pose RideCut(bool horse, bool left, std::uint8_t melee, CutWay way = CutWay::Straight) {
+        constexpr const char* Right[] = { "Cut", "CutD2", "CutD1", "CutU1", "CutU2", "CutBU", "CutBD" };
+        constexpr const char* Left[] = { "CutLeft", "CutLeftD2", "CutLeftD1", "CutLeftU1", "CutLeftU2", "CutLeftBU", "CutLeftBD" };
+        const bool spear = melee == HoldSpear;
+        if (spear && (way == CutWay::Down2 || way == CutWay::Up2))
+            way = way == CutWay::Up2 ? CutWay::Up1 : CutWay::Down1;
+        else if (!spear && way >= CutWay::BackUp)
+            way = way == CutWay::BackUp ? CutWay::Up1 : CutWay::Down1;
+        return { horse ? "Horse" : "Bike", (left ? Left : Right)[static_cast<int>(way)], MeleeTail(melee) };
+    }
+    /*
+     * Aan welke kant slaat Link in het zadel ? De reeks heet links en rechts hetzelfde ; zijn hand (Weapon_R) niet : in de clips is die op
+     * beeld 2 en 3 links van zijn midden (x 0,23 tot 0,96) of rechts (x -0,39 en verder). In rust houdt hij hem ook rechts, dus rechts
+     * telt pas een beeld later. 1 links, -1 rechts, 0 nog niet te zien. age : beelden sinds het begin.
+     */
+    constexpr int RideCutSide(float x, std::uint32_t age) {
+        return age < 2 ? 0 : x > 0.1f ? 1 : (x < -0.2f && age >= 3) || age >= 5 ? -1 : 0;
+    }
+
+    /*
+     * Hoe hoog slaat hij, en bij de speer : schuin naar achteren ? Ook dat zegt zijn hand, op hetzelfde beeld (y omhoog en z voor, gemeten
+     * in de 72 clips *_Attack_Horse_* en *_Attack_Motorcycle_*). Te paard zit hij 0,17 m lager. De grenzen liggen midden tussen twee clips.
+     */
+    constexpr CutWay RideCutWay(bool horse, bool left, std::uint8_t melee, float y, float z) {
+        const float up = horse ? y + 0.17f : y;
+        if (melee == HoldSpear) {
+            if (left ? z < 0.4f : z < 0.0f)
+                return up > (left ? 0.77f : 0.4f) ? CutWay::BackUp : CutWay::BackDown;
+            if (left)
+                return up > 0.4f ? CutWay::Up1 : CutWay::Down1; /* links heeft de speer geen rechte steek */
+            return up > 0.53f ? CutWay::Up1 : up < 0.12f ? CutWay::Down1 : CutWay::Straight;
+        }
+        const bool wide = left && melee != HoldLsword; /* zwaard naar links : de hand gaat verder omhoog en omlaag */
+        const float d = up - (melee == HoldLsword ? 0.5f : 0.38f), one = wide ? 0.17f : 0.105f, two = wide ? 0.47f : 0.31f;
+        return d > two ? CutWay::Up2 : d > one ? CutWay::Up1 : d < -two ? CutWay::Down2 : d < -one ? CutWay::Down1 : CutWay::Straight;
+    }
 
     /* Flurry rush : elke volgende slag heeft een eigen clip (Player_CutJustRush.bas) : zwaard 5, speer 7, tweehandig 2. nr vanaf 1. */
     constexpr Pose RushPose(int nr, std::uint8_t melee) {
@@ -335,7 +449,7 @@ namespace coop::puppet_pose {
     constexpr CutVariant WeaponCuts[] = {
         { "CutS1", true }, { "CutS2", false }, { "CutS3", false }, { "CutSF", true }, { "CutDash", true }, { "CutFall", true },
         { "CutJump", true }, { "CutLand", true }, { "CutFallLand", true }, { "CutCharge", true }, { "CutRush", true },
-        { "CutNinja", true }, { "CutJust", true },
+        { "CutNinja", true }, { "CutJust", true }, { "CutJustEnd", true },
     };
     constexpr const char* CutTail(const char* sequence, std::uint8_t melee) {
         if (melee == HoldLsword && Same(sequence, "Catch"))
@@ -385,7 +499,7 @@ namespace coop::puppet_pose {
     /* Voegt basis, midden en staart samen ; vals als het niet past. */
     constexpr bool Join(char* out, std::size_t size, const Pose& p) {
         std::size_t n = 0;
-        for (const char* part : { p.m_Base, p.m_Mid, p.m_Tail })
+        for (const char* part : { p.m_Base, p.m_Mid, p.m_Tail, p.m_End })
             for (; part != nullptr && *part != '\0'; part++) {
                 if (n + 1 >= size)
                     return false;

@@ -1,4 +1,6 @@
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace BotwCoopLauncher;
 
@@ -105,6 +107,8 @@ public sealed class Settings
     public string RyujinxProfile { get; set; } = "";
     /// <summary>De uitleg over profielen is bij Eden gelezen (daar kiest de speler het profiel in Eden zelf).</summary>
     public bool EdenProfileExplained { get; set; }
+    /// <summary>Maat en plek van het venster van de launcher (MainForm.PlaceText); leeg = gewoon in het midden.</summary>
+    public string WindowPlace { get; set; } = "";
     /// <summary>Exe waarvoor Windows al gevraagd is het icoon opnieuw te lezen (versie en tijd van het bestand).</summary>
     public string IconRefreshedFor { get; set; } = "";
     /// <summary>Profiel van voor de co-op, terug te zetten na het spelen (leeg = niets te doen).</summary>
@@ -112,6 +116,12 @@ public sealed class Settings
     public string ProfileRestoreDataDir { get; set; } = "";
     /// <summary>Empreinte des fichiers du jeu et de la version des scripts ayant servi a la generation.</summary>
     public string GeneratedKey { get; set; } = "";
+
+    /// <summary>
+    /// Wat deze launcher niet kent (van een andere versie): blijft in het bestand staan, zodat teruggaan of bijwerken niets wist.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, JsonElement> Unknown { get; set; }
 
     /// <summary>Dossier de travail ; --work-dir le remplace (essais).</summary>
     public static string WorkDirOverride;
@@ -132,20 +142,70 @@ public sealed class Settings
             try
             {
                 if (File.Exists(FilePath))
-                    return JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? new Settings();
+                    return Known(JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? throw new JsonException());
                 return new Settings { Language = L.English };   // de launcher voor het eerst open
             }
-            catch (IOException) when (attempt < 5)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException && attempt < 5)
             {
                 Thread.Sleep(100);   // even bezet (virusscanner, andere launcher)
             }
             catch (Exception)
             {
-                // Fichier abime : on repart des valeurs par defaut (kopie bewaren).
+                // Fichier abime (kopie bewaren) : nooit terug naar de standaard. Wat er nog goed in staat telt, de rest komt uit
+                // de laatste reservekopie.
                 try { File.Copy(FilePath, FilePath + ".kapot", true); } catch (Exception) { }
-                return new Settings { LoadFailed = true };
+                var s = Known(Rescue());
+                s.LoadFailed = true;
+                return s;
             }
         }
+    }
+
+    static Settings Known(Settings s)
+    {
+        s._saved = s.ToJson();
+        return s;
+    }
+
+    static Settings Rescue()
+    {
+        var good = new JsonObject();
+        foreach (var source in new[] { SettingsBackup.Newest(SettingsBackup.Launcher), RyujinxControllers.Read(FilePath) })
+            foreach (var (key, value) in source ?? new JsonObject())
+                try
+                {
+                    var alone = new JsonObject { [key] = value?.DeepClone() };
+                    if (value != null && alone.Deserialize(SettingsJson.Default.Settings) != null)
+                        good[key] = value.DeepClone();
+                }
+                catch (JsonException) { }   // deze ene instelling is stuk
+        return good.Deserialize(SettingsJson.Default.Settings);
+    }
+
+    /// <summary>Deze waarden overnemen (vangnet na een update).</summary>
+    internal void Put(IEnumerable<KeyValuePair<string, JsonNode>> values)
+    {
+        var all = (JsonObject)JsonNode.Parse(ToJson());
+        foreach (var (key, value) in values)
+            all[key] = value?.DeepClone();
+        var made = all.Deserialize(SettingsJson.Default.Settings);
+        foreach (var p in typeof(Settings).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            if (p.CanWrite && p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() == null)
+                p.SetValue(this, p.GetValue(made));
+        _saved = ToJson();
+    }
+
+    /// <summary>Zoals het gelezen of het laatst opgeslagen is: wat daarna anders is, heeft de speler gekozen.</summary>
+    string _saved;
+
+    void ReportChoices(string json)
+    {
+        if (_saved != null && _saved != json && !SettingsGuard.ByUpdate)
+        {
+            var before = (JsonObject)JsonNode.Parse(_saved);
+            SettingsGuard.Chosen(FilePath, ((JsonObject)JsonNode.Parse(json)).Where(x => !JsonNode.DeepEquals(x.Value, before[x.Key])).Select(x => x.Key).ToList());
+        }
+        _saved = json;
     }
 
     static readonly object SaveGate = new();
@@ -159,8 +219,10 @@ public sealed class Settings
         {
             Directory.CreateDirectory(WorkDir);
             var tmp = FilePath + "." + Environment.ProcessId + ".tmp";
-            File.WriteAllText(tmp, ToJson());
+            var json = ToJson();
+            File.WriteAllText(tmp, json);
             File.Move(tmp, FilePath, true);
+            ReportChoices(json);
             LoadFailed = false;
         }
     }
@@ -173,6 +235,8 @@ public sealed class Settings
     {
         if (!string.IsNullOrEmpty(overrideDir))
             return overrideDir;
+        if (LookOnly.On)
+            return LookOnly.DataDir;
         // Eden (son executable est choisi dans le meme champ) : voir Eden.cs.
         if (Eden.IsEdenExe(RyujinxExe))
             return Eden.DataDir(RyujinxExe);

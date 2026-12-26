@@ -37,6 +37,7 @@ namespace coop::transfers {
     struct MenuPick {
         coop::game::PouchEntry m_Item;
         int m_Count = 1;
+        int m_To = 0;      /* ontvanger */
     };
 
     /* Waarom dit voorwerp niet weg kan (tekst voor de speler), of nullptr. Elke draad. */
@@ -63,7 +64,7 @@ namespace coop::transfers {
     /* Fil reseau : volgende regel van snel geven (GIVE, GIVR, GIVD), ook zonder logboek te verzenden. */
     bool PopQuickOutgoing(char* out, std::size_t cap);
     /* Voor wie die regel is (nummer van de speler) ; 0 : voor de relay of voor iedereen. */
-    int QuickReceiver(const char* line);
+    int QuickReceiver(char* line);   /* haalt hem ook van de regel af */
 
     /* Speldraad : GIVX (voor ons) of GIVT (van ons af) uit de bevestigde bezorging, na de id. */
     coop::mail::Result OnMail(std::uint64_t id, const char* line);

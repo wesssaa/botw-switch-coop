@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 
+#include "players.hpp"
 #include "session.hpp"
 
 #include "seqvalue.hpp"
@@ -19,6 +20,7 @@
 namespace coop::ice {
 
     constexpr int Slots = 3;
+    constexpr int CopySlots = Slots * coop::players::Max; /* kopieen : rij van de speler (player_rows.hpp) * Slots + vak */
 
     struct State {
         coop::session::SpatialScope m_Scope;
@@ -30,7 +32,7 @@ namespace coop::ice {
     /* Ecrit par le fil du jeu, lu par le fil reseau. */
     inline SeqValue<State> g_Local[Slots];
     /* Ecrit par le fil reseau (messages ICE du partenaire), lu par le fil du jeu. */
-    inline SeqValue<State> g_Remote[Slots];
+    inline SeqValue<State> g_Remote[CopySlots];
 
     // Demande de briser le pilier d'origine après une commande native sur sa copie.
     constexpr std::uint64_t ShatterLifetimeMs = 3000;
@@ -40,8 +42,8 @@ namespace coop::ice {
         std::uint32_t m_Serial = 0;
         int m_Owner = 0;
     };
-    inline SeqValue<Shatter> g_ShatterOutgoing[Slots];
-    inline SeqValue<Shatter> g_ShatterIncoming[Slots];
+    inline SeqValue<Shatter> g_ShatterOutgoing[CopySlots];
+    inline SeqValue<Shatter> g_ShatterIncoming[CopySlots]; /* rij van wie het vraagt, vak van onze pilaar */
 
     void Install();
 

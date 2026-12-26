@@ -222,7 +222,7 @@ namespace coop::switches {
         if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0 || !coop::config::g_SwitchSync)
             return;
         std::memcpy(s_PlayerPos, st.m_Pos, sizeof(s_PlayerPos));
-        coop::game::ForEachListedActor(OnActor, nullptr);
+        coop::game::ForEachNamedActor([](const char* name) { return std::strncmp(name, "SwitchStep", 10) == 0; }, OnActor, nullptr);
         for (Entry& e : s_Entries)
             if (e.m_Hash != 0 && s_Frames - e.m_SeenFrame > Forget) {
                 if (e.m_LocalPressed)

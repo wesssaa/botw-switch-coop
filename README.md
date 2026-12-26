@@ -8,13 +8,13 @@
 [![Platform: Windows, Ryujinx](https://img.shields.io/badge/platform-Windows%20%7C%20Ryujinx-informational)](#what-you-need)
 [![License](https://img.shields.io/github/license/wesssaa/botw-switch-coop)](#license-and-legal)
 
-![BotW Switch Co-op: play Breath of the Wild online with a friend](docs/images/banner.jpg)
+![BotW Switch Co-op: play Breath of the Wild online with friends](docs/images/banner.jpg)
 
-Play *The Legend of Zelda: Breath of the Wild* online with a friend. This free fan-made BotW multiplayer mod adds
-**two-player online co-op** to the **Nintendo Switch version (1.9.0)** of the game, running on the **Ryujinx** emulator on
-a Windows PC.
-You both walk around in the same Hyrule, see each other, fight the same enemies and share your progress. A launcher
-does the installing for you.
+Play *The Legend of Zelda: Breath of the Wild* online with friends. This free fan-made BotW multiplayer mod adds
+**online co-op for up to four players** to the **Nintendo Switch version (1.9.0)** of the game, running on the **Ryujinx**
+emulator on Windows PCs.
+You walk around in the same Hyrule, see each other, fight the same enemies, play minigames and share your progress. A
+launcher does the installing for you.
 
 This is not the well-known Breath of the Wild multiplayer mod for the Wii U version and Cemu. It is a separate
 project, and the two do not work together. See [the FAQ on the website](https://wesssaa.github.io/botw-switch-coop/faq.html).
@@ -60,6 +60,8 @@ This mod is young and changes quickly. Expect bugs.
 
 **Still shaky:**
 
+- Three or four players: we tested this with simulated players, not yet with four real people.
+- Minigames and playing with a keyboard and mouse are new in V1.2. We haven't played the minigames online together yet.
 - Newer parts have had little testing in real play: giving several items at once, arrows shot by your friend, objects
   moved with runes, trees and broken objects after loading, enemies that appear at night, long-distance teleports, and
   shared fire, weather and Blood Moons.
@@ -86,7 +88,7 @@ Each player needs all of this on their own PC:
 This project does not provide the game, the update, firmware or keys, and cannot help you find them. Please don't ask
 for them in the issues.
 
-You must both use **the same version** of this mod.
+Everyone must use **the same version** of this mod.
 
 ## What it works with
 
@@ -123,7 +125,7 @@ whether it worked or not.
 
 ## Installing, step by step
 
-The host and the friend both do this once. This is the launcher:
+The host and every friend do this once. This is the launcher:
 
 ![The launcher: choose I'm hosting or I'm joining a friend, then press Play](docs/images/launcher.png)
 
@@ -154,8 +156,8 @@ The host and the friend both do this once. This is the launcher:
 
 ## Playing together
 
-One of you is the **host**. The host's PC runs a small server, and the friend connects to it. There is no central
-server and no account.
+One of you is the **host**. The host's PC runs a small server, and up to three friends connect to it. They all use the
+same address and password. There is no central server and no account.
 
 ### Connecting to each other
 
@@ -206,11 +208,11 @@ The address you type is readable on screen, so cover it if you are streaming.
 
 The first time, both choose **New Game**. Later you both continue your co-op save. Once you are in the world you see
 "Coop: connected", and a little later you see each other. If the connection drops, the mod keeps trying to reconnect by
-itself. If the host stays away, the friend's game pauses, saves and closes after five minutes.
+itself. If the host stays away, the friends' games pause, save and close after five minutes.
 
 ## What you share and what stays yours
 
-| Shared by both of you | Your own |
+| Shared by everyone | Your own |
 | --- | --- |
 | Time of day, weather and the Blood Moon | Weapons, materials, food and the rest of your bag |
 | Shrines, towers and Divine Beasts | Hearts and stamina |
@@ -228,12 +230,12 @@ itself. If the host stays away, the friend's game pauses, saves and closes after
 Your friend is a moving Link in your world with their own clothes, weapons, shield and bow. You see them walk, climb,
 swim, glide, ride and fight, up to about 500 metres away. You can see where they are on the map and minimap. The mod can
 also show their name and online status in the pause menu and their hearts above their head. At the bottom of the screen
-you see who is playing: **P1** (blue) is always the host and **P2** (red) is the friend.
+you see who is playing: **P1** (blue) is always the host, then **P2** (red), **P3** (green) and **P4** (yellow).
 
 ### Giving items
 
 1. Open your bag and press **A** on an item.
-2. Choose **Give to** followed by your friend's name.
+2. Choose **Give to** followed by your friend's name. With three or four players, you first pick a friend.
 3. If you have more than one, choose how many: left and right change it by 1, up and down by 10. Pressing left at 1
    jumps to everything you can give. Hold a direction to go faster.
 4. Press **A** to give, or **B** to go back.
@@ -253,8 +255,8 @@ come off first. Of the arrow type you have equipped, you always keep one.
 - **Ask your friend to come to you:** hold the **right stick** in for 1.5 seconds.
 
 Your friend has to agree first. You can turn that question off with **Teleport only with permission** in the
-launcher's **Co-op options**. If you are close (up to 250 metres), you land next to your friend. Further away you may
-travel to a shrine or tower near them first. If it can't happen right now, for example during a cutscene, the mod
+launcher's **Co-op options**. You arrive next to your friend, with a loading screen if they are far away. If your friend is
+climbing or gliding, you join them with the same speed. With three or four players, you first pick a friend. If it can't happen right now, for example during a cutscene, the mod
 waits. Hold the same stick again to cancel your request. It does not work in the Trial of the Sword.
 
 When your friend enters a shrine or a Divine Beast, you are asked whether you want to join.
@@ -271,9 +273,27 @@ Enemies have the same health and position for both of you, so you can fight them
 gold ones, Lynels, Hinoxes, Taluses and Moldugas) drop loot for both players if you are both nearby. Normal enemies
 drop their loot once, so share it.
 
+Lynels, Hinoxes, Taluses, Stalnoxes and Moldugas are different: each of you fights your own copy. When you fight the
+same one together, its health goes down for all of you.
+
 **Friendly fire** is early in development and off by default. Swords, arrows and bombs then do nothing to your friend. Only the host can
 turn it on, on the main screen under **I'm hosting**, and it counts for both players from the next time the host clicks
 Play. When it is on, you can block your friend's hits from the front by holding **ZL** with a shield.
+
+### Minigames
+
+New in V1.2. Open the system menu, where Save and Load are, and choose **Minigames**. Play alone against the clock, or
+invite the others: they get a question and can say no.
+
+| Minigame | What you do |
+| --- | --- |
+| Shield surfing | Race down a long half-pipe through 17 gates. Everyone gets the same fast shield. |
+| Paraglider race | Glide through nine gates. Everyone flies at the same steady speed. |
+| Climbing race | Reach the top first. |
+| Archery | Hit as many targets as you can. Everyone gets the same bow. |
+
+Everyone has the same hearts and stamina during a minigame. The game saves first. Afterwards it loads that save again,
+so your own items, hearts, stamina and rupees come back, and nothing from the minigame ends up in your save.
 
 ### Runes
 
@@ -318,7 +338,8 @@ You see your friend ride and glide. Everyone has their own horses and motorcycle
 | **ZL** with a shield | Block hits, including your friend's if friendly fire is on |
 
 A short press on a stick still does what it does in the normal game. **Settings > Controls** in the launcher
-shows an overview. There you also choose your controller or keyboard and set the buttons. A new controller is picked by
+shows an overview. There you also choose your controller or keyboard and set the buttons. With **Keyboard and mouse**, the mouse moves the
+camera. Keep the launcher open while you play, or the mouse stops working. A new controller is picked by
 itself, and you can switch your usual controller on after the game has started.
 
 ## Launcher settings
@@ -426,7 +447,7 @@ Check these in order:
 | Coop: version mismatch | You have different versions. Both update. |
 | Coop: password rejected by server | The two passwords differ. Type them again. |
 | Coop: server needs a password | The host set a password. Ask for it. |
-| Coop: server is full | Two players are already connected. |
+| Coop: server is full | Four players are already connected. |
 | Coop: connection lost, retrying... | Wait a moment. If it stays, check the VPN and whether the host is still playing. |
 
 ### The launcher doesn't start the game

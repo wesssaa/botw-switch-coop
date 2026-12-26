@@ -76,11 +76,8 @@ static class StartScreenTest
         {
             StartSplash.Open();
             check("icoon klaar of niets", StartSplash.Icon.Wait(5000));
-            var clock = Stopwatch.StartNew();
-            while (FindWindow("BotwCoopSplash", null) != IntPtr.Zero && clock.ElapsedMilliseconds < 5000)
-                Thread.Sleep(20);
-            Thread.Sleep(300);
-            check("ruimt zichzelf op", FindWindow("BotwCoopSplash", null) == IntPtr.Zero);
+            // Niet alleen op het venster letten: op een drukke pc is dat er nog niet als het icoon al klaar is.
+            check("ruimt zichzelf op", StartSplash.WaitForTest(5000) && FindWindow("BotwCoopSplash", null) == IntPtr.Zero);
         }
         finally
         {

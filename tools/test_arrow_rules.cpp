@@ -27,6 +27,17 @@ constexpr bool OneFire() {
 }
 static_assert(OneFire());
 
+// Bompijl : alleen toestand 4 is een ontploffing ; regen, natheid en water houden hem tegen.
+static_assert(LookBomb({}) == BombLive && LookBomb({ 2, 2 }) == BombLive);
+static_assert(LookBomb({ 4, 0 }) == BombExploded && LookBomb({ 3, 0 }) == BombLive);
+static_assert(LookBomb({ 4, 4 }) == BombExploded && LookBomb({ 2, 4 }) == BombExploded && LookBomb({ 4, 4, 1.0f, 1.0f }) == BombExploded);
+static_assert(LookBomb({ 0, 0, 0.02f }) == BombDud && LookBomb({ 2, 2, 0.02f }) == BombLive && LookBomb({ 2, 2, 0.5f }) == BombDud, "regen");
+static_assert(LookBomb({ 0, 0, 0.0f, 0.7f }) == BombLive && LookBomb({ 2, 2, 0.0f, 0.8f }) == BombDud, "nat");
+static_assert(LookBomb({ 2, 2, 0.0f, 0.0f, 1.0f, 0 }) == BombDud && LookBomb({ 2, 2, 0.0f, 0.0f, 1.0f, 2 }) == BombLive, "water");
+static_assert(BlastWhenGone(BombLive, 600) && BlastWhenGone(BombUnread, 600) && !BlastWhenGone(BombDud, 600) && !BlastWhenGone(BombLive, 3000));
+constexpr float Still[3] = {}, Fast[3] = { 0.0f, -20.0f, 0.0f };
+static_assert(DudImpact(Bomb, Still) && !DudImpact(Bomb, Fast) && !DudImpact(Normal, Still));
+
 constexpr float V[3] = { 3.0f, 4.0f, 12.0f }, Far[3] = { 0.0f, 0.0f, 90.0f };
 static_assert(Near(Length(V), 13.0f) && Near(Length(Far), 90.0f, 0.1f));
 

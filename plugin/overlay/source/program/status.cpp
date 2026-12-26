@@ -7,6 +7,7 @@
 #include "meal_heal.hpp"
 #include "notify.hpp"
 #include "revive.hpp"
+#include "players.hpp"
 #include "session.hpp"
 #include "world_sync.hpp"
 
@@ -124,11 +125,11 @@ namespace coop::status {
             const bool revived = now - coop::revive::g_LastReviveCallMs.load() < 3000;
             if (s_MealPrevLife > 0 && life > s_MealPrevLife && frozen && !adjusted && !revived && coop::config::g_Meal) {
                 const int gain = life - s_MealPrevLife;
-                if (coop::session::g_Remote.IsActive())
+                if (coop::session::g_Remote.IsActive() || coop::players::Many())
                     g_PendingMealOut.fetch_add(gain);
                 if (s_MealLogs++ < 30)
                     Logging.Log("[botw-coop] maaltijd : leven %d -> %d, tijd bevroren op %.3f (menu) -> %s", s_MealPrevLife, life,
-                        static_cast<double>(time), coop::session::g_Remote.IsActive() ? "gedeeld met de partner" : "geen partner");
+                        static_cast<double>(time), coop::session::g_Remote.IsActive() || coop::players::Many() ? "gedeeld met de partner" : "geen partner");
             }
             s_MealPrevLife = life;
             s_MealPrevTime = time;

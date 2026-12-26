@@ -1,5 +1,7 @@
 #include "burning.hpp"
 
+#include "player_rows.hpp"
+
 #include "champion_fx.hpp"
 #include "config.hpp"
 #include "game.hpp"
@@ -155,12 +157,12 @@ namespace coop::burning {
         coop::game::PlayerState st;
         if (!coop::game::ReadPlayer(st) || st.m_PlayerActor == 0)
             return;
-        const auto peer = coop::session::g_Remote.ScopeInStage(stage);
+        const auto peer = coop::players::WorldScope(stage);
         Receive(peer);
         if (s_Frames % ScanEvery != 7)
             return;
         std::memcpy(s_PlayerPos, st.m_Pos, sizeof(s_PlayerPos));
-        coop::game::ForEachListedActor(OnScan, const_cast<coop::session::SpatialScope*>(&peer));
+        coop::game::ForEachNamedActor(IsShared, OnScan, const_cast<coop::session::SpatialScope*>(&peer));
         for (Own& o : s_Own)
             if (o.m_Hash != 0 && s_Frames - o.m_SeenAt > ScanEvery * 3) { /* opgebrand, ontladen of te ver */
                 Tell(peer, o.m_Hash, 0);

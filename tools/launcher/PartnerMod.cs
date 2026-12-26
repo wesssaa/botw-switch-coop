@@ -71,8 +71,8 @@ static class PartnerMod
                 $"Your mod is older than the host's {both}. Update your mod."),
             Diff.TheirsOlder => L.T($"De mod van de host is ouder {both}. De host moet het spel en de launcher sluiten, de launcher opnieuw openen en bijwerken, of jouw bestand {Setup.LocalModZipName} naast de launcher zetten.",
                 $"The host's mod is older {both}. The host must close the game and the launcher, open the launcher again and update, or put your {Setup.LocalModZipName} next to the launcher."),
-            Diff.Other => L.T($"Jullie hebben niet dezelfde mod {both}. Zet allebei hetzelfde bestand {Setup.LocalModZipName} naast de launcher en klik op « Spelen ».",
-                $"You do not have the same mod {both}. Both put the same {Setup.LocalModZipName} next to the launcher and click « Play »."),
+            Diff.Other => L.T($"Jullie hebben niet dezelfde mod {both}. Zet op elke pc hetzelfde bestand {Setup.LocalModZipName} naast de launcher en klik op « Spelen ».",
+                $"You do not have the same mod {both}. Put the same {Setup.LocalModZipName} next to the launcher on every PC and click « Play »."),
             _ => "",
         };
     }
@@ -87,8 +87,8 @@ static class PartnerMod
                 $"Your mod is older {both} · close game and launcher, reopen the launcher and update"),
             Diff.TheirsOlder => L.T($"De mod van je vriend is ouder {both} · laat je vriend bijwerken",
                 $"Your friend's mod is older {both} · ask your friend to update"),
-            Diff.Other => L.T($"Niet dezelfde mod {both} · gebruik allebei hetzelfde modarchief",
-                $"Not the same mod {both} · both use the same mod archive"),
+            Diff.Other => L.T($"Niet dezelfde mod {both} · gebruik op elke pc hetzelfde modarchief",
+                $"Not the same mod {both} · use the same mod archive on every PC"),
             _ => "",
         };
     }

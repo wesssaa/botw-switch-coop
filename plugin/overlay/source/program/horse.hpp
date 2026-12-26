@@ -24,6 +24,9 @@
  * nl.7.12 : is het paard niet geladen (ver weg, na het laden), dan blijft de laatste plek gelden (horse_follow.hpp). De
  *   ontvanger onthoudt hem ook als de partner even in een andere scene is, tot lijf 0 of tot de partner weg is. Onder de
  *   ruiter en losgelaten is het een en hetzelfde model : bij op- en afstappen wordt niets gewist en opnieuw gemaakt.
+ *
+ * V1.2 (g_LooseHorses) : het paard dat het spel na het laden bij de speler neerzet telt meteen als zijn paard, ook voor hij erop zat.
+ *   En een tweede los paard, zolang het bij hem geladen is : het vorige waar hij op reed, of zijn Epona. HPR2, zelfde velden als HPRK.
  */
 namespace coop::horse {
 
@@ -66,6 +69,9 @@ namespace coop::horse {
     inline SeqValue<Parked> g_LocalParked;
     /* Geschreven door de netwerkthread (HPRK van de partner), gelezen door de spelthread. */
     inline SeqValue<Parked> g_RemoteParked;
+    /* Net zo, voor het tweede losse paard (HPR2). */
+    inline SeqValue<Parked> g_LocalSecond;
+    inline SeqValue<Parked> g_RemoteSecond;
 
     /* Geschreven door de spelthread, gelezen door de netwerkthread. */
     inline SeqValue<Pose> g_Local;
@@ -75,18 +81,27 @@ namespace coop::horse {
     /* Netwerkthread : laatste waarde, met een begrensd aantal pogingen. */
     Pose ReadLocal();
 
-    /* Netwerkthread : HPRK van de partner, al gecontroleerd. */
-    void ReceiveParked(const Parked& p);
+    /* Netwerkthread : HPRK (second : HPR2) van de partner, al gecontroleerd. */
+    void ReceiveParked(const Parked& p, bool second);
+    /* Netwerkthread : geen verbinding of partner weg. */
+    void ForgetRemote();
 
     /* Spelthread, elk beeld (lokale speler). */
     void OnFrameLocal();
 
     /* Spelthread, elk beeld dat de pop geplaatst is. riderSequence : reeks van de ruiter ; restart : die begon dit beeld
        (opnieuw). true : er kwam een onderdeel bij, laat ruiter en paard samen opnieuw beginnen. */
-    bool OnFramePuppet(const float puppetMtx[12], const char* riderSequence, bool restart);
+    bool OnFramePuppet(const float puppetMtx[12], const char* riderSequence, bool restart, float speed);
 
     /* Spelthread, elk beeld, na de pop : het achtergelaten paard van de partner, en de overgang van en naar rijden. */
     void OnFrameParked();
+
+    /* Het paard waar onze speler op rijdt of het laatst op reed, 0 als het niet geladen is. Spelthread. */
+    std::uintptr_t OwnActor(std::uint32_t& id);
+    /* Zadel of teugels op dit paard ? Dan komt het uit een stal. Loopt langs alle acteurs. Spelthread. */
+    bool HasTack(std::uintptr_t actor);
+    /* Nummer van de vacht zoals het spel het bewaart, -1 als het er niet is. */
+    int CollarOf(std::uintptr_t actor);
 
     /* Pop weg : onderdelen ook weg, of vergeten als de wereld ze al heeft gewist. */
     void RemoveAll(bool deleteActors);

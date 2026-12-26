@@ -8,6 +8,7 @@ Groupes :
   1 progression : sanctuaires trouves / ouverts / termines (Enter_, Open_, Clear_DungeonNNN),
                   Creatures divines liberees (Clear_Remains*), tours (MapTower_NN). Prefixes d'apres
                   botw-coop (README, « Shared progress »), verifies sur les noms du catalogue.
+                  Ook de fonteinen (RevivalGreatFairy1-5) : het geld is gedeeld, dus een keer betalen (fountain_rules.hpp).
   2 objets de carte : un drapeau par objet place (nom termine par son HashId) dans les cartes
                   MainField, AocField, CDungeon (sanctuaires), MainFieldDungeon : objets ramasses,
                   coffres, ennemis tues, caisses, minerais... (ce que le mod partageait deja).
@@ -61,6 +62,7 @@ RULES = [
     (1, re.compile(r"^(Enter|Open|Clear)_Dungeon\d{3}$")),
     (1, re.compile(r"^Clear_Remains[A-Za-z]+$")),
     (1, re.compile(r"^MapTower_\d+$")),
+    (1, re.compile(r"^RevivalGreatFairy[1-5]$")),
     (6, re.compile(r"^MainField_Npc_HiddenKorok[A-Za-z]*_\d+$")),
     (3, re.compile(r"^" + MAPS + r"_LinkTag[A-Za-z]*_\d+$")),
     (4, re.compile(r"^" + MAPS + r"_TBox_[A-Za-z0-9_]*_\d+$")),
@@ -130,8 +132,9 @@ def load_quest_local(path):
 # - minispellen : beginnen telkens opnieuw, hun vlaggen gaan aan en uit.
 QUEST_LOCAL = re.compile(r"^(?:FirstTower|TutorialDungeon|Gaman|100enemy|MiniGame.*"
                          r"|(?:ShieldofKolog|SunazarashiRace|GoronCamp|Gerudo_CarryIce)_mini)$")
-# Het einde van het spel hoort bij wie Ganon zelf versloeg ; de zeehondenrace begint na opgeven opnieuw.
-QUEST_STEP_LOCAL = {"GanonQuest_Finished", "SunazarashiRace_Activated"}
+# Het einde van het spel hoort bij wie Ganon zelf versloeg ; de zeehondenrace begint na opgeven opnieuw ;
+# het Meesterzwaard trekt ieder zelf.
+QUEST_STEP_LOCAL = {"GanonQuest_Finished", "SunazarashiRace_Activated", "Get_MasterSword_Finish"}
 
 
 def quest_step_shared(quest, r):

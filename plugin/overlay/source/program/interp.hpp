@@ -50,6 +50,12 @@ namespace coop::interp {
         return now - target > 0.5f ? now - 0.5f : target;
     }
 
+    /* Teleport binnen dezelfde wereld : zo hard gaat niets, dus geen beweging om te tonen of tussen te mengen. */
+    constexpr bool Jumped(float meters, std::uint64_t ms) {
+        return meters > 5.0f && meters * 1000.0f > 100.0f * static_cast<float>(ms);
+    }
+    static_assert(Jumped(300.0f, 150) && !Jumped(4.0f, 1) && !Jumped(30.0f, 1000));
+
     struct Point {
         float m_Pos[3] = {};
         std::uint64_t m_TimeMs = 0;

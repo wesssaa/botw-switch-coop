@@ -194,7 +194,7 @@ namespace coop::torches {
         void Scan() {
             for (Tracked& t : s_Tracked)
                 t.m_Seen = false;
-            coop::game::ForEachListedActor(OnScan, nullptr);
+            coop::game::ForEachNamedActor([](const char* name) { return IsTorch(name) || IsLantern(name) || IsFireplace(name); }, OnScan, nullptr);
             for (Tracked& t : s_Tracked)
                 if (t.m_Actor != 0 && (!t.m_Seen || Dist2(t.m_Pos, s_PlayerPos) > Radius * Radius))
                     t = Tracked {};

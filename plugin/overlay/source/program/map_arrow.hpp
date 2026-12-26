@@ -66,12 +66,13 @@ namespace coop::map_arrow {
 
     /* Delen van ViewMeters. De stempel van de punt ligt ruim binnen het zicht, zodat het spel hem altijd tekent, ook terwijl het
        inzoomt ; bij het tekenen gaat hij precies naar de rand. Verschil tussen worden en blijven : niet knipperen. */
-    constexpr float DotFrom = 0.97f;
+    constexpr float DotFrom = 0.94f;
     constexpr float DotUntil = 0.905f;
     constexpr float DotStampAt = 0.88f;
 
-    /* De rand gaat door het midden van de punt (gemeten 23-12-2026 : 79,6 eenheden bij een straal van 79). */
-    constexpr float RimOffset = 0.6f;
+    /* De hele punt binnen de rand, er net tegenaan (24-12-2026 : met zijn midden op de rand stak hij half buiten het rondje, goed
+       te zien op de donkere kaart van onbekend gebied). Straal van de punt : 4,7 eenheden bij een rondje van 79. */
+    constexpr float RimOffset = -4.7f;
 
     /* Matrix van de punt : alleen de plaats, langs de lijn uit het midden naar de rand. (x, y) is de plek die het spel zelf voor
        deze stempel uitrekende, vanuit het midden van de minimap, voor de schaal van het kaartpaneel. */

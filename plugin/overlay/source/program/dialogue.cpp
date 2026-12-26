@@ -5,6 +5,7 @@
 #include "dialogue_rules.hpp"
 #include "game.hpp"
 #include "notify.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
 #include "status.hpp"
 
@@ -41,7 +42,6 @@ namespace coop::dialogue {
         };
         Last s_Sent, s_Shown;
         std::uint32_t s_Logs = 0;
-        constexpr std::uint64_t LineLifetimeMs = 4500;
         constexpr int SpectatorRangeM = 50;
         unsigned s_Conversation = 0;
         char s_Flow[48] = {};
@@ -52,7 +52,7 @@ namespace coop::dialogue {
         std::uint64_t s_LastHud = 0;
         std::uint64_t s_NextLookup = 0;
         bool s_SpectatorVisible = false;
-        int PartnerDistance();
+        int PartnerDistance(int from);
 
         void PublishLocal(std::uint64_t now) {
             s_Local.m_SeenAt = now;
@@ -75,13 +75,12 @@ namespace coop::dialogue {
             Line remote;
             const bool fresh = g_RemoteLine.TryLoad(remote) && remote.m_Label[0] != '\0' &&
                 now - remote.m_SeenAt < LineLifetimeMs;
-            const bool sameVisit = fresh && remote.m_From == coop::session::g_Remote.Id() &&
-                remote.m_Scope.Matches(coop::session::g_Remote.ScopeInStage(stage)) &&
-                coop::session::g_Remote.IsActive();
+            const bool sameVisit = fresh && remote.m_Scope.Matches(coop::players::WorldScope(stage)) && (coop::players::Many() ||
+                (remote.m_From == coop::session::g_Remote.Id() && coop::session::g_Remote.IsActive()));
             coop::status::HudSample hud;
             const bool gameplay = sameVisit && coop::game::IsWorldReady() && coop::status::g_Hud.TryLoad(hud) && hud.m_Visible;
             const bool visible = gameplay && !busy && mode != static_cast<unsigned>(Mode::Individual);
-            const int distance = visible ? PartnerDistance() : -1;
+            const int distance = visible ? PartnerDistance(remote.m_From) : -1;
 #ifdef COOP_TEST_RUTA
             static unsigned s_LastTraceConversation = 0, s_LastTracePage = 0;
             if (fresh && (s_LastTraceConversation != remote.m_Conversation || s_LastTracePage != remote.m_Page)) {
@@ -146,10 +145,17 @@ namespace coop::dialogue {
         }
 
         /* Distance au partenaire d'après ses positions reçues, -1 s'il n'est pas en jeu. */
-        int PartnerDistance() {
+        int PartnerDistance(int from) {
             coop::session::Sample prev, last;
             std::uint64_t updates = 0;
             coop::game::PlayerState st;
+            if (coop::players::Many()) { /* de spreker zelf, ook als hij niet onze maat is */
+                float at[3];
+                if (!coop::game::ReadPlayer(st) || !coop::players::PosIn(from, coop::game::ReadLoadedStage().m_Key, coop::clock::NowMs(), at))
+                    return -1;
+                const float dx = at[0] - st.m_Pos[0], dy = at[1] - st.m_Pos[1], dz = at[2] - st.m_Pos[2];
+                return static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
+            }
             if (!coop::session::g_Remote.Snapshot(prev, last, updates) || !coop::game::ReadPlayer(st))
                 return -1;
             if (coop::clock::NowMs() - last.m_TimeMs > 3000)
@@ -245,7 +251,7 @@ namespace coop::dialogue {
             std::snprintf(label, sizeof(label), "%s_Name", npc);
             if (!coop::notify::LookupMessage("ActorType/NPC", label, name, sizeof(name)))
                 std::snprintf(name, sizeof(name), "%s", npc);
-            const int dist = PartnerDistance();
+            const int dist = PartnerDistance(talk.m_From);
             char text[112];
             if (dist >= 0)
                 std::snprintf(text, sizeof(text), Tr("%s praat met %s (%d m)", "%s is talking to %s (%d m)"), coop::net_probe::Name(talk.m_From).c, name, dist);

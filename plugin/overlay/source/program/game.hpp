@@ -24,7 +24,6 @@ namespace coop::game {
     /* Meting van OnFrameStart in dit beeld, voor de regel "perf (piek)" : op 22-12-2026 stond het spel in een co-op
        sessie soms 50 tot 240 ms stil in dit deel, zonder dat het logboek zei waarin. Alleen de speldraad. */
     struct FrameStartCost {
-        std::uint32_t m_SortUs = 0;   /* vorige acteurlijst bewaren en sorteren */
         std::uint32_t m_WalkUs = 0;   /* de acteurlijst van het spel doorlopen */
         std::uint32_t m_Queries = 0;  /* vragen aan het systeem of geheugen leesbaar is */
         int m_Actors = 0;
@@ -34,6 +33,9 @@ namespace coop::game {
 
     /* true si [addr, addr+size) est mappe en lecture (avec cache, voir game.cpp). */
     bool CanReadMemory(std::uintptr_t addr, std::size_t size);
+    /* Hetzelfde, en welk leesbaar gebied (start tot end) eromheen ligt : voor een lus over veel adressen vlak bij elkaar. Alleen
+       binnen die lus te gebruiken. */
+    bool ReadableRange(std::uintptr_t addr, std::size_t size, std::uintptr_t& start, std::uintptr_t& end);
 
     /* Nombre de lectures refusees parce que l'adresse n'etait pas mappee en lecture. */
     std::uint64_t RefusedReads();
@@ -72,10 +74,27 @@ namespace coop::game {
 
     /* Automatische opslag langs de weg van het spel zelf (SaveSystem) : zijn eigen controles (verboden plek, filmpje, geen
        hartjes, optie uit), zijn eigen keuze van het opslagpunt. false : het spel mag nu niet. Speldraad. */
-    bool RequestAutoSave();
+    /* soon : ook als het spel na het laden nog wacht met automatisch opslaan (AutoSaveInterval). Alleen voor een minigame. */
+    bool RequestAutoSave(bool soon = false);
+    bool IsSaveBlocked();   /* het spel staat opslaan hier of nu niet toe (verhaal, gebied, camera) */
     /* Wat het opslaan nu doet. m_Active : een verzoek loopt (ook het schermafdrukje) ; m_Writing : er gaan bestanden naar schijf. */
     struct SaveActivity { bool m_Active, m_Writing; };
     SaveActivity ReadSaveActivity();
+    /* Staat de kopie waaruit het spel opslaat nog vast van de vorige opslag ? Dan zou elke latere opslag oude inhoud
+       schrijven. Hoort altijd false te zijn zodra m_Active false is. Alleen lezen, voor het logboek. */
+    bool SaveSnapshotStuck();
+    /* Het spel laadt punt `slot`, met laadscherm, zoals Laden in het menu. Doet niets als er al een kaartwissel loopt : kijk aan
+       saves::ReadEvents of het gelezen wordt. Speldraad. */
+    bool RequestLoad(int slot);
+    /*
+     * Maximum harten (kwarten) en stamina (1000 : een wiel). m_Hearts en m_Stamina : de vlaggen, die gaan de save in. m_Used* : de
+     * kopie waar het spel mee speelt (daar zet een minigame geleende waarden) ; na het laden vult het spel die uit de vlaggen.
+     */
+    struct Maxima {
+        int m_Hearts = 0, m_Stamina = 0, m_UsedHearts = 0, m_UsedStamina = 0;
+        constexpr bool Settled() const { return m_Hearts == m_UsedHearts && m_Stamina == m_UsedStamina; }
+    };
+    bool ReadPlayerMaxima(Maxima& out);
     /* Laat het spel de wereld rond `pos` laden in plaats van rond de camera. Elk beeld herhalen : na 8 beelden zonder
        herhaling volgt de lader vanzelf weer de camera. Speldraad ; false als het nu niet kan. */
     bool SteerWorldLoader(const float pos[3]);
@@ -132,6 +151,8 @@ namespace coop::game {
     void WriteSky(const WorldState& world, const coop::sky_rules::Table& table);
     /* Regen bij zonneschijn aan of uit ; het spel past het alleen toe in klimaten die het kennen. */
     void SetSunShower(const WorldState& world, bool on);
+    /* Vocht in de lucht (mist in sneeuw en woestijn) op nul, elk beeld herhalen. Geeft wat het was, -1 : niet gevonden. */
+    float ClearHaze(const WorldState& world);
 
     /* Demande de meteo en cours dans ksys::world::Manager (mWeatherType, mWeatherTypeTimer, mWeatherSetForDemo). */
     bool ReadWeatherRequest(int& type, int& timer, int& forDemo);
@@ -165,7 +186,11 @@ namespace coop::game {
      * Demande au jeu de creer un acteur (asynchrone), a la position donnee.
      * A appeler depuis le fil principal du jeu. false si refuse ou non supporte.
      */
-    bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle);
+    /* first : voor alles wat het spel zelf om Link heen bijlaadt. Het spel heeft drie rijen (main+0x1405bc4 : de hoogste eerst). De wereld en wij
+       staan in rij 1, en daar kiest hij (main+0x15367ec) altijd het dichtste kaartobject ; iets zonder kaartobject, zoals van ons, komt pas als er
+       niets anders meer wacht. Rijdt Link hard, dan is dat nooit (26-12-2026 : 45 s niets, en hij viel door de baan). Rij 2 gaat voor, op volgorde
+       van vragen ; het spel gebruikt hem zelf op 50 plekken. Alleen voor wat er echt op tijd moet zijn. */
+    bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle, bool first = false);
 
     /* Wapens die een vijand bij het maken meekreeg : EquipItem1..4 en ArrowName. "None" = niets opgegeven. */
     struct EnemyGear {
@@ -204,6 +229,14 @@ namespace coop::game {
 
     /* Parcourt la liste d'ActorCreator (fil du jeu). Le rappel renvoie true pour arreter. */
     void ForEachListedActor(bool (*fn)(const ActorInfo& info, void* user), void* user);
+
+    /*
+     * Hetzelfde, maar alleen voor de namen die wanted doorlaat. Dat antwoord wordt per acteur onthouden (actor_table.hpp), dus de
+     * rest kost bijna niets : gebruik dit voor alles wat vaak terugkomt. wanted kijkt alleen naar de naam en geeft altijd
+     * hetzelfde antwoord ; hij mag ruimer zijn dan wat fn zoekt, nooit krapper.
+     */
+    void ForEachNamedActor(bool (*wanted)(const char* name), bool (*fn)(const ActorInfo& info, void* user), void* user);
+    bool IsEnemyName(const char* name); /* begint met Enemy_ */
 
     /*
      * Indice (dans la table des drapeaux booleens du jeu) du drapeau de reapparition de l'objet de carte
@@ -268,6 +301,8 @@ namespace coop::game {
     int GetActorState(std::uintptr_t actor);
     /* BaseProc::mId, een volgnummer per acteur ; 0 = onbekend. */
     std::uint32_t GetActorId(std::uintptr_t actor);
+    /* Volgnummer van het paard waar het spel de speler het laatst op zag, ook als het dat net uit de save terugzette ; 0 = geen. */
+    std::uint32_t LastRiddenHorseId();
     /* Nog steeds dezelfde acteur : na het opruimen kan er op dit adres een ander staan. Fil du jeu. */
     inline bool IsSameActor(std::uintptr_t actor, std::uint32_t id) {
         return IsActorListed(actor) && GetActorId(actor) == id;
@@ -298,6 +333,9 @@ namespace coop::game {
 
     /* Matrice complete (sead::Matrix34f : 3 lignes de 4 floats, rotation + translation). */
     void GetActorMtx(std::uintptr_t actor, float out[12]);
+
+    /* Staat er grond, een muur, een rots of een boom tussen deze twee punten ? Dezelfde straal die de AI van Link zelf gebruikt. Speldraad. */
+    bool WallBetween(const float from[3], const float to[3]);
     void SetActorMtx(std::uintptr_t actor, const float mtx[12]);
 
     /*
@@ -356,6 +394,14 @@ namespace coop::game {
     /* Allumage ou extinction de la forme chimique d'une torche d'enigme, sur le fil du jeu. */
     bool SetSwitchTorchFire(std::uintptr_t actor, bool lit);
     std::uintptr_t GetActorChemical(std::uintptr_t actor); /* chemische vorm, 0 : geen */
+    /* Dooft hout en houdt het onbrandbaar tot AllowBurn. false : geen vorm. Alleen actieve acteurs. Fil du jeu. */
+    bool DampWood(std::uintptr_t actor);
+    bool AllowBurn(std::uintptr_t actor);
+    /* Een BombArrow_A : 1 ontploft, 2 te nat om te ontploffen, 0 kan nog ontploffen, <0 onleesbaar (arrow_rules::BombLook).
+       Alleen voor een acteur die nog leeft. Fil du jeu. */
+    int GetBombArrowLook(std::uintptr_t actor);
+    /* Voor het log : toestand nu * 100 + gevraagde toestand * 10 + onbrandbaar (2 = brandt), <0 geen vorm of onleesbaar. */
+    int GetFireDetail(std::uintptr_t actor);
     /* Brandt de chemische vorm van deze acteur (houtvuur, vuurstandaard) : 1 ja, 0 nee, <0 geen vorm of onleesbaar.
        Alleen voor een actieve acteur (GetActorState 1). Fil du jeu. */
     int GetActorBurning(std::uintptr_t actor);
@@ -381,7 +427,7 @@ namespace coop::game {
 #endif
     /* Bommen (acteurs RemoteBomb*) die niet door een treffer van buiten mogen ontploffen ; de rune van de eigenaar en
        DetonateRemoteBomb werken nog wel. Vervangt de vorige lijst, 0 = leeg. Spelthread, elk beeld. */
-    constexpr int ShieldedBombs = 4;
+    constexpr int ShieldedBombs = 8;
     void SetShieldedBombs(const std::uintptr_t (&actors)[ShieldedBombs]);
     /* Aantal beelden waarin een treffer op de bom van plaats i is tegengehouden (voor het logboek). */
     std::uint32_t ShieldedBombHits(int i);
@@ -444,6 +490,10 @@ namespace coop::game {
         std::int32_t  m_Value = 0;
     };
 
+    /* Bonus van een los wapen in de wereld, uit het acteur zelf : wat het spel bij het oppakken aan de tas geeft. Onwaar : geen
+       bonus of geen wapen. Fil du jeu. */
+    bool GetWeaponActorBonus(std::uintptr_t actor, WeaponBonus& bonus);
+
     /* Ajoute un objet a l'inventaire du joueur (itemGet ; pour une arme, value = durabilite, bonus
        facultatif). before / after : nombre d'entrees de la liste d'objets avant et apres. Fil du jeu. */
     bool AddInventoryItem(const char* name, int value, int& before, int& after, const WeaponBonus* bonus = nullptr);
@@ -451,6 +501,20 @@ namespace coop::game {
     /* Hartcontainers (kwarten) en staminamaximum (1000 = een wiel) direct zetten zoals een Godinnenbeeld doet, en
        leven en stamina vullen. Fil du jeu ; false als PlayerInfo of Link er (nog) niet is. */
     bool SetPlayerVitals(int maxHeartQuarters, float staminaMax);
+    /*
+     * Minigames : voor iedereen gelijke hartjes en stamina, alleen in het geheugen (PlayerInfo +0xa0, +0xa4 en +0xa8 ; 1.9.0, de
+     * functies bij main+0xcc70e4 schrijven die kopie en daarnaast de vlag, wij alleen de kopie). De vlaggen MaxHartValue en StaminaMax
+     * blijven dus staan. Toch alleen gebruiken als minigame_guard op Ready staat : bij een Godinnenbeeld telt het spel vanaf de kopie.
+     * Drop : de kopieen weer uit de vlaggen, zoals het spel na het laden doet. Speldraad ; false : Link is er niet.
+     */
+    struct Vitals { int m_Hearts = 0; float m_StaminaMax = 0.0f, m_Stamina = 0.0f; };
+    bool ReadVitals(Vitals& out);
+    bool SetTemporaryVitals(int maxHeartQuarters, float staminaMax);
+    bool DropTemporaryVitals();
+#ifdef COOP_REMOTE_PAD
+    void TestDie();
+    void TestVitals(bool extra);     /* proef : niet vol leven, of juist gele hartjes en gele stamina erbij */
+#endif
     bool SetMaxHearts(int quarters); /* alleen de harten, zoals na een hartcontainer ; false als Link er niet is */
 
     /* Un objet de l'inventaire (PouchItem du jeu). Type : 0 epee, 1 arc, 2 fleche, 3 bouclier,
@@ -492,6 +556,15 @@ namespace coop::game {
     TakeResult TakePouchItem(const PouchEntry& want, int count, bool cleanup);
     /* De stapel met deze naam in de tas ; onwaar : die is er niet (of de tas is niet te lezen). Fil du jeu. */
     bool FindPouchStack(const char* name, PouchEntry& out);
+#ifdef COOP_TEST_KIT
+    /* Proef : deze pijl in de tas uitrusten, zoals het snelmenu ; Link legt hem bij de volgende keer spannen op de boog. Fil du jeu. */
+    bool EquipArrow(const char* name);
+#endif
+    /* Een boog, soort pijlen of schild uit de tas omdoen, zoals het snelmenu dat doet (PouchEntry::m_Item). Speldraad, zonder open menu. */
+    bool EquipPouchItem(std::uintptr_t item);
+    /* Daarna elk beeld, tot het waar geeft : EquipPouchItem vraagt het spel alleen om de boog of het schild te maken, en Link pakt hem pas als
+       hem dat gezegd wordt. Het spel doet dat zelf bij het sluiten van een menu. Speldraad. */
+    bool FinishEquip();
     /* Het spel zelf zou dit nu niet kunnen oppakken (vak vol, stapel boven 999). */
     bool CannotGetItem(const char* name, int count);
     /* Tijdelijke tas (Proef van het Zwaard, Eventide) : het spel gooit die straks weg. */
@@ -618,6 +691,11 @@ namespace coop::game {
     };
     /* Stand van de bot in het referentiekader van de acteur. Zoekt opnieuw als het model wisselde. Spelthread. */
     bool ReadBone(std::uintptr_t actor, const char* name, Bone& bone, float rel[12]);
+
+    /* De modellen van een acteur, 0 als ze er nog niet zijn. */
+    std::uintptr_t ModelsOf(std::uintptr_t actor);
+    /* Toont of verbergt op het lijf wat dit kledingstuk bedekt (blote benen, romp, riemen, haar) ; piece 0 : alles. Beide van ModelsOf. */
+    void ShowSkin(std::uintptr_t body, std::uintptr_t piece, bool visible);
 
     /* Verbergt alleen het model, zoals een bom van het spel bij zijn ontploffing (main+0x654f1c). Elk beeld herhalen. Spelthread. */
     void HideModel(std::uintptr_t actor);

@@ -35,6 +35,12 @@ static class RyujinxProfiles
     /// <summary>Draait er een Ryujinx (ook met hernoemde exe zoals Ryujinx.Ava.exe of Ryujinx-1.x.exe)?</summary>
     public static bool RyujinxRunning()
     {
+        return !LookOnly.On && AnyRunning();   // die van de kijkversie bestaat niet: een echt spel ernaast telt niet
+    }
+
+    /// <summary>Echt een Ryujinx open op deze pc, ook voor de kijkversie.</summary>
+    public static bool AnyRunning()
+    {
 #if UPDATE_TEST
         if (RunningForTest is { } fake)
             return fake;

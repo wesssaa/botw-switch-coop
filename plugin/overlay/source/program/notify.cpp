@@ -238,9 +238,22 @@ namespace coop::notify {
         std::uintptr_t s_OpeningPanel = 0;
         std::uintptr_t s_DialoguePanel = 0;
 
+        /* Eigen tekst (OpenDialogue) : de oplosser zet de tekst {adres, lengte} op +0x3b8 en geeft hem met main+0x13f38f8 aan het
+           venster. Dat doen wij daarna nog eens met de onze ; het venster leest hem pas later uit. */
+        constexpr std::uintptr_t ConversationManager = 0x1e56288, ConversationOpen = 0x13e88f8, ShowText = 0x13f38f8, Panel_Text = 0x3b8;
+        const char16_t* s_OwnText = nullptr;
+        unsigned s_OwnLength = 0;
+
         HOOK_DEFINE_TRAMPOLINE(ResolveConversationHook) {
             static int Callback(void* panel, const SafeString* file, const SafeString* label) {
                 const int result = Orig(panel, file, label);
+                if (result == 0 && s_OwnText != nullptr) {
+                    const auto text = reinterpret_cast<std::uintptr_t>(panel) + Panel_Text;
+                    *reinterpret_cast<const char16_t**>(text) = s_OwnText;
+                    *reinterpret_cast<std::uint32_t*>(text + 8) = s_OwnLength;
+                    reinterpret_cast<void (*)(void*)>(exl::util::modules::GetTargetStart() + ShowText)(panel);
+                    s_OwnText = nullptr;
+                }
                 if (result == 0 && s_ResolvingConversation)
                     s_OpeningPanel = reinterpret_cast<std::uintptr_t>(panel);
                 return result;
@@ -485,6 +498,28 @@ namespace coop::notify {
         return GetMessageHook::Orig(&f, &l, &text) == 0 && Decode(text, out, cap, preserveLines, nullptr);
     }
 
+    /* Zelfde aanroep als main+0x1092b00, dat ook buiten een gebeurtenis een venster opent : geen acteur, alles nul. Rechtstreeks het
+       origineel, zodat de partner er niets van merkt (dialogue::OnLocalLine). Bestand en label bestaan, alleen de tekst is de onze. */
+    bool OpenDialogue(const char16_t* text, unsigned length) {
+        const auto vtable = s_SafeStringVtable.load(std::memory_order_relaxed);
+        if (!s_Installed || vtable == 0 || text == nullptr || length == 0)
+            return false;
+        const auto manager = *reinterpret_cast<void* const*>(exl::util::modules::GetTargetStart() + ConversationManager);
+        if (manager == nullptr || IsDialogueOpen())
+            return false;
+        const SafeString file {vtable, "EventFlowMsg/SignboardWood"}, label {vtable, "Talk_Kanban_B-2_000"};
+        s_OwnText = text;
+        s_OwnLength = length;
+        const int accepted = OpenConversationHook::Orig(manager, &file, &label, nullptr, 0, 0, 0, 0, 0.0f);
+        const bool ours = s_OwnText == nullptr;
+        s_OwnText = nullptr;
+        return accepted == 1 && ours;
+    }
+
+    bool IsDialogueOpen() {
+        return s_Installed && (reinterpret_cast<int (*)()>(exl::util::modules::GetTargetStart() + ConversationOpen)() & 1) != 0;
+    }
+
     /* Zoals de tas : main+0xe84d90 zoekt de naam, main+0xe86510 het woord bij het effect van een gerecht. */
     static bool GameItemName(const char* actor, int effect, char* out, std::size_t cap) {
         constexpr std::uintptr_t ItemText = 0xe84d90;   /* int (const SafeString* actor, MessageString* out) ; altijd 1 */
@@ -642,6 +677,8 @@ namespace coop::notify {
         return s_CloseAt != 0 && s_ShownTag.load(std::memory_order_relaxed) == tag;
     }
 
+    bool IsShowingAny() { return s_CloseAt != 0; }
+
     bool IsStanding(int tag) {
         return IsShowing(tag) && StandingInfo(exl::util::GetMainModuleInfo().m_Total.m_Start) != 0;
     }
@@ -649,7 +686,7 @@ namespace coop::notify {
     void UpdateShownText() {
         /* Zoals het spel zijn eigen tekst zet (main+0xe84940, layout op +0x20, "T_Text_00"), maar dan met UTF-8. */
         constexpr std::uintptr_t SetTextById = 0xe849a0, InfoLayout = 0x20;
-        static char s_Last[64] = {};  /* voortgang die er nu staat ; leeg : de gewone tekst */
+        static char s_Last[96] = {};  /* voortgang die er nu staat ; leeg : de gewone tekst */
         const bool waiting = IsShowing(TagHostWait), standing = waiting || IsShowing(TagTpaIn);
         if (!standing)
             s_Last[0] = '\0';
@@ -658,8 +695,8 @@ namespace coop::notify {
             return;
         if (waiting)
             coop::host_wait::Text(hold, sizeof(hold));
-        else
-            coop::tpa::HoldText(hold, sizeof(hold));
+        else if (!coop::tpa::HoldText(hold, sizeof(hold)))
+            coop::tpa::PickText(hold, sizeof(hold), false);
         if (std::strcmp(hold, s_Last) == 0)
             return;
         const auto base = exl::util::GetMainModuleInfo().m_Total.m_Start;

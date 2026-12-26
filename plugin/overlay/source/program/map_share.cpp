@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "map_marker.hpp"
+#include "minigame_guard.hpp"
 #include "pin_rules.hpp"
 #include "players.hpp"
 #include "session.hpp"
@@ -381,10 +382,12 @@ namespace coop::map_share {
                 }
             }
             /* Punaises. A la connexion : toutes envoyees (init) avant de suivre les changements, sinon on reessaie. */
-            bool initOk = true;
+            /* In een minigame staat er een speld van de mod bij de volgende poort (minigame_track) : die is van niemand. */
+            const bool guarded = coop::minigame_guard::Isolated();
+            bool initOk = !guarded;
             for (int i = 0; i < PinCount; i++) {
                 PinState p;
-                if (!ReadPin(i, p))
+                if (guarded || !ReadPin(i, p))
                     continue;
                 if (!s_PinsValid) {
                     if (p.m_Active && !OwnerSendsIt(p) && !SendPin(i, p, true)) {

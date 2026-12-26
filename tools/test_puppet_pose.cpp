@@ -35,7 +35,7 @@ namespace {
         && Is(Burning(At(Ground, 5.0f, HoldSword)), "Run_F") && Is(Burning(At(Ground, 9.0f, HoldSword)), "Dash_F"));
     static_assert(Is(Burning(At(Sneak, 1.0f, HoldSword)), "Sneak_F") && Is(Burning(Going(At(Sneak, 1.0f, HoldSword), -1.0f, 0.1f)), "SneakBack_F"));
     static_assert(Is(Burning(At(Ground, 0.0f, HoldBow)), "Wait_B") && Is(Burning(At(Ground, 0.0f, HoldSpear)), "Wait_FP") && Is(Burning(At(Ground, 0.0f)), "Wait")
-        && Is(Burning(Vy(At(Ground, 5.0f, HoldSword), -8.0f)), "Fall") && Is(Burning(At(Climb, 0.0f, HoldSword)), "Climb"));
+        && Is(Burning(Vy(At(Ground, 5.0f, HoldSword), -8.0f)), "Fall_F") && Is(Burning(At(Climb, 0.0f, HoldSword)), "Climb"));
 
     /* Bochten : rennen pas bij een echte bocht, een paard eerder ; een helling gaat voor. Rollen en de snelle zandrob. */
     constexpr Input Curving(Input in, float turn) { in.m_Curve = Curve(0, turn); in.m_Lean = Lean(0, turn); return in; }
@@ -44,16 +44,18 @@ namespace {
         && Is(Curving(At(Ground, 9.0f), -1.5f), "DashR") && Is(Curving(At(Ground, 2.0f), 1.5f), "Walk") && Is(Uphill(Curving(At(Ground, 5.0f), 1.5f)), "RunU")
         && Is(Burning(Curving(At(Ground, 5.0f, HoldSword), 1.5f)), "RunL_F"));
     static_assert(Is(Curving(At(Horse, 5.0f), 0.6f), "HorseG2L") && Is(Curving(At(Horse, 15.0f), -0.6f), "HorseTopR") && Is(Curving(At(Horse, 0.0f), 0.6f), "HorseWait")
-        && Is(Curving(At(Horse, 5.0f, HoldRideAim), 0.6f), "HorseG2_Aim"));
+        && Is(Curving(At(Horse, 5.0f, HoldRideAim), 0.6f), "HorseAim0"));
     static_assert(Is(At(Fall, 5.0f, HoldRoll), "Rolling") && Is(At(Fall, 5.0f), "Fall") && Is(At(SandSeal, 8.0f), "Seal")
         && Is(Curving(At(SandSeal, 15.0f), 0.6f), "SealFastL"));
 
     /* Gezicht, stof en stem bij de reeks van zijn lijf (puppet_look.hpp). */
     constexpr bool Eq(const char* a, std::string_view b) { return a != nullptr && std::string_view(a) == b; }
     namespace look = coop::puppet_look;
+    static_assert(look::SplashFor(0.0f) == nullptr && look::SplashFor(-0.05f) == nullptr && look::SplashFor(-0.1f) != nullptr
+        && look::SplashFor(-0.4f) != nullptr && !Eq(look::SplashFor(-0.1f), look::SplashFor(-0.4f)));
     static_assert(Eq(look::FaceFor("Wait_S"), "FaceNormal") && Eq(look::FaceFor("DamageS_B"), "FacePain") && Eq(look::FaceFor("Dead"), "FaceDead")
         && Eq(look::FaceFor("Get"), "FaceGet") && Eq(look::FaceFor("GetUp_F"), "FacePain") && Eq(look::FaceFor("HorseTop"), "FaceSerious")
-        && Eq(look::FaceFor("HorseTop_Aim"), "FaceBattle") && Eq(look::FaceFor("BikeMove_CutS"), "FaceBattle") && Eq(look::FaceFor("Lock_SWF"), "FaceBattle")
+        && Eq(look::FaceFor("HorseAim0"), "FaceBattle") && Eq(look::FaceFor("BikeCutLeft_S"), "FaceBattle") && Eq(look::FaceFor("BikeMove_S"), "FaceNormal") && Eq(look::FaceFor("Lock_SWF"), "FaceBattle")
         && Eq(look::FaceFor("LookAround"), "FaceLook") && Eq(look::FaceFor("Load"), "FaceBattle"));
     static_assert(look::Once("FacePain") && !look::Once("FaceCold") && Eq(look::SkinFor(Frozen), "SkinCold") && Eq(look::SkinFor(Ground), "SkinNormal"));
     static_assert(Eq(look::Find(look::Puffs, "StepL"), "SideStep") && look::Find(look::Puffs, "StepEdL") == nullptr && look::Find(look::Puffs, "Wait") == nullptr
@@ -64,16 +66,37 @@ namespace {
     /* Gewoon lopen, met en zonder wapen. */
     static_assert(Is(At(Ground, 0.0f), "Wait") && Is(At(Ground, 2.0f), "Walk") && Is(At(Ground, 5.0f), "Run") && Is(At(Ground, 8.0f), "Dash"));
     static_assert(Is(At(Ground, 5.0f, HoldSword), "Run_S") && Is(At(Ground, 0.0f, HoldBow), "Wait_B") && Is(At(Sneak, 1.0f, HoldSpear), "Sneak_P"));
-    static_assert(Is(Vy(At(Ground, 5.0f, HoldSword), -8.0f), "Fall"));
+    static_assert(Is(Vy(At(Ground, 5.0f, HoldSword), -8.0f), "Fall_S") && Is(At(Fall, 1.0f, HoldBow), "Fall_B") && Is(Burning(At(Fall, 1.0f, HoldSpear)), "Fall_FP"));
     /* Boog gespannen : de benen lopen vooruit, achteruit en opzij door. */
     static_assert(Is(At(Aim, 0.0f, HoldBow), "Aim") && Is(At(Aim, 2.0f, HoldBow), "AimWF") && Is(Going(At(Aim, 4.0f), -1.0f, 0.1f), "AimRB"));
     static_assert(Is(Going(At(Aim, 2.0f), 0.1f, 1.0f), "AimWL") && Is(Going(At(Aim, 2.0f), 0.1f, -1.0f), "AimWR"));
     static_assert(Is(Shot(At(Aim, 2.0f)), "ShotWF") && Is(Shot(At(Ground, 0.0f)), "Shot") && Is(Shot(At(Sneak, 0.0f)), "SneakShot"));
     static_assert(Is(At(Aim, 2.0f, HoldAirAim), "AimAir") && Is(Shot(At(Aim, 2.0f, HoldAirAim)), "ShotAir") && Is(At(SneakAim, 1.0f), "SneakAimWalk"));
-    /* Rijden : alleen het bovenlijf verandert. */
-    static_assert(Is(At(Horse, 5.0f, HoldRideAim), "HorseG2_Aim") && Is(Shot(At(Horse, 5.0f, HoldRideAim)), "HorseG2_Shot"));
-    static_assert(Is(At(Bike, 20.0f), "BikeTop") && Is(At(Bike, 5.0f, HoldRideWhistle), "BikeMove_Whistle") && Is(At(Horse, 5.0f, HoldSword), "HorseG2"));
-    static_assert(Is(Going(At(Horse, 1.5f), -1.0f, 0.1f), "HorseBack") && Is(Going(At(Horse, 1.5f, HoldRideAim), -1.0f, 0.1f), "HorseG1_Aim"));
+    /* Rijden : wapen in de hand, richten naar twaalf kanten, slaan links en rechts, gooien. */
+    constexpr Input Aimed(Input in, int aim) { in.m_Aim = aim; return in; }
+    /* Boog omhoog en omlaag : grenzen, en bij elke stand de goede reeks. */
+    constexpr Input Pitch(Input in, int pitch) { in.m_Pitch = pitch; return in; }
+    static_assert(BowPitch(0, 7.0f) == 0 && BowPitch(0, 20.0f) == 0 && BowPitch(0, 22.0f) == 1 && BowPitch(1, 17.0f) == 1 && BowPitch(1, 15.0f) == 0
+        && BowPitch(0, 45.0f) == 2 && BowPitch(2, 40.0f) == 2 && BowPitch(2, 37.0f) == 1 && BowPitch(1, 42.0f) == 1 && BowPitch(0, -8.0f) == -1
+        && BowPitch(0, -30.0f) == -2 && BowPitch(-2, -26.0f) == -2 && BowPitch(2, -30.0f) == -2 && BowPitch(1, -3.0f) == 0 && BowPitch(-1, -3.0f) == -1);
+    static_assert(Is(Pitch(At(Aim, 0.0f, HoldBow), 1), "Aim_U1") && Is(Pitch(At(Aim, 0.0f), -2), "Aim_D2") && Is(Pitch(At(Aim, 2.0f), 2), "AimWF_U")
+        && Is(Pitch(Shot(At(Aim, 0.0f)), 2), "Shot_U2") && Is(Pitch(Shot(At(Aim, 4.0f)), -1), "ShotRF_D") && Is(Pitch(At(Ground, 0.0f), 2), "Wait"));
+    static_assert(Is(Pitch(At(SneakAim, 0.0f), 1), "SneakAim_U1") && Is(Pitch(At(SneakAim, 1.0f), -2), "SneakAimWalk_D") && Is(Pitch(Shot(At(SneakAim, 1.0f)), -2), "SneakShot_D2")
+        && Is(Pitch(At(Aim, 2.0f, HoldAirAim), -2), "AimAir_D2") && Is(Pitch(Shot(At(Aim, 2.0f, HoldAirAim)), 1), "ShotAir_U1"));
+    static_assert(Is(Pitch(At(Surf, 9.0f, HoldSurfAim), 1), "Surf_Aim_U1") && Is(Pitch(Shot(At(Surf, 9.0f, HoldAirAim)), -1), "SurfAir_Shot_D1"));
+    static_assert(Is(Pitch(Aimed(At(Horse, 5.0f, HoldRideAim), 11), 1), "HorseAim11_U") && Is(Pitch(Shot(Aimed(At(Bike, 5.0f, HoldRideAim), 3)), -2), "BikeAim3_D"));
+    static_assert(Is(At(ZoraRide, 5.0f), "ZoraRide") && Is(Aimed(At(ZoraRide, 5.0f, HoldRideAim), 2), "HorseAim2") && Is(Pitch(Shot(At(ZoraRide, 5.0f)), 1), "HorseAim0_U"));
+    static_assert(Is(At(Horse, 5.0f, HoldRideAim), "HorseAim0") && Is(Shot(At(Horse, 5.0f, HoldRideAim)), "HorseShot0")
+        && Is(Aimed(At(Bike, 5.0f, HoldRideAim), 11), "BikeAim11") && Is(Shot(Aimed(At(Wheelie, 5.0f), 3)), "BikeShot3") && Is(Aimed(At(Bike, 5.0f, HoldRideAim), 12), "BikeAim0"));
+    static_assert(Is(At(Bike, 5.0f, HoldSword), "BikeMove_S") && Is(At(Wheelie, 9.0f, HoldBow), "BikeWheelie_B") && Is(At(Horse, 0.0f, HoldSpear), "HorseWait_P")
+        && Is(At(Bike, 5.0f, HoldRideThrow), "BikeThrow_S") && Is(At(Horse, 5.0f, HoldRideThrow), "HorseThrow_S"));
+    static_assert(AimSector(0, -18.0f) == 0 && AimSector(0, 72.0f) == 3 && AimSector(0, 162.0f) == 6 && AimSector(0, -168.0f) == 7 && AimSector(0, -108.0f) == 9
+        && AimSector(0, -48.0f) == 11 && AimSector(0, 0.0f) == 0 && AimSector(1, 0.0f) == 1 && AimSector(11, -30.0f) == 11 && AimSector(0, 4.0f) == 1);
+    static_assert(!BowDrawnAt(0.1f, 0.4f, -0.2f) && BowDrawnAt(-0.25f, 0.62f, 0.75f));
+    static_assert(RideCutSide(0.5f, 1) == 0 && RideCutSide(0.5f, 2) == 1 && RideCutSide(-0.36f, 2) == 0 && RideCutSide(-0.6f, 3) == -1
+        && RideCutSide(0.0f, 4) == 0 && RideCutSide(0.0f, 5) == -1);
+    static_assert(Is(At(Bike, 20.0f), "BikeTop") && Is(At(Bike, 5.0f, HoldRideWhistle), "BikeMove_Whistle") && Is(At(Horse, 5.0f, HoldSword), "HorseG2_S"));
+    static_assert(Is(Going(At(Horse, 1.5f), -1.0f, 0.1f), "HorseBack") && Is(Going(At(Horse, 1.5f, HoldSword), -1.0f, 0.1f), "HorseBack_S"));
     static_assert(Is(At(Sneak, 1.0f), "Sneak") && Is(At(Sneak, 2.5f, HoldSword), "SneakRun_S"));
     /* Geraakt : een staande wankel alleen als hij op zijn voeten staat. */
     static_assert(OffFeet(Climb) && OffFeet(SwimWait) && OffFeet(Glide) && OffFeet(LadderUp) && OffFeet(Waterfall));
@@ -95,8 +118,8 @@ namespace {
     static_assert(Is(Turning(At(Bike, 5.0f), 1), "BikeMoveL") && Is(Turning(At(Bike, 25.0f), -1), "BikeTopR") && Is(Turning(At(Bike, 0.2f), 1), "BikeTurnL"));
     static_assert(Is(Turning(At(Bike, 9.0f, HoldRideDrift), -1), "BikeDriftR") && Is(At(Bike, 9.0f, HoldRideDrift), "BikeDriftL")
         && Is(At(Bike, 5.0f, HoldRideSlide), "BikeSlide") && Is(At(Bike, 0.0f, HoldRideBoost), "BikeBoost") && Is(At(Bike, 5.0f, HoldRideBoost), "BikeMove"));
-    static_assert(Is(Turning(At(Wheelie, 9.0f), 1), "BikeWheelieL") && Is(Turning(At(Bike, 5.0f, HoldRideAim), 1), "BikeMove_Aim"));
-    static_assert(Is(At(Horse, 5.0f, HoldRideCharge), "HorseG2_ChargeS") && Is(At(Bike, 5.0f, HoldRideCharge), "BikeMove_ChargeS"));
+    static_assert(Is(Turning(At(Wheelie, 9.0f), 1), "BikeWheelieL") && Is(Turning(At(Bike, 5.0f, HoldSword), 1), "BikeMoveL_S"));
+    static_assert(Is(At(Horse, 5.0f, HoldRideCharge), "HorseCharge_S") && Is(At(Bike, 5.0f, HoldRideCharge), "BikeCharge_S"));
     static_assert(Is(At(Glide, 5.0f), "Glide") && Is(At(Glide, 0.5f), "GlideN") && Is(Going(At(Glide, 4.0f), -1.0f, 0.1f), "GlideB")
         && Is(Going(At(Glide, 4.0f), 0.1f, -1.0f), "GlideR") && Is(Turning(At(Glide, 5.0f), 1), "GlideL"));
     static_assert(Is(At(Surf, 9.0f), "Surf") && Is(At(Surf, 0.2f), "SurfN") && Is(Turning(At(Surf, 9.0f), -1), "SurfR") && Is(At(SurfAir, 9.0f), "SurfAir"));
@@ -134,6 +157,31 @@ namespace {
     static_assert(Joins(Between("SneakWait_B", "Wait_B", false, true), "SneakUp_B") && Joins(Between("Wait", "SneakWait", false, true), "SneakDown")
         && Joins(Between("Sneak", "SneakWait", false, true), "") && Joins(Between("Run_FL", "Wait_FL", true, true), "RunEndL_L")
         && Joins(Between("Run_F", "Wait_F", true, true), "RunEndL_F") && Joins(Between("Run", "WaterfallJump", true, true), "") && Joins(Between("CutS1", "Wait", true, true), ""));
+
+    /* V1.2, dag 2 : dragen in de lucht, bevroren, opladen op een scheve motor, hoogte van een slag in het zadel (hand uit de clips). */
+    static_assert(Is(Vy(At(Carry, 3.0f), -8.0f), "Fall_HR") && Is(Vy(At(CarryPot, 3.0f), -8.0f), "Fall_HP") && Is(Vy(At(CarryItem, 1.0f), -5.0f), "CarryItemWalk")
+        && Is(Vy(At(Carry, 3.0f), -1.0f), "CarryRun"));
+    constexpr Input Low(Input in) { in.m_Low = true; return in; }
+    static_assert(Is(At(Frozen, 0.0f), "Frozen") && Is(Low(At(Frozen, 0.0f)), "SneakFrozen") && Is(Low(At(Sneak, 0.0f)), "SneakWait"));
+    static_assert(Is(Turning(At(Bike, 5.0f, HoldRideCharge), 1), "BikeChargeL_S") && Is(Turning(At(Horse, 5.0f, HoldRideCharge), 1), "HorseCharge_S"));
+    static_assert(RideCutWay(false, true, HoldSword, 1.01f, 0.46f) == CutWay::Up2 && RideCutWay(false, true, HoldSword, 0.72f, 0.44f) == CutWay::Up1
+        && RideCutWay(false, true, HoldSword, 0.37f, 0.44f) == CutWay::Straight && RideCutWay(false, true, HoldSword, 0.03f, 0.44f) == CutWay::Down1
+        && RideCutWay(false, true, HoldSword, -0.21f, 0.44f) == CutWay::Down2 && RideCutWay(true, true, HoldSword, 0.80f, 0.35f) == CutWay::Up2
+        && RideCutWay(true, true, HoldSword, 0.21f, 0.38f) == CutWay::Straight && RideCutWay(true, true, HoldSword, -0.34f, 0.38f) == CutWay::Down2);
+    static_assert(RideCutWay(false, false, HoldSword, 0.75f, 0.72f) == CutWay::Up2 && RideCutWay(false, false, HoldSword, 0.57f, 0.78f) == CutWay::Up1
+        && RideCutWay(true, false, HoldSword, 0.17f, 0.78f) == CutWay::Straight && RideCutWay(true, false, HoldSword, 0.0f, 0.78f) == CutWay::Down1
+        && RideCutWay(true, false, HoldSword, -0.13f, 0.78f) == CutWay::Down2);
+    static_assert(RideCutWay(true, false, HoldLsword, 0.72f, 0.29f) == CutWay::Up2 && RideCutWay(true, false, HoldLsword, 0.51f, 0.34f) == CutWay::Up1
+        && RideCutWay(false, false, HoldLsword, 0.51f, 0.33f) == CutWay::Straight && RideCutWay(true, false, HoldLsword, 0.17f, 0.34f) == CutWay::Down1
+        && RideCutWay(false, true, HoldLsword, 0.04f, 0.43f) == CutWay::Down2);
+    static_assert(RideCutWay(true, false, HoldSpear, 0.17f, 0.72f) == CutWay::Straight && RideCutWay(true, false, HoldSpear, 0.57f, 0.55f) == CutWay::Up1
+        && RideCutWay(false, false, HoldSpear, -0.09f, 0.61f) == CutWay::Down1 && RideCutWay(false, false, HoldSpear, 0.72f, -0.64f) == CutWay::BackUp
+        && RideCutWay(true, false, HoldSpear, -0.09f, -0.63f) == CutWay::BackDown && RideCutWay(false, true, HoldSpear, 0.58f, -0.04f) == CutWay::BackDown
+        && RideCutWay(true, true, HoldSpear, 0.80f, -0.08f) == CutWay::BackUp && RideCutWay(true, true, HoldSpear, -0.29f, 0.90f) == CutWay::Down1
+        && RideCutWay(false, true, HoldSpear, 0.93f, 0.79f) == CutWay::Up1);
+    static_assert(Joins(RideCut(false, true, HoldSword, CutWay::Up2), "BikeCutLeftU2_S") && Joins(RideCut(true, false, HoldSpear, CutWay::BackDown), "HorseCutBD_P")
+        && Joins(RideCut(true, false, HoldSpear, CutWay::Up2), "HorseCutU1_P") && Joins(RideCut(true, false, HoldLsword, CutWay::BackUp), "HorseCutU1_L")
+        && Joins(RideCut(false, false, HoldLsword), "BikeCut_L"));
 
     /* Slagen per wapensoort. */
     static_assert(std::string_view(CutTail("CutS1", HoldLsword)) == "_L" && std::string_view(CutTail("CutS2", HoldLsword)).empty()

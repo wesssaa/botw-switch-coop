@@ -16,6 +16,7 @@ namespace coop::vanish {
 
     namespace {
         constexpr float         Radius = 30.0f;     /* objets suivis, et disparition annoncee, a moins de 30 m */
+        constexpr float         FarRadius = 60.0f;  /* open wereld, decor met een kaartobject : daar zegt het spel zelf of het kapot is */
         constexpr int           ScanEvery = 6;
         constexpr std::uint64_t PendingFrames = 60; /* retrait demande par l'autre : cherche pendant ~2 s */
         constexpr std::uint64_t EchoFrames = 300;   /* objet retire pour l'autre : jamais annonce pendant ~10 s */
@@ -27,10 +28,11 @@ namespace coop::vanish {
             bool           m_Seen = false;
             bool           m_Far = false; /* vu mais hors du rayon : oublie sans annonce */
             std::uint8_t   m_Missed = 0;  /* rondes achter elkaar niet in de lijst */
+            bool           m_Wide = false; /* gevolgd tot FarRadius */
             bool           m_Map = false; /* heeft een kaartobject : het spel zegt zelf of het kapot is (ReleaseHook) */
             char           m_Name[40] = {};
         };
-        constexpr int MaxTracked = 256, MaxTrackedGreen = 192; /* planten nemen nooit alle plaatsen in (kaart : hoogstens 163 binnen 30 m) */
+        constexpr int MaxTracked = 320, MaxTrackedGreen = 192; /* planten nemen nooit alle plaatsen in (kaart : hoogstens 163 binnen 30 m) */
         Tracked s_Tracked[MaxTracked];
         int s_Count = 0;
         bool s_TableFull = false;
@@ -118,6 +120,8 @@ namespace coop::vanish {
             return dx * dx + dy * dy + dz * dz;
         }
 
+        float Reach2(bool far) { return far ? FarRadius * FarRadius : Radius * Radius; }
+
         bool Green(const char* name) { return coop::puzzle_names::IsPlant(name) || coop::puzzle_names::IsTreeWithoutStump(name); }
 
         bool Watched(const char* name) {
@@ -190,7 +194,7 @@ namespace coop::vanish {
                 if (t.m_Hash == info.m_HashId) {
                     std::memcpy(t.m_Pos, info.m_Pos, sizeof(info.m_Pos));
                     t.m_Seen = true; /* toujours la (meme hors du rayon : il sera simplement oublie plus bas) */
-                    t.m_Far = Dist2(info.m_Pos, s_PlayerPos) > Radius * Radius;
+                    t.m_Far = Dist2(info.m_Pos, s_PlayerPos) > Reach2(t.m_Wide);
                     return false;
                 }
                 /* Adresse reprise par un autre acteur : l'ancien objet n'est plus la, Scan decide. */
@@ -200,8 +204,10 @@ namespace coop::vanish {
             if (info.m_HashId == 0 || info.m_Name == nullptr)
                 return false;
             /* Eerst wat goedkoop is : de namen vergelijken kost het meest, en bijna alles is te ver weg. */
-            const bool near = Dist2(info.m_Pos, s_PlayerPos) <= Radius * Radius, gone = s_ApplyGone && s_Gone.Has(info.m_HashId);
-            if ((!near && !gone) || !Watched(info.m_Name))
+            const float d2 = Dist2(info.m_Pos, s_PlayerPos);
+            const bool wide = s_Field && d2 <= FarRadius * FarRadius && coop::puzzle_names::IsFarDecor(info.m_Name);
+            const bool near = wide || d2 <= Radius * Radius, gone = s_ApplyGone && s_Gone.Has(info.m_HashId);
+            if ((!near && !gone) || !Watched(info.m_Name) || coop::puzzle_names::IsStoryObject(info.m_HashId))
                 return false;
             /* Net geladen, maar al kapot in de gezamenlijke wereld : weg, hoe ver ook. */
             if (gone && Kept(info.m_Name)) {
@@ -233,6 +239,8 @@ namespace coop::vanish {
                 return false;
             const int revival = coop::game::GetActorRevivalFlagIndex(info.m_Actor);
             const bool map = revival != -1 && revival != -2; /* -1, -2 : geen (eigen) kaartobject */
+            if (!map && d2 > Radius * Radius)
+                return false; /* zonder kaartobject telt alleen van dichtbij : verder weg kan hij uitgeladen zijn */
             if (s_Field && !map && coop::puzzle_names::IsExtraDestructible(info.m_Name))
                 return false;
             if (Green(info.m_Name) && (!map || s_Count >= MaxTrackedGreen))
@@ -248,6 +256,7 @@ namespace coop::vanish {
             std::memcpy(t.m_Pos, info.m_Pos, sizeof(info.m_Pos));
             t.m_Seen = true;
             t.m_Map = map;
+            t.m_Wide = wide && map;
             std::snprintf(t.m_Name, sizeof(t.m_Name), "%s", info.m_Name);
             return false;
         }
@@ -272,7 +281,7 @@ namespace coop::vanish {
                 }
                 /* Plus dans la liste (chaque acteur liste passe par OnScan) : detruit, si nous sommes encore pres de sa
                    derniere place (sinon il est decharge). Vu hors du rayon : oublie sans annonce. */
-                if (!t.m_Seen && s_ReadyLastScan && Dist2(t.m_Pos, s_PlayerPos) <= Radius * Radius && !RemovedForPartner(t.m_Hash)) {
+                if (!t.m_Seen && s_ReadyLastScan && Dist2(t.m_Pos, s_PlayerPos) <= Reach2(t.m_Wide) && !RemovedForPartner(t.m_Hash)) {
                     if (!t.m_Map || WasBroken(t.m_Hash)) {
                         Announce(t);
                     } else if (t.m_Missed < BrokenRounds) {
@@ -306,7 +315,7 @@ namespace coop::vanish {
             bool wanted = false;
             for (const Pending& p : s_Pending)
                 wanted |= p.m_Hash != 0 && p.m_Hash == info.m_HashId;
-            if (!wanted || info.m_Name == nullptr || !Watched(info.m_Name))
+            if (!wanted || info.m_Name == nullptr || !Watched(info.m_Name) || coop::puzzle_names::IsStoryObject(info.m_HashId))
                 return false;
             for (Pending& p : s_Pending) {
                 if (p.m_Hash == 0 || p.m_Hash != info.m_HashId)

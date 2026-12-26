@@ -75,8 +75,9 @@ check("allebei geslagen, 2 staat ver weg", choice((2, 25), (FIGHT, FIGHT), {1, 2
 check("groep : niet nog een vijand op 2", choice((5, 5), (FIGHT, FIGHT), crowd={1: 0, 2: 2}, turn_done=True), STAY)
 check("groep : wel als 1 er meer heeft", choice((5, 5), (FIGHT, FIGHT), crowd={1: 2, 2: 0}, turn_done=True), (2, "om de beurt"))
 # Marge in gevecht, groter bij een zware baas.
-check("gevecht : 4 m marge", (choice((25, 21.5), (FIGHT, FIGHT)), choice((25, 20.5), (FIGHT, FIGHT))), (STAY, (2, "dichterbij")))
-check("zware baas : 5 m marge", choice((25, 20.5), (FIGHT, FIGHT), boss=True), STAY)
+check("gevecht : 8 m marge", (choice((25, 17.5), (FIGHT, FIGHT)), choice((25, 16.5), (FIGHT, FIGHT))), (STAY, (2, "dichterbij")))
+check("zware baas : ook 8 m marge", (choice((25, 17.5), (FIGHT, FIGHT), boss=True), choice((25, 16.5), (FIGHT, FIGHT), boss=True)),
+      (STAY, (2, "dichterbij")))
 
 # Geen regel mag meteen terugdraaien wat een andere net deed (anders heen en weer).
 LEVELS, DIST = (None, CALM, SEEN, FIGHT), (1, 5, 8, 19, 21, 39, 41, 49, 51, 90)

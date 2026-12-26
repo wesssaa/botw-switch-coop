@@ -3,10 +3,16 @@
 #include "cutscene.hpp"
 #include "flags.hpp"
 #include "notify.hpp"
+#include "warp_look.hpp"
 
 #include "config.hpp"
 #include "game.hpp"
+#include "clock.hpp"
 #include "leftovers.hpp"
+#include "minigame_guard.hpp"
+#include "model_calc.hpp"
+#include "players.hpp"
+#include "pops.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -87,14 +93,13 @@ namespace coop::gear {
         /* ---- Partenaire ---- */
 
         /*
-         * Per plek : m_Shown is het stuk dat de pop draagt, m_Next het stuk dat eraan komt. Het oude blijft staan tot het
-         * nieuwe geladen is, loopt en zijn houding heeft ; dan ruilen ze in hetzelfde beeld. De aanvraag heeft een
+         * Per plek : m_Shown is het stuk dat de pop draagt, m_Next het stuk dat eraan komt, m_Spare het vorige. Het oude blijft staan
+         * tot alle nieuwe stukken geladen zijn, lopen en hun houding hebben ; dan ruilt alles in hetzelfde beeld. De aanvraag heeft een
          * poignee : wisselt de partner tijdens het laden, dan wordt hij ingetrokken en blijft er niets zweven.
          */
         enum class PieceState { None, Idle, Requested, Waking, Settling, Alive, Failed, GaveUp };
 
         struct Worn {
-            std::uint32_t  m_Crc = 0;
             const char*    m_Name = nullptr;
             std::uintptr_t m_Actor = 0;
             std::uint32_t  m_Id = 0;
@@ -109,21 +114,42 @@ namespace coop::gear {
             int            m_Failures = 0;
             coop::game::ActorHandle m_Handle {};
             bool           m_MayPause = false;  /* LOD-stand van m_Next voor het klaarzetten */
-            Worn           m_Next {}, m_Shown {};
+            Worn           m_Next {}, m_Shown {}, m_Spare {};
+            std::uint64_t  m_SpareMs = 0;       /* sinds wanneer m_Spare klaarligt */
         };
 
         /* Statisch : het spel schrijft in de poignees tot de acteurs klaar zijn (game.hpp). */
         Piece s_Pieces[Slots];
         std::uint64_t s_Frames = 0;
+        std::uint64_t s_PendingMs = 0;      /* sinds wanneer er stukken onderweg zijn, 0 : alles staat */
+        std::uint64_t s_ChangedMs = 0;      /* laatste wissel van de partner */
+        int s_Reused = 0;                   /* stukken van deze wissel die nog klaarlagen */
         int s_UnknownLogs = 0;
+
+        /* Waarvoor de huid van het lijf nu goed staat : lijf en gedragen stukken, elk met zijn modellen en nummer. */
+        struct Skin {
+            std::uintptr_t m_Models[Slots + 1] = {};
+            std::uint32_t  m_Ids[Slots + 1] = {};
+            bool operator==(const Skin&) const = default;
+        };
+        Skin s_Skin;
+        int s_SkinLogs = 0;
 
         constexpr std::uint64_t LoadTimeout = 600;
         constexpr std::uint64_t RetryAfter = 300;
         constexpr int MaxFailures = 3;
         constexpr std::uint64_t GiveUpRetry = 1800;  /* daarna nog een poging per minuut */
-        constexpr std::uint64_t TogetherFrames = 90; /* zo lang wacht een geladen stuk op de andere twee */
+        /* Zo lang wachten stukken op elkaar, en een nieuwe pop op zijn kleren. Gemeten : een heel pak 0,5 tot 2 s in een echte
+           speelsessie (30 beelden per seconde), 7 s op de testlaptop. Het spel laadt ze na elkaar, dus drie poppen duren drie keer zo lang. */
+        std::uint64_t PatienceMs() { return coop::players::Many() ? 15000 : 8000; }
+        constexpr std::uint64_t GatherMs = 1200;     /* de partner meldt een nieuw pak soms in twee keer (ScanEvery) ; niet nodig als alle drie de plekken al anders zijn */
+        constexpr std::uint64_t SpareKeepMs = 60000; /* een uitgetrokken stuk, of dat van een pop die even weg is, blijft zo lang klaarliggen */
         constexpr std::uint64_t WakeFrames = 30;     /* een net gewekt acteur negeert soms de eerste reeks */
         constexpr std::uint64_t SettleFrames = 10;   /* langer dan het overvloeien (Morph 6-8) uit de gestrekte armen */
+        /* Kleding zonder eigen reeksen (gear-map CGM2) : model_calc.cpp laat elk stuk het lijf volgen. Dan is er niets om op te wachten. */
+        bool Follows() { return coop::config::g_GearFollows.load(std::memory_order_relaxed); }
+        constexpr std::uint64_t FollowSettleFrames = 2;
+        constexpr std::uint64_t FollowModelFrames = 150; /* wakker, maar zonder model om te koppelen */
         constexpr float SettleDepth = 30.0f;         /* zo diep onder de pop, zoals DressHideDepth */
 
         /* Weg ermee ; staat hij even niet in de lijst, dan ruimt leftovers hem alsnog op. */
@@ -164,6 +190,44 @@ namespace coop::gear {
             return seen == coop::leftovers::Seen::Here && coop::game::GetActorState(w.m_Actor) == 3 ? coop::leftovers::Seen::Gone : seen;
         }
 
+        bool Same(const Worn& w, const char* name) { return w.m_Actor != 0 && name != nullptr && std::strcmp(w.m_Name, name) == 0; }
+
+        /* Niet meer gedragen : piepklein onder de grond bij onszelf klaarleggen, dan gaat terugwisselen meteen. Een per plek. */
+        void Retire(int slot, Piece& p, const char* why) {
+            if (p.m_Shown.m_Actor == 0)
+                return;
+            if (Look(p.m_Shown) == coop::leftovers::Seen::Gone) {
+                Remove(slot, p.m_Shown, true, why);
+                return;
+            }
+            Remove(slot, p.m_Spare, true, "weg, er ligt een nieuwer stuk klaar");
+            Logging.Log("[botw-coop] harnas van de partner : stuk %d (%s) %s, blijft klaarliggen", slot, p.m_Shown.m_Name, why);
+            p.m_Spare = p.m_Shown;
+            p.m_SpareMs = coop::clock::NowMs();
+            p.m_Shown = Worn {};
+        }
+
+        void KeepSpares(const float at[3], std::uint64_t now) {
+            for (int s = 0; s < Slots; s++) {
+                Piece& p = s_Pieces[s];
+                if (p.m_Spare.m_Actor == 0)
+                    continue;
+                const auto seen = Look(p.m_Spare);
+                if (seen == coop::leftovers::Seen::Gone || now - p.m_SpareMs > SpareKeepMs) {
+                    Remove(s, p.m_Spare, true, seen == coop::leftovers::Seen::Gone ? "lag klaar, vernietigd door het spel" : "lag klaar, niet meer nodig");
+                    continue;
+                }
+                if (seen != coop::leftovers::Seen::Here)
+                    continue;
+                float m[12] = {};
+                for (int i = 0; i < 3; i++) {
+                    m[i * 5] = 0.001f;
+                    m[i * 4 + 3] = at[i] - (i == 1 ? SettleDepth : 0.0f);
+                }
+                coop::game::SetActorMtx(p.m_Spare.m_Actor, m);
+            }
+        }
+
         /* Kaal hoofd : het spel zet dan het haar (Armor_Default_Head) op Link, dat SlotOf niet meldt ; zonder was de partner kaal
            (proef mk1). constexpr moet : een static die pas bij de eerste aanroep berekend wordt, liet het spel vastlopen (NOTES 5.50). */
         std::uint32_t Wanted(int slot) {
@@ -174,6 +238,7 @@ namespace coop::gear {
 
         void SetWanted(int s, Piece& p, std::uint32_t want) {
             CancelNext(s, p, true, "toch niet meer nodig");
+            s_ChangedMs = coop::clock::NowMs();
             p.m_Crc = want;
             p.m_Name = want != 0 ? coop::config::GearActorFor(want) : nullptr;
             p.m_Failures = 0;
@@ -187,11 +252,73 @@ namespace coop::gear {
 #endif
             if (want != 0 && p.m_Name == nullptr && s_UnknownLogs++ < 10)
                 Logging.Log("[botw-coop] harnas van de partner : stuk %d onbekend (%08x), niet getoond", s, want);
-            if (p.m_Name == nullptr) {
-                Remove(s, p.m_Shown, true, "verwijderd");
-                p.m_State = PieceState::None;
-            } else /* het oude weer aangetrokken : dat staat er nog */
-                p.m_State = p.m_Shown.m_Actor != 0 && p.m_Shown.m_Crc == want ? PieceState::Alive : PieceState::Idle;
+            if (p.m_Name == nullptr)
+                p.m_State = PieceState::None; /* wat hij nog aan heeft gaat mee in de ruil */
+            else if (Same(p.m_Shown, p.m_Name)) /* het oude weer aangetrokken, of een verbeterd stuk met hetzelfde model : dat staat er nog */
+                p.m_State = PieceState::Alive;
+            else if (Same(p.m_Spare, p.m_Name) && Look(p.m_Spare) == coop::leftovers::Seen::Here) {
+                p.m_Next = p.m_Spare;
+                p.m_Spare = Worn {};
+                p.m_MayPause = false;
+                p.m_State = PieceState::Waking;
+                p.m_Since = s_Frames;
+                coop::warp_look::Dissolve(p.m_Next.m_Actor, 0.0f); /* kan opgelost zijn weggelegd */
+                s_Reused++;
+            } else
+                p.m_State = PieceState::Idle;
+        }
+
+        bool Loading(const Piece& p) {
+            return p.m_State == PieceState::Idle || (p.m_State == PieceState::Requested && coop::game::GetHandleStatus(p.m_Handle) != 2);
+        }
+
+        /* Aanvragen, opnieuw proberen en opgeven ; wekken gebeurt pas bij een pop die er staat (OnFramePuppet). */
+        void Load(int s, Piece& p, const float pos[3], bool& requested, std::uint64_t now) {
+            switch (p.m_State) {
+                case PieceState::GaveUp: /* anders bleef hij bloot tot hij iets anders aantrok */
+                    if (s_Frames - p.m_Since > GiveUpRetry)
+                        p.m_State = PieceState::Idle;
+                    break;
+
+                case PieceState::Failed:
+                    if (s_Frames - p.m_Since > RetryAfter)
+                        p.m_State = PieceState::Idle;
+                    break;
+
+                case PieceState::Idle:
+                    /* Une creation par image au plus. Een pop tegelijk : door elkaar aangevraagd waren alle poppen pas op het laatst klaar. */
+                    if (requested || !coop::pops::TakeDressTurn(COOP_POP, now))
+                        break;
+                    requested = true;
+                    Remove(s, p.m_Spare, true, "lag klaar, plaats voor het nieuwe");
+                    p.m_Handle = coop::game::ActorHandle {};
+                    if (coop::game::RequestCreateActor(p.m_Name, pos, p.m_Handle)) {
+                        p.m_State = PieceState::Requested;
+                        p.m_Since = s_Frames;
+                        Logging.Log("[botw-coop] harnas van de partner : aanmaken van \"%s\" gevraagd (stuk %d)", p.m_Name, s);
+                    } else
+                        Fail(s, p, "geweigerd door het spel");
+                    break;
+
+                case PieceState::Requested: {
+                    const int status = coop::game::GetHandleStatus(p.m_Handle);
+                    if (p.m_Handle.m_Failed || status == 3 || status == 5 || (status != 2 && s_Frames - p.m_Since > LoadTimeout)) {
+                        coop::game::CancelActorRequest(p.m_Handle);
+                        Fail(s, p, "niet gemaakt");
+                    }
+                    break;
+                }
+
+                default:
+                    break;
+            }
+        }
+
+        void EndTurn() {
+            for (const Piece& p : s_Pieces)
+                if (Loading(p))
+                    return;
+            coop::pops::EndDressTurn(COOP_POP);
         }
 
     }
@@ -436,6 +563,12 @@ namespace coop::gear {
         int s_WatchFrames = 0;
 
         void FillLife() {
+            /* De geleende hartjes van een minigame : terug naar meer is geen startpakket (dan was wie half leven had ineens vol). */
+            if (coop::minigame_guard::Isolated()) {
+                s_PrevMax = -1;
+                s_FillFrames = 0;
+                return;
+            }
             /* Na het startpakket : de 30 harten komen pas na opslaan en laden. Wordt het maximum in deze sessie
                groter (laden), dan worden ze een keer helemaal gevuld (20-12-2026 : er waren er maar 3 vol). */
             if (s_KitDone && s_FillFrames <= 0 && ++s_WatchFrames % 30 == 0) {
@@ -531,6 +664,25 @@ namespace coop::gear {
         }
     }
 
+    /*
+     * Het spel bewaart de gegevens van elke soort acteur die het ooit laadde in een vak van 3 MB ("TmpActorParamMgr", gemaakt
+     * op main+0x14c254c) en maakt dat nooit leeg. Elk ander kledingstuk van een speler is er een bij : na ongeveer 40 zit het
+     * vol en sluit het spel (gevonden door BOTW-COOP-PC). Met 8 MB passen er honderden in. Niet nog groter : wat hier heen
+     * gaat, mist de wereld (bij hen liep het laden in de open wereld vast met 24 MB).
+     */
+    void Install() {
+        constexpr std::uintptr_t SizeSite = 0x14c2530;
+        constexpr std::uint32_t Size3Mb = 0x52A00600, Size8Mb = 0x52A01000; /* mov w0, #0x300000 ; mov w0, #0x800000 */
+        const auto base = exl::util::GetMainModuleInfo().m_Total.m_Start;
+        if (*reinterpret_cast<const std::uint32_t*>(base + SizeSite) != Size3Mb) {
+            Logging.Log("[botw-coop] uitrusting : vak voor acteurgegevens niet vergroot (andere code)");
+            return;
+        }
+        exl::patch::CodePatcher patcher(SizeSite);
+        patcher.Write<std::uint32_t>(Size8Mb);
+        Logging.Log("[botw-coop] uitrusting : vak voor acteurgegevens 3 -> 8 MB");
+    }
+
     void OnFrameLocal() {
 #ifdef COOP_TEST_GIVE
         GiveTestItems();
@@ -548,7 +700,7 @@ namespace coop::gear {
             return;
         ScanCtx ctx {};
         std::memcpy(ctx.m_Pos, st.m_Pos, sizeof(ctx.m_Pos));
-        coop::game::ForEachListedActor(ScanActor, &ctx);
+        coop::game::ForEachNamedActor([](const char* name) { return SlotOf(name) >= 0; }, ScanActor, &ctx);
 
 #ifdef COOP_TEST_GEAR
         /* Essai d'affichage (avec COOP_TEST_SPAWN) : le pantin de test porte une tenue choisie a la
@@ -636,10 +788,42 @@ namespace coop::gear {
                 s_Worn[2] ? ctx.m_Names[2] : "-", s_Worn[2]);
     }
 
+    namespace {
+        /* Het lijf van de pop is de blote Link. Het spel verbergt bij Link zelf de huid onder zijn kleren ; zonder dat steekt een voet of
+           onderbeen door de laars zodra die niet precies gelijk loopt. */
+        void CoverSkin(std::uintptr_t puppet) {
+            Skin now;
+            now.m_Models[Slots] = coop::game::ModelsOf(puppet);
+            if (now.m_Models[Slots] == 0)
+                return;
+            now.m_Ids[Slots] = coop::game::GetActorId(puppet);
+            for (int s = 0; s < Slots; s++) {
+                const Worn& w = s_Pieces[s].m_Shown;
+                if (w.m_Actor == 0)
+                    continue;
+                if (w.m_Missing != 0)
+                    return; /* even niet te vinden : laten zoals het is */
+                /* Vangnet : huid pas weg als de kleren echt te zien zijn (26-12 : anders zweeft alleen het hoofd). */
+                now.m_Models[s] = Follows() && !coop::model_calc::Fits(COOP_POP, s, w.m_Actor) ? 0 : coop::game::ModelsOf(w.m_Actor);
+                now.m_Ids[s] = now.m_Models[s] != 0 ? w.m_Id : 0;
+            }
+            if (now == s_Skin)
+                return;
+            s_Skin = now;
+            coop::game::ShowSkin(now.m_Models[Slots], 0, true);
+            for (int s = 0; s < Slots; s++)
+                if (now.m_Models[s] != 0)
+                    coop::game::ShowSkin(now.m_Models[Slots], now.m_Models[s], false);
+            if (s_SkinLogs++ < 20)
+                Logging.Log("[botw-coop] harnas van de partner : huid onder de kleren verborgen (hoofd %d, romp %d, benen %d)",
+                    now.m_Models[0] != 0, now.m_Models[1] != 0, now.m_Models[2] != 0);
+        }
+    }
+
     bool OnFramePuppet(std::uintptr_t puppet, const float mtx[12], const char* sequence, bool restart, const char* joinWith) {
-        (void)puppet;
         using coop::leftovers::Seen;
         s_Frames++;
+        const std::uint64_t now = coop::clock::NowMs();
         const float pos[3] = { mtx[3], mtx[7], mtx[11] };
         float below[12];
         std::memcpy(below, mtx, sizeof(below));
@@ -656,54 +840,36 @@ namespace coop::gear {
                 if (seen == Seen::Here)
                     coop::game::SetActorMtx(p.m_Shown.m_Actor, mtx);
                 else if (seen == Seen::Gone) {
-                    Remove(s, p.m_Shown, true, "vernietigd door het spel, wordt opnieuw gemaakt");
+                    Remove(s, p.m_Shown, true, "vernietigd door het spel, wordt zo nodig opnieuw gemaakt");
                     if (p.m_State == PieceState::Alive)
                         p.m_State = PieceState::Idle;
                 }
             }
         }
 
+        KeepSpares(pos, now);
+        for (int s = 0; s < Slots; s++)
+            Load(s, s_Pieces[s], pos, requestedThisFrame, now);
+        EndTurn();
+
+        /* Alles of niets : niemand ruilt zolang er nog een stuk onderweg is, tot het geduld op is. */
+        bool loading = false, pending = false;
+        for (const Piece& p : s_Pieces) {
+            loading |= Loading(p) || p.m_State == PieceState::Failed;
+            pending |= p.m_State == PieceState::None ? p.m_Shown.m_Actor != 0 : p.m_State != PieceState::Alive && p.m_State != PieceState::GaveUp;
+        }
+        if (!pending)
+            s_PendingMs = 0;
+        else if (s_PendingMs == 0)
+            s_PendingMs = now;
+        const bool patient = s_PendingMs != 0 && now - s_PendingMs < PatienceMs();
+
         for (int s = 0; s < Slots; s++) {
             Piece& p = s_Pieces[s];
             switch (p.m_State) {
-                case PieceState::None:
-                case PieceState::Alive:
-                    break;
-
-                case PieceState::GaveUp: /* anders bleef hij bloot tot hij iets anders aantrok */
-                    if (s_Frames - p.m_Since > GiveUpRetry)
-                        p.m_State = PieceState::Idle;
-                    break;
-
-                case PieceState::Idle:
-                    /* Une creation par image au plus. */
-                    if (requestedThisFrame)
-                        break;
-                    requestedThisFrame = true;
-                    p.m_Handle = coop::game::ActorHandle {};
-                    if (coop::game::RequestCreateActor(p.m_Name, pos, p.m_Handle)) {
-                        p.m_State = PieceState::Requested;
-                        p.m_Since = s_Frames;
-                        Logging.Log("[botw-coop] harnas van de partner : aanmaken van \"%s\" gevraagd (stuk %d)", p.m_Name, s);
-                    } else
-                        Fail(s, p, "geweigerd door het spel");
-                    break;
-
                 case PieceState::Requested: {
-                    const int status = coop::game::GetHandleStatus(p.m_Handle);
-                    if (p.m_Handle.m_Failed || status == 3 || status == 5 || (status != 2 && s_Frames - p.m_Since > LoadTimeout)) {
-                        coop::game::CancelActorRequest(p.m_Handle);
-                        Fail(s, p, "niet gemaakt");
-                        break;
-                    }
-                    if (status != 2)
-                        break;
                     /* Klaar, maar slaapt nog : een heel pak tegelijk wekken, dan is er een ruil en een herstart in plaats van drie. */
-                    bool others = false;
-                    for (const Piece& o : s_Pieces)
-                        others |= o.m_State == PieceState::Idle
-                            || (o.m_State == PieceState::Requested && coop::game::GetHandleStatus(o.m_Handle) != 2);
-                    if (others && s_Frames - p.m_Since < TogetherFrames)
+                    if (coop::game::GetHandleStatus(p.m_Handle) != 2 || (loading && patient))
                         break;
                     const std::uintptr_t actor = coop::game::ReleaseAndWakeActor(p.m_Handle);
                     if (actor == 0) {
@@ -712,7 +878,7 @@ namespace coop::gear {
                         break;
                     }
                     coop::leftovers::Forget(actor);
-                    p.m_Next = Worn { p.m_Crc, p.m_Name, actor, coop::game::GetActorId(actor), 0 };
+                    p.m_Next = Worn { p.m_Name, actor, coop::game::GetActorId(actor), 0 };
                     p.m_MayPause = false;
                     p.m_State = PieceState::Waking;
                     coop::game::SetActorMtx(actor, below);
@@ -738,6 +904,16 @@ namespace coop::gear {
                     const std::uintptr_t actor = p.m_Next.m_Actor;
                     coop::game::KeepCalculating(actor, &p.m_MayPause);
                     coop::game::SetActorMtx(actor, below);
+                    if (Follows()) {
+                        if (p.m_State == PieceState::Waking && (coop::game::GetActorState(actor) != 1 || coop::game::ModelsOf(actor) == 0)) {
+                            if (s_Frames - p.m_Since > FollowModelFrames) {
+                                Remove(s, p.m_Next, true, "heeft geen model om het lijf te volgen");
+                                Fail(s, p, "zonder model");
+                            } else
+                                waking = true;
+                        }
+                        break;
+                    }
                     if (p.m_State == PieceState::Waking && sequence != nullptr && s_Frames - p.m_Since < WakeFrames
                         && std::strcmp(coop::anim_state::RunningOn(actor), sequence) != 0) {
                         if ((s_Frames - p.m_Since) % 5 == 1)
@@ -747,9 +923,7 @@ namespace coop::gear {
                     break;
                 }
 
-                case PieceState::Failed:
-                    if (s_Frames - p.m_Since > RetryAfter)
-                        p.m_State = PieceState::Idle;
+                default:
                     break;
             }
         }
@@ -760,23 +934,54 @@ namespace coop::gear {
                 if (p.m_State == PieceState::Waking) {
                     p.m_State = PieceState::Settling;
                     p.m_Since = s_Frames;
-                    join = true;
+                    join = !Follows();
                 }
 
-        /* De ruil. DeleteActor na het neerzetten : liever een beeld dubbel dan een beeld bloot. */
-        for (int s = 0; s < Slots; s++) {
+        /* De ruil, alle stukken in hetzelfde beeld. Het oude gaat pas weg nadat het nieuwe er staat : liever een beeld dubbel dan bloot. */
+        const std::uint64_t settle = Follows() ? FollowSettleFrames : SettleFrames;
+        bool swap = pending && !(loading && patient), dressed = false, whole = true;
+        for (const Piece& p : s_Pieces) {
+            swap &= p.m_State != PieceState::Waking
+                && (p.m_State != PieceState::Settling || (p.m_Next.m_Missing == 0 && s_Frames - p.m_Since >= settle));
+            dressed |= p.m_Shown.m_Actor != 0;
+            whole &= p.m_State == PieceState::Settling || (p.m_State == PieceState::None && p.m_Shown.m_Actor != 0);
+        }
+        if (dressed && !whole && patient && now - s_ChangedMs < GatherMs)
+            swap = false;
+        int pieces = 0;
+        for (int s = 0; swap && s < Slots; s++) {
             Piece& p = s_Pieces[s];
-            if (p.m_State != PieceState::Settling || p.m_Next.m_Missing != 0 || s_Frames - p.m_Since < SettleFrames)
+            if (p.m_State == PieceState::None && p.m_Shown.m_Actor != 0) {
+                Retire(s, p, "uitgetrokken");
+                pieces++;
+            }
+            if (p.m_State != PieceState::Settling)
                 continue;
             coop::game::SetActorMtx(p.m_Next.m_Actor, mtx);
             if (p.m_MayPause)
                 coop::game::AllowPause(p.m_Next.m_Actor);
-            Remove(s, p.m_Shown, true, "verwijderd, het nieuwe staat er");
+            Retire(s, p, "vervangen");
             p.m_Shown = p.m_Next;
             p.m_Next = Worn {};
             p.m_State = PieceState::Alive;
             p.m_Failures = 0;
+            pieces++;
             Logging.Log("[botw-coop] harnas van de partner : \"%s\" zichtbaar (stuk %d)", p.m_Name, s);
+        }
+        if (pieces != 0) {
+            Logging.Log("[botw-coop] harnas van de partner : %d stukken in een beeld gewisseld, %lu ms na de wissel (%d lagen klaar)%s", pieces,
+                now - s_ChangedMs, s_Reused, loading ? ", NIET COMPLEET : geduld op" : "");
+            s_Reused = 0;
+        }
+
+        CoverSkin(puppet);
+
+        if (Follows()) {
+            std::uintptr_t worn[Slots];
+            for (int s = 0; s < Slots; s++)
+                worn[s] = s_Pieces[s].m_Shown.m_Missing == 0 ? s_Pieces[s].m_Shown.m_Actor : 0;
+            coop::model_calc::Follow(COOP_POP, puppet, worn);
+            return false;
         }
 
         /* Corps et pieces repartent ensemble : meme sequence lancee a la meme image. */
@@ -790,6 +995,33 @@ namespace coop::gear {
         return join;
     }
 
+    void Prepare(const float at[3], bool load) {
+        s_Frames++;
+        const std::uint64_t now = coop::clock::NowMs();
+        KeepSpares(at, now);
+        const float pos[3] = { at[0], at[1] - SettleDepth, at[2] };
+        bool requested = false;
+        for (int s = 0; s < Slots; s++) {
+            Piece& p = s_Pieces[s];
+            const std::uint32_t want = load ? Wanted(s) : 0;
+            /* Ligt het stuk er nog, dan pakt OnFramePuppet het zodra de pop er staat. */
+            if (want == 0 || Same(p.m_Spare, coop::config::GearActorFor(want))) {
+                if (p.m_Crc != 0) {
+                    CancelNext(s, p, true, "toch niet meer nodig");
+                    p.m_Crc = 0;
+                    p.m_State = PieceState::None;
+                }
+                continue;
+            }
+            if (want != p.m_Crc)
+                SetWanted(s, p, want);
+            Load(s, p, pos, requested, now);
+        }
+        EndTurn();
+    }
+
+    bool LostPatience(std::uint64_t sinceMs) { return coop::clock::NowMs() - sinceMs >= PatienceMs(); }
+
     bool Dressed() {
         for (int s = 0; s < Slots; s++) {
             const Piece& p = s_Pieces[s];
@@ -801,14 +1033,35 @@ namespace coop::gear {
         return true;
     }
 
-    void RemoveAll(bool deleteActors) {
+    void SetDissolve(float level) {
+        /* Terwijl de pop oplost kijkt Update niet meer of het spel een kledingstuk intussen zelf opruimde. */
+        for (const Piece& p : s_Pieces)
+            if (coop::game::IsActorListed(p.m_Shown.m_Actor))
+                coop::warp_look::Dissolve(p.m_Shown.m_Actor, level);
+    }
+
+    void RemoveAll(bool deleteActors, bool keep) {
+        coop::model_calc::Stop(COOP_POP);
         for (int s = 0; s < Slots; s++) {
             Piece& p = s_Pieces[s];
             const char* const why = deleteActors ? "weggehaald" : "vergeten";
             CancelNext(s, p, deleteActors, why);
-            Remove(s, p.m_Shown, deleteActors, why);
+            if (keep)
+                Retire(s, p, "van een pop die weg is");
+            else {
+                Remove(s, p.m_Shown, deleteActors, why);
+                Remove(s, p.m_Spare, deleteActors, why);
+            }
+            const Worn spare = p.m_Spare;
+            const std::uint64_t since = p.m_SpareMs;
             p = Piece {};
+            p.m_Spare = spare;
+            p.m_SpareMs = since;
         }
+        s_Skin = {};
+        s_PendingMs = 0;
+        s_Reused = 0;
+        coop::pops::EndDressTurn(COOP_POP);
     }
 
 }

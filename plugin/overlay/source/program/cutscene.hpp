@@ -41,6 +41,9 @@ namespace coop::cutscene {
     enum class Shared : std::uint8_t { None, Fire, Cook };
     Shared Together();
 
+    /* Leeft er een vijand binnen FightRadiusM van Link ? Loopt alle acteurs langs : niet elk beeld. Fil du jeu. */
+    bool EnemyNear();
+
     struct Demo {
         char m_Event[48] = {};
         char m_Entry[48] = {};

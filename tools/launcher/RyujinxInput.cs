@@ -59,7 +59,7 @@ static class RyujinxInput
         var x => x,
     };
 
-    static void Set(JsonObject entry, Slot slot, string value)
+    internal static void Set(JsonObject entry, Slot slot, string value)
     {
         if (entry[slot.Part] is not JsonObject part)
             entry[slot.Part] = part = new JsonObject();
@@ -90,6 +90,8 @@ static class RyujinxInput
     /// <summary>De standaardknoppen van Ryujinx voor dit apparaat (InputConfigDefaults / InputViewModel.LoadDefaultConfiguration).</summary>
     public static JsonObject Default(PadDevice device, bool sdl3)
     {
+        if (device.HasMouse)
+            return KeyMouse.Layout();
         if (device.IsKeyboard)
             return new JsonObject
             {
@@ -109,7 +111,7 @@ static class RyujinxInput
                 ["controller_type"] = "ProController", ["player_index"] = "Player1",
             };
         // Bij Nintendo klopt de letter; bij andere merken telt de plek (rechts = A), net als in Ryujinx.
-        var nintendo = device.Kind is PadKind.SwitchPro or PadKind.JoyCons || (device.Name ?? "").Contains("Nintendo") || PadDevice.TypeOf(device.Id).Contains("-057e-");
+        var nintendo = Nintendo(device);
         static JsonObject Stick(string joystick, string button) => new()
         {
             ["joystick"] = joystick, ["invert_stick_x"] = false, ["invert_stick_y"] = false, ["rotate90_cw"] = false, ["stick_button"] = button,
@@ -133,6 +135,23 @@ static class RyujinxInput
             ["version"] = 1, ["backend"] = Backend(sdl3), ["id"] = device.Id, ["name"] = string.IsNullOrWhiteSpace(device.Name) ? "Controller" : device.Name,
             ["controller_type"] = "ProController", ["player_index"] = "Player1",
         };
+    }
+
+    static bool Nintendo(PadDevice device) =>
+        device.Kind is PadKind.SwitchPro or PadKind.JoyCons || (device.Name ?? "").Contains("Nintendo") || PadDevice.TypeOf(device.Id).Contains("-057e-");
+
+    /// <summary>De indeling van de gewone controller (<see cref="PadDevice.Plain"/>) op een echte zetten: dezelfde plek, ook als de letters anders staan.</summary>
+    internal static void TakeLayout(JsonObject entry, JsonObject plain, PadDevice device)
+    {
+        foreach (var slot in PadSlots)
+        {
+            var value = Get(plain, slot);
+            Set(entry, slot, !Nintendo(device) ? value : value switch { "A" => "B", "B" => "A", "X" => "Y", "Y" => "X", _ => value });
+        }
+        var (left, right) = DeadZone(plain);
+        SetDeadZone(entry, true, left);
+        SetDeadZone(entry, false, right);
+        SetRumble(entry, Rumble(plain));
     }
 
     static JsonObject DefaultMotion() => new() { ["motion_backend"] = "GamepadDriver", ["sensitivity"] = 100, ["gyro_deadzone"] = 1, ["enable_motion"] = true };
@@ -175,7 +194,8 @@ static class RyujinxInput
     static string Text(JsonNode node) => node is JsonValue v && v.TryGetValue(out string s) ? s : null;
 
     public static bool IsKeyboard(JsonObject entry) => Text(entry?["backend"]) == "WindowKeyboard";
-    public static string IdOf(JsonObject entry) => Text(entry?["id"]);
+    public static bool HasMouse(JsonObject entry) => IsKeyboard(entry) && RyujinxControllers.IsTrue(entry[KeyMouse.Tag]);
+    public static string IdOf(JsonObject entry) => HasMouse(entry) ? KeyMouse.Id : Text(entry?["id"]);
 
     /// <summary>De naam die Ryujinx bij een controller bewaart, zonder het volgnummer erachter. Alleen om te tonen.</summary>
     public static PadDevice DeviceOf(JsonObject entry)
@@ -183,7 +203,7 @@ static class RyujinxInput
         if (entry == null || IdOf(entry) is not { Length: > 0 } id)
             return null;
         if (IsKeyboard(entry))
-            return PadDevice.Keyboard;
+            return HasMouse(entry) ? PadDevice.KeyboardMouse : PadDevice.Keyboard;
         var name = System.Text.RegularExpressions.Regex.Replace(Text(entry["name"]) ?? "", @"\s*\(\d+\)$", "").TrimEnd('.', ' ');
         var type = PadDevice.TypeOf(id);
         var kind = id == "JoyConPair" || id.Contains('_') || name.Contains("Joy-Con (L/R)") ? PadKind.JoyCons
@@ -257,11 +277,16 @@ static class RyujinxInput
     /// Zet entry op de plek van Player 1. Speler en soort (Pro Controller, Handheld, …) blijven die van nu. layoutChanged: de knoppen
     /// zijn in de launcher aangepast, dus een gekoppeld profiel van Ryujinx geldt niet meer (het profiel zelf blijft bestaan).
     /// </summary>
-    public static void Put(JsonObject root, JsonObject entry, bool layoutChanged, bool sdl3)
+    /// <param name="later">Alleen bij toetsenbord en muis: controllers van de speler die tijdens het spelen mogen worden aangesloten,
+    /// met de naam van hun profiel in Ryujinx. Dan staat « wisselen tijdens het spelen » aan.</param>
+    /// <param name="swapOurs">Dat wisselen zette de launcher eerder zelf aan, dus mag hij het ook weer uitzetten.</param>
+    /// <returns>Waar = wisselen staat nu aan door de launcher.</returns>
+    public static bool Put(JsonObject root, JsonObject entry, bool layoutChanged, bool sdl3, IReadOnlyList<(string Id, string Profile)> later = null, bool swapOurs = false)
     {
         if (root["input_config"] is not JsonArray all)
             throw new InvalidOperationException(L.T("De instellingen van Ryujinx zijn niet te lezen.", "Ryujinx's settings cannot be read."));
         entry = (JsonObject)entry.DeepClone();
+        entry.Remove(KeyMouse.Tag);
         var old = Player(root);
         var player = Text(old?["player_index"]) ?? "Player1";
         var type = Text(old?["controller_type"]);
@@ -284,7 +309,9 @@ static class RyujinxInput
             all[all.IndexOf(old)] = entry;
 
         if (Assignment(root, player) is not { } assignment)
-            return;
+            return false;
+        if (swapOurs)
+            assignment["enable_dynamic_input_swap"] = false;
         if (assignment["devices"] is not JsonArray devices)
             assignment["devices"] = devices = new JsonArray();
         var id = IdOf(entry);
@@ -296,20 +323,47 @@ static class RyujinxInput
             chosen = new JsonObject { ["type"] = kind, ["id"] = id, ["profile_name"] = null };
         if (layoutChanged)
             chosen["profile_name"] = null;
-        if (!RyujinxControllers.IsTrue(assignment["enable_dynamic_input_swap"]))
+        var swap = RyujinxControllers.IsTrue(assignment["enable_dynamic_input_swap"]);
+        if (!swap)
             devices.Clear();   // zonder wisselen hoort er precies een apparaat bij
         devices.Insert(0, chosen);
+        if (swap || later is not { Count: > 0 })
+            return false;
+        assignment["enable_dynamic_input_swap"] = true;
+        foreach (var (pad, profile) in later)
+            devices.Add(new JsonObject { ["type"] = "Controller", ["id"] = pad, ["profile_name"] = profile });
+        return true;
+    }
+
+    /// <summary>De apparaten die Ryujinx nu voor Player 1 heeft, of null als deze versie die lijst niet kent.</summary>
+    public static List<string> Assigned(string dataDir, string exe)
+    {
+        var root = RyujinxControllers.Read(RyujinxControllers.Effective(dataDir, exe).Item1);
+        return Assignment(root, Text(Player(root)?["player_index"])) is { } assignment
+            ? (assignment["devices"] as JsonArray ?? []).OfType<JsonObject>().Select(d => Text(d["id"])).ToList() : null;
+    }
+
+    /// <summary>De knoppen van een controller als profiel van Ryujinx, met een eigen naam: andere profielen blijven af.</summary>
+    public static string WriteProfile(string dataDir, JsonObject entry, int number)
+    {
+        var name = $"BOTW Coop {number}";
+        var folder = Path.Combine(dataDir, "profiles", "controller");
+        Directory.CreateDirectory(folder);
+        RyujinxSession.WriteJson(Path.Combine(folder, name + ".json"), entry);
+        return name;
     }
 
     /// <summary>Lezen, aanpassen en in een keer vervangen. Gooit als Ryujinx open is of het bestand niet te lezen is; dan is er niets veranderd.</summary>
-    public static void Save(string dataDir, string exe, JsonObject entry, bool layoutChanged, bool running)
+    public static bool Save(string dataDir, string exe, JsonObject entry, bool layoutChanged, bool running, IReadOnlyList<(string Id, string Profile)> later = null, bool swapOurs = false)
     {
         if (running)
             throw new InvalidOperationException(RyujinxProfiles.AlreadyOpenMessage);
         var (file, _) = RyujinxControllers.Effective(dataDir, exe);
         var root = RyujinxControllers.Read(file) ?? throw new InvalidOperationException(L.T("De instellingen van Ryujinx zijn niet te lezen.", "Ryujinx's settings cannot be read."));
-        Put(root, entry, layoutChanged, Sdl3(exe));
+        var swaps = Put(root, entry, layoutChanged, Sdl3(exe), later, swapOurs);
         RyujinxSession.WriteJson(file, root);
+        SettingsGuard.Chosen(file, "input_config", "player_input_assignments");
+        return swaps;
     }
 
     /// <summary>Canary vanaf 1.3.206 heeft SDL3.dll naast de exe; daarvoor (ook 1.3.3) is het SDL2. Geen van beide: naar de versie kijken.</summary>
@@ -334,32 +388,33 @@ static class RyujinxInput
 
     // ---- wat doet de launcher vanzelf ----
 
-    public enum Step { Nothing, Switch, Ask }
+    public enum Step { Nothing, Switch, Ask, Offer }
 
     /// <summary>
-    /// Een andere controller voor Player 1? Vanzelf als duidelijk is welke: er is er net precies een bijgekomen (ook als de vorige nog
-    /// werkt), de gekozen is weg en er is er precies een, of bij de start staat het toetsenbord gekozen en is er precies een. Anders
-    /// een keer vragen. Koos de speler bij precies deze controllers al zelf, dan blijft een werkende controller staan.
+    /// Een andere controller voor Player 1? Vanzelf alleen een die de speler al heeft ingesteld: die staat in zijn lijst. Een
+    /// onbekende wordt nooit vanzelf gekozen: die bieden we een keer aan. Is er nog nooit een controller ingesteld, dan een keer
+    /// vragen waarmee hij speelt. Wisselen tussen de controllers uit de lijst doet <see cref="ControlsModel.FollowOrder"/>.
     /// </summary>
+    /// <param name="own">De aangesloten controllers uit de lijst van de speler, in zijn volgorde.</param>
     /// <param name="before">De controllers van net, of null als de launcher net begint.</param>
-    /// <param name="refused">Soorten waarvan de speler terug wilde naar iets anders: die nooit meer vanzelf.</param>
+    /// <param name="refused">Controllers waarvan de speler terug wilde naar iets anders: die nooit meer vanzelf.</param>
     /// <param name="asked">Deze combinatie is al eens gevraagd of met de hand gekozen.</param>
-    public static (Step Step, PadDevice Device) Decide(Current current, IReadOnlyList<PadDevice> now, IReadOnlyList<PadDevice> before,
-        Func<PadDevice, bool> refused, bool asked)
+    /// <param name="any">Staat er iets in de lijst, ook als het nu uit staat?</param>
+    /// <param name="auto">Het vinkje « Vanzelf overschakelen ».</param>
+    public static (Step Step, PadDevice Device) Decide(Current current, IReadOnlyList<PadDevice> now, IReadOnlyList<PadDevice> own, IReadOnlyList<PadDevice> before,
+        Func<PadDevice, bool> refused, bool asked, bool any, bool auto = true)
     {
-        var pads = now.Where(d => !d.IsKeyboard && d.Usable && !refused(d)).ToList();
-        if (pads.Count == 0 || pads.Any(p => p.Id == current.Id) && pads.Count == 1)
+        bool Can(PadDevice d) => !d.IsKeyboard && d.Usable && !refused(d) && d.Id != current.Id && !current.Others.Contains(d.Id);
+        bool Added(PadDevice d) => before != null && before.All(b => b.Id != d.Id && !d.OtherConnection(b.Id));
+        if (auto && (current.Entry == null || IsKeyboard(current.Entry))
+            && own.FirstOrDefault(d => Can(d) && (Added(d) || !asked && (before == null || current.Entry == null))) is { } mine)
+            return (Step.Switch, mine);
+        var unknown = now.Where(d => Can(d) && !own.Contains(d)).ToList();
+        if (asked || unknown.Count == 0)
             return (Step.Nothing, null);
-        if (!current.Works(now))
-            return pads.Count == 1 ? (Step.Switch, pads[0]) : asked ? (Step.Nothing, null) : (Step.Ask, null);
-        var added = before == null ? [] : pads.Where(p => before.All(b => b.Id != p.Id)).ToList();
-        if (pads.Count == 1 && added.Count == 1 && IsKeyboard(current.Entry))
-            return (Step.Switch, pads[0]);
-        // Het apparaat van nu werkt: alleen iets doen als er iets bij is gekomen, of bij de start als iemand met het toetsenbord speelt.
-        var fresh = before == null && IsKeyboard(current.Entry) ? pads : added.Where(p => p.Id != current.Id).ToList();
-        if (fresh.Count == 0 || asked || pads.Any(p => current.Others.Contains(p.Id)))
-            return (Step.Nothing, null);
-        return fresh.Count == 1 ? (Step.Switch, fresh[0]) : (Step.Ask, null);
+        if (!any && !current.Others.Any(x => x != "0"))
+            return before == null || current.Entry == null || unknown.Any(Added) ? (Step.Ask, null) : (Step.Nothing, null);
+        return unknown.FirstOrDefault(d => before == null || Added(d)) is { } fresh ? (Step.Offer, fresh) : (Step.Nothing, null);
     }
 }
 
@@ -370,13 +425,54 @@ static class RyujinxInput
 sealed class ControlsMemory
 {
     readonly JsonObject _root;
+    readonly bool _busy;   // het bestand was niet te lezen: dan ook niet overschrijven
 
     static string FilePath => Path.Combine(Settings.WorkDir, "besturing.json");
 
-    public ControlsMemory() => _root = RyujinxControllers.Read(FilePath) ?? new JsonObject();
+    public ControlsMemory()
+    {
+        _root = RyujinxControllers.ReadOwn(FilePath, out _busy)
+            ?? (!_busy && File.Exists(FilePath) ? SettingsBackup.Newest(SettingsBackup.Controls) : null) ?? new JsonObject();
+        if (_root["per-model"] == null)
+            JoinConnections();
+    }
+
+    /// <summary>
+    /// Eenmalig, voor gegevens van voor V1.2: daar stond een controller met kabel en met Bluetooth apart in de lijst. Dat wordt een
+    /// regel, en van de twee indelingen gaat een zelf aangepaste voor. Alle onthouden knoppen blijven staan.
+    /// </summary>
+    void JoinConnections()
+    {
+        _root["per-model"] = true;
+        var order = Order;
+        foreach (var model in order.GroupBy(d => d.Model).ToList())
+        {
+            // Twee keer dezelfde aansluiting zijn er echt twee.
+            var cables = model.Count(d => d.Connection == "USB");
+            var airs = model.Count(d => d.Connection == "Bluetooth");
+            foreach (var extra in model.Where(d => d.Connection.Length > 0).TakeLast(Math.Min(cables, airs)))
+                order.Remove(extra);
+        }
+        if (order.Count != Order.Count)
+            _root["volgorde"] = Listed(order);
+        var layouts = Part("knoppen");
+        foreach (var same in layouts.Where(x => x.Value is JsonObject && PadDevice.ConnectionOf(x.Key).Length > 0).GroupBy(x => Place(x.Key)).Where(g => g.Count() > 1).ToList())
+        {
+            var own = same.LastOrDefault(x => RyujinxInput.DeviceOf((JsonObject)x.Value) is { } d && !RyujinxInput.SameLayout((JsonObject)x.Value, RyujinxInput.Default(d, true)));
+            if (own.Value == null)
+                continue;
+            layouts.Remove(own.Key);
+            layouts[own.Key] = own.Value;   // achteraan: die telt
+        }
+    }
+
+    /// <summary>Het hoeveelste apparaat van welk model: gelijk voor kabel en Bluetooth.</summary>
+    static string Place(string id) => PadDevice.TypeOf(id) == id ? id : id[..id.IndexOf('-')] + "-" + PadDevice.ModelOf(id);
 
     void Save()
     {
+        if (_busy)
+            return;
         Directory.CreateDirectory(Settings.WorkDir);
         RyujinxSession.WriteJson(FilePath, _root);
     }
@@ -388,18 +484,15 @@ sealed class ControlsMemory
         return part;
     }
 
-    /// <summary>De knoppen die dit apparaat had: precies deze controller, anders eentje van dezelfde soort, anders niets.</summary>
+    /// <summary>De knoppen die dit apparaat had, met kabel of Bluetooth (de laatste telt), anders eentje van hetzelfde model, anders niets.</summary>
     public JsonObject LayoutFor(PadDevice device)
     {
         var layouts = Part("knoppen");
-        if (layouts[device.Id] is JsonObject own)
-            return (JsonObject)own.DeepClone();
         if (device.IsKeyboard)
-            return null;
-        // Merk en model uit de GUID: die blijven gelijk tussen SDL2 en SDL3 en tussen de versies.
-        static string Model(string id) => PadDevice.TypeOf(id) is { Length: 36 } t && t[9..13] != "0000" ? t[9..23] : null;
-        var same = layouts.LastOrDefault(x => x.Value is JsonObject && PadDevice.TypeOf(x.Key) == device.Type).Value
-            ?? (Model(device.Id) is { } model ? layouts.LastOrDefault(x => x.Value is JsonObject && Model(x.Key) == model).Value : null);
+            return (layouts[device.Id] as JsonObject)?.DeepClone() as JsonObject;
+        var same = layouts.LastOrDefault(x => x.Value is JsonObject && (x.Key == device.Id || device.OtherConnection(x.Key) && Place(x.Key) == Place(device.Id))).Value
+            ?? layouts.LastOrDefault(x => x.Value is JsonObject && PadDevice.TypeOf(x.Key) == device.Type).Value
+            ?? layouts.LastOrDefault(x => x.Value is JsonObject && PadDevice.ModelOf(x.Key) == device.Model).Value;
         if (same is not JsonObject found)
             return null;
         found = (JsonObject)found.DeepClone();
@@ -419,16 +512,41 @@ sealed class ControlsMemory
     }
 
     /// <summary>
-    /// De indeling voor een apparaat: de onthouden knoppen, anders de standaard. Bewegen: wat de speler koos, anders zoals het bij de
-    /// onthouden knoppen stond, anders aan als er een sensor in zit.
+    /// De knoppen van een apparaat waar je nu niet mee speelt. De keuze zelf, en alles in Ryujinx, blijft zoals het is; de knoppen
+    /// gaan mee zodra je dat apparaat kiest.
     /// </summary>
-    public JsonObject EntryFor(PadDevice device, bool sdl3)
+    public void SetLayout(PadDevice device, JsonObject entry)
+    {
+        entry = (JsonObject)entry.DeepClone();
+        entry["id"] = device.IsKeyboard ? PadDevice.Keyboard.Id : device.Id;
+        // Net als bij een verse indeling (EntryFor): bewegen gaat alsnog aan zodra we zien dat er een sensor in zit.
+        if (LayoutFor(device) == null && !device.IsKeyboard && !device.IsPlain && Motion == null && Sensor(device) == null)
+            Remember("sensor-onzeker", device.Type, true);
+        Keep(entry);
+        Save();
+    }
+
+    /// <summary>
+    /// De indeling voor een apparaat: de onthouden knoppen, anders de standaard. Bewegen: wat de speler koos, anders zoals het bij de
+    /// onthouden knoppen stond, anders aan als er zeker een sensor in zit. Weten we dat nog niet, dan uit tot we hem zien.
+    /// </summary>
+    /// <param name="remember">Onwaar: alleen kijken, er wordt niets bewaard.</param>
+    public JsonObject EntryFor(PadDevice device, bool sdl3, bool remember = true)
     {
         if (LayoutFor(device) is not { } entry || RyujinxInput.IsKeyboard(entry) != device.IsKeyboard)
         {
             var fresh = RyujinxInput.Default(device, sdl3);
-            if (device.Motion == false)
+            if (!device.IsKeyboard && !device.IsPlain && Part("knoppen")[PadDevice.PlainId] is JsonObject plain)
+                RyujinxInput.TakeLayout(fresh, plain, device);
+            if (!device.IsKeyboard && Sensor(device) != true)
+            {
                 RyujinxInput.SetMotion(fresh, false);
+                if (Sensor(device) == null && remember)
+                {
+                    Remember("sensor-onzeker", device.Type, true);
+                    Save();
+                }
+            }
             return WithMotion(fresh);
         }
         WithMotion(entry);
@@ -439,13 +557,59 @@ sealed class ControlsMemory
 
     /// <summary>Bewegingsbesturing zoals de speler die koos, voor elke controller. Null = nooit gekozen.</summary>
     public bool? Motion => _root["beweging"] is JsonValue v && v.TryGetValue(out bool on) ? on : null;
-    public void SetMotion(bool on) { _root["beweging"] = on; Save(); }
+    public void SetMotion(bool on) 
+    {
+        _root["beweging"] = on;
+        Save();
+        SettingsGuard.Chosen(FilePath, "beweging");
+    }
 
     public JsonObject WithMotion(JsonObject entry)
     {
         if (Motion is { } on && !RyujinxInput.IsKeyboard(entry))
             RyujinxInput.SetMotion(entry, on);
         return entry;
+    }
+
+    /// <summary>Zit er een bewegingssensor in? Ook als hij nu uit staat, als we hem eerder zagen. Null = niet zeker.</summary>
+    public bool? Sensor(PadDevice device) => device.IsKeyboard ? false : device.Motion ?? Seen(device.Type)
+        ?? (_root["sensoren"] as JsonObject)?.Where(x => PadDevice.ModelOf("0-" + x.Key) == device.Model).Select(x => Seen(x.Key)).LastOrDefault();
+
+    bool? Seen(string type) => (_root["sensoren"] as JsonObject)?[type] is JsonValue v && v.TryGetValue(out bool has) ? has : null;
+
+    /// <summary>
+    /// Onthoudt van deze controllers of ze een sensor hebben. Geeft de soorten waar bewegen alleen uit stond omdat we dat nog niet
+    /// wisten, en die er wel een blijken te hebben; hun onthouden knoppen staan dan al goed.
+    /// </summary>
+    public HashSet<string> SeeSensors(IEnumerable<PadDevice> found)
+    {
+        var on = new HashSet<string>();
+        var changed = false;
+        foreach (var d in found.Where(d => !d.IsKeyboard && d.Motion != null))
+        {
+            var sensors = Part("sensoren");
+            if (Seen(d.Type) != d.Motion)
+            {
+                sensors.Remove(d.Type);
+                sensors[d.Type] = d.Motion;
+                while (sensors.Count > 30)
+                    sensors.RemoveAt(0);
+                changed = true;
+            }
+            if (!Has(_root["sensor-onzeker"], d.Type))
+                continue;
+            Remember("sensor-onzeker", d.Type, false);
+            changed = true;
+            if (d.Motion != true || Motion == false)
+                continue;
+            on.Add(d.Type);
+            foreach (var (id, layout) in Part("knoppen"))
+                if (PadDevice.TypeOf(id) == d.Type && layout is JsonObject entry)
+                    RyujinxInput.SetMotion(entry, true);
+        }
+        if (changed)
+            Save();
+        return on;
     }
 
     /// <summary>De laatste indeling die in Ryujinx zelf is gemaakt voor dit apparaat, of null.</summary>
@@ -483,8 +647,68 @@ sealed class ControlsMemory
     {
         Keep(written);
         _root["wacht"] = null;
+        _root["muis-aan"] = RyujinxInput.HasMouse(written);
         Save();
     }
+
+    // ---- toetsenbord en muis ----
+
+    /// <summary>De muis doet mee zolang Player 1 op het toetsenbord staat.</summary>
+    public bool MouseOn => RyujinxControllers.IsTrue(_root["muis-aan"]);
+
+    /// <summary>Ryujinx weet niets van de muis: dat merkje zetten we er bij het lezen zelf op.</summary>
+    public JsonObject Mark(JsonObject entry)
+    {
+        if (entry != null && MouseOn && RyujinxInput.IsKeyboard(entry))
+            entry[KeyMouse.Tag] = true;
+        return entry;
+    }
+
+    public KeyMouse Mouse => KeyMouse.From(_root["muis"] as JsonObject);
+
+    public void SetMouse(KeyMouse mouse)
+    {
+        _root["muis"] = mouse.ToJson();
+        Save();
+        SettingsGuard.Chosen(FilePath, "muis");
+    }
+
+    /// <summary>« Wisselen tijdens het spelen » van Ryujinx staat aan door de launcher, niet door de speler.</summary>
+    public bool SwapOurs => RyujinxControllers.IsTrue(_root["wissel-van-ons"]);
+    public void SetSwapOurs(bool on)
+    {
+        if (SwapOurs == on)
+            return;
+        _root["wissel-van-ons"] = on;
+        Save();
+    }
+
+    /// <summary>Welk toetsenbord de speler zelf koos, met of zonder muis; null = nog nooit gekozen.</summary>
+    public bool? KeyboardWithMouse => _root["toetsenbord-met-muis"] is JsonValue v && v.TryGetValue(out bool on) ? on : null;
+    public void SetKeyboardWithMouse(bool on)
+    {
+        _root["toetsenbord-met-muis"] = on;
+        Save();
+    }
+
+    /// <summary>De vraag « Met toetsenbord en muis spelen? » komt maar een keer.</summary>
+    public bool MouseAsked => RyujinxControllers.IsTrue(_root["muis-gevraagd"]);
+    public void SetMouseAsked() { _root["muis-gevraagd"] = true; Save(); }
+
+    // ---- eigen controllers, in volgorde van voorkeur ----
+
+    /// <summary>De controllers die de speler gebruikt; de eerste die is aangesloten doet mee.</summary>
+    public List<PadDevice> Order => (_root["volgorde"] as JsonArray ?? []).OfType<JsonObject>()
+        .Where(x => x["id"] is JsonValue).Select(x => new PadDevice((string)x["id"], (string)x["naam"], Enum.TryParse<PadKind>((string)x["soort"], out var kind) ? kind : PadKind.Other)).ToList();
+
+    public void SetOrder(IEnumerable<PadDevice> order)
+    {
+        _root["volgorde"] = Listed(order);
+        Save();
+    }
+
+    static JsonArray Listed(IEnumerable<PadDevice> order) =>
+        new(order.Take(8).Select(d => (JsonNode)new JsonObject { ["id"] = d.Id, ["naam"] = d.Name, ["soort"] = d.Kind.ToString() }).ToArray());
 
     // ---- wat de speler heeft gezegd ----
 
@@ -500,8 +724,17 @@ sealed class ControlsMemory
 
     static string Key(IEnumerable<PadDevice> devices) => string.Join("|", devices.Where(d => !d.IsKeyboard).Select(d => d.Id).Order(StringComparer.Ordinal));
 
-    public bool Refused(PadDevice device) => Has(_root["niet-vanzelf"], device.Type);
-    public void SetRefused(PadDevice device, bool refused) { Remember("niet-vanzelf", device.Type, refused); Save(); }
+    IEnumerable<string> RefusedTypes(PadDevice device) => (_root["niet-vanzelf"] as JsonArray ?? []).Select(x => (string)x).Where(x => x == device.Type || PadDevice.ModelOf("0-" + x) == device.Model);
+
+    public bool Refused(PadDevice device) => RefusedTypes(device).Any();
+    public void SetRefused(PadDevice device, bool refused)
+    {
+        foreach (var type in RefusedTypes(device).ToList())
+            Remember("niet-vanzelf", type, false);
+        if (refused)
+            Remember("niet-vanzelf", device.Type, true);
+        Save();
+    }
 
     public bool Asked(IEnumerable<PadDevice> devices) => Has(_root["gevraagd"], Key(devices));
     public void SetAsked(IEnumerable<PadDevice> devices) { Remember("gevraagd", Key(devices), true); Save(); }

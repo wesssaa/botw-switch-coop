@@ -64,7 +64,7 @@ try {
 if (-not (Test-Path $plugin)) { throw "Pas de plugin compile ($plugin)" }
 "Plugin recompile sans option d'essai : $((Get-Item $plugin).Length) octets"
 Copy-Item $plugin (Join-Path $stage 'subsdk9')
-foreach ($s in 'gamedata_names.py', 'audit_quest_objects.py', 'build_sync_flags.py','build_travel_points.py', 'build_puppet.py', 'build_item_names.py', 'build_cutscenes.py', 'build_combat_stats.py', 'build_coop_layout.py', 'relay.py', 'coop_ledger.py', 'ledger_admin.py', 'testmaat.py') {
+foreach ($s in 'gamedata_names.py', 'audit_quest_objects.py', 'build_sync_flags.py','build_travel_points.py', 'build_puppet.py', 'build_item_names.py', 'build_cutscenes.py', 'build_combat_stats.py', 'build_coop_layout.py', 'build_tracks.py', 'tracks.json', 'relay.py', 'coop_ledger.py', 'ledger_admin.py', 'testmaat.py') {
     Copy-Item (Join-Path $project "tools\$s") (Join-Path $stage "scripts\$s")
 }
 [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), "v$Version", $utf8)

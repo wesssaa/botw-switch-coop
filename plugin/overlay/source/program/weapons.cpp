@@ -8,6 +8,11 @@
 #include "flame_rules.hpp"
 #include "game.hpp"
 #include "notify.hpp"
+#include "player_rows.hpp"
+#include "players.hpp"
+#include "warp_look.hpp"
+#include "pops.hpp"
+#include "sword_probe.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -353,6 +358,7 @@ namespace coop::weapons {
             std::uintptr_t m_PickedItem = 0;  /* arme : objet de l'inventaire arrive au ramassage de la copie */
             bool m_Quiet = false;             /* buit of opnieuw gemeld : geen melding op het scherm */
             std::uint64_t m_ToldTrack = 0;    /* van ons : bezoek van de partner waarin hij het al hoorde, 0 = nog niet */
+            int m_Told[coop::players::Max] = {};  /* van ons, met drie of vier spelers : wie het al hoorde */
             bool m_PeerPicked = false;        /* l'autre a annonce le ramassage alors que notre copie venait de
                                                  disparaitre sans etre encore comptee : doublon a regler si elle arrive */
         };
@@ -589,11 +595,21 @@ namespace coop::weapons {
             coop::notify::Post(msg);
         }
 
+        /* Wij en speler from raapten tegelijk op wat owner liet vallen. Raapte owner het zelf ook op, dan houdt hij het. Van twee
+           anderen (kan pas met drie spelers) houdt het laagste nummer het : allebei weghalen liet het voorwerp verdwijnen. */
+        bool WeKeep(int owner, int from) {
+            return owner != coop::session::g_LocalId && owner != from && coop::session::g_LocalId < from;
+        }
+
         /* Le partenaire a ramasse un objet partage : notre copie est retiree. */
         void ReceivePick(const Gift& g) {
             for (Picked& p : s_Picked)
                 if (!p.m_Done && p.m_Owner == g.m_Owner && p.m_Id == g.m_DropId && p.m_Scan != 0 && s_DropScans - p.m_Scan <= 50
                     && g.m_Reason != 1) {
+                    if (WeKeep(g.m_Owner, g.m_From)) { /* niet klaar : de eigenaar kan het ook nog melden */
+                        Logging.Log("[botw-coop] object op de grond : %s ook opgepakt door speler %d, wij houden het (laagste nummer)", p.m_Name, g.m_From);
+                        continue;
+                    }
                     p.m_Done = true;
                     ResolveDuplicate(p.m_Name, p.m_Item, p.m_Owner, g.m_From);
                 }
@@ -610,6 +626,8 @@ namespace coop::weapons {
                 /* Notre copie a deja disparu et l'inventaire l'a gagnee, mais notre annonce n'est pas encore
                    partie : ramassee des deux cotes en meme temps. */
                 if (!alive && g.m_Reason != 1 && d.m_Owner != coop::session::g_LocalId && d.m_InPouch >= 0) {
+                    if (WeKeep(d.m_Owner, g.m_From))
+                        return; /* zit het straks in onze tas, dan melden wij het gewoon en haalt hij het zijne weg */
                     int pouchN = -1;
                     if (CountInPouch(d.m_Name, PouchNow(pouchN)) > d.m_InPouch) {
                         const std::uintptr_t item = IsWeaponCopy(d) && d.m_KnownN >= 0
@@ -703,12 +721,49 @@ namespace coop::weapons {
                 Logging.Log("[botw-coop] object op de grond : %s nr.%x ligt er nog, gemeld aan de partner op %.0f m", d.m_Name, d.m_Id, static_cast<double>(dist));
         }
 
+        /* Hetzelfde met drie of vier spelers : voor elke speler die erbij komt, ook wie niet onze maat is. De melding gaat naar
+           iedereen in de scene ; wie het voorwerp al heeft doet er niets mee. */
+        void RetellMany(Drop& d, const coop::session::SpatialScope& scope, const char* stage) {
+            int told[coop::players::Max] = {};
+            bool tell = false;
+            float nearest = 0.0f;
+            for (int i = 0; i < coop::players::Max; i++) {
+                coop::players::Spot spot;
+                if (!coop::players::g_Table.SpotAt(i, stage, coop::clock::NowMs(), spot))
+                    continue;
+                const float dx = d.m_Pos[0] - spot.m_Pos[0], dy = d.m_Pos[1] - spot.m_Pos[1], dz = d.m_Pos[2] - spot.m_Pos[2];
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                bool known = false;
+                for (const int id : d.m_Told)
+                    known |= id == spot.m_Id;
+                if (dist > DropForgetRange || (!known && dist > DropShareRange))
+                    continue;
+                told[i] = spot.m_Id;
+                if (!known) {
+                    tell = true;
+                    nearest = dist;
+                }
+            }
+            if (tell) {
+                d.m_ToldTrack = 0;
+                const float here[3] = { d.m_Pos[0], d.m_Pos[1], d.m_Pos[2] };
+                Retell(d, scope, here);
+                if (d.m_ToldTrack == 0)
+                    return; /* wachtrij vol : volgende keer */
+                if (s_DropLogs++ < 200)
+                    Logging.Log("[botw-coop] object op de grond : nr.%x ook voor een speler op %.0f m", d.m_Id, static_cast<double>(nearest));
+            }
+            std::memcpy(d.m_Told, told, sizeof(told));
+        }
+
         void UpdateDrops(const float link[12]) {
-            const auto scope = coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage());
+            const auto stage = coop::game::ReadLoadedStage();
+            const auto scope = coop::players::WorldScope(stage);
             coop::session::Sample before, peer;
             std::uint64_t updates = 0;
-            const bool partner = scope.m_PeerTrack != 0 && coop::session::g_Remote.Snapshot(before, peer, updates)
-                && coop::clock::NowMs() - peer.m_TimeMs < 2000;
+            const bool many = coop::players::Many();
+            const bool partner = scope.m_PeerTrack != 0 && (many || (coop::session::g_Remote.Snapshot(before, peer, updates)
+                && coop::clock::NowMs() - peer.m_TimeMs < 2000));
             const float peerPos[3] = { peer.m_Mtx[3], peer.m_Mtx[7], peer.m_Mtx[11] };
             const float* me = &link[0];
             int pouchN = -1;
@@ -779,8 +834,12 @@ namespace coop::weapons {
 #endif
                 if (listed && !worn) {
                     d.m_GoneScans = 0;
-                    if (partner && d.m_Owner == coop::session::g_LocalId)
-                        Retell(d, scope, peerPos);
+                    if (partner && d.m_Owner == coop::session::g_LocalId) {
+                        if (many)
+                            RetellMany(d, scope, stage.m_Key);
+                        else
+                            Retell(d, scope, peerPos);
+                    }
                     if (dist < 4.0f) /* a portee de main : releve avant un eventuel ramassage */
                         NoteBaseline(d, pouchN);
                     else
@@ -874,7 +933,7 @@ namespace coop::weapons {
             while (g_GiftIn.Pop(g)) {
                 if (g.m_Kind == Gift::Kind::Drop) {
                     const auto stage = coop::game::ReadLoadedStage();
-                    if (g.m_DropScope.Matches(coop::session::g_Remote.ScopeInStage(stage)))
+                    if (g.m_DropScope.Matches(coop::players::WorldScope(stage)))
                         ReceiveDrop(g);
                     continue;
                 }
@@ -947,7 +1006,7 @@ namespace coop::weapons {
                     continue;
                 Gift g;
                 g.m_Kind = Gift::Kind::Drop;
-                g.m_DropScope = coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage());
+                g.m_DropScope = coop::players::WorldScope(coop::game::ReadLoadedStage());
                 if (!far && g.m_DropScope.m_StageRevision == 0)
                     continue;
                 std::strncpy(g.m_Name, lg.m_Name, sizeof(g.m_Name) - 1);
@@ -956,6 +1015,8 @@ namespace coop::weapons {
                     g.m_Value = 1;
                 g.m_DropId = s_NextDropId;
                 g.m_Owner = coop::session::g_LocalId;
+                if (lg.m_Quiet && std::strncmp(lg.m_Name, "Weapon_", 7) == 0)
+                    coop::game::GetWeaponActorBonus(lg.m_Actor, lg.m_Bonus); /* buit : was nooit in onze tas */
                 g.m_BonusFlags = lg.m_Bonus.m_Flags; /* repose sur la copie quand le partenaire la ramasse */
                 g.m_BonusValue = lg.m_Bonus.m_Value;
                 std::memcpy(g.m_Pos, &lg.m_Pos[0], sizeof(g.m_Pos));
@@ -980,6 +1041,11 @@ namespace coop::weapons {
                     static_cast<double>(g.m_Pos[1]), static_cast<double>(g.m_Pos[2]), far ? "nog te ver, later gemeld" : "gedeeld", g.m_DropId, static_cast<double>(toPartner));
                 lg = LetGo {};
             }
+        }
+
+        /* Alles wat Link kan dragen : ook FastSlot vindt alleen wat CollectNear eerder zag. */
+        bool IsCarried(const char* name) {
+            return std::strncmp(name, "Weapon_", 7) == 0 || std::strncmp(name, "Item_", 5) == 0 || IsArrowName(name);
         }
 
         bool CollectNear(const coop::game::ActorInfo& info, void* user) {
@@ -1298,7 +1364,7 @@ namespace coop::weapons {
                 const int code = coop::anim_state::g_LocalAction.load(std::memory_order_relaxed);
                 int holdMs = 0;
                 /* 1..9 en 18..29 : slagen en boog (anim_state.cpp, Actions). */
-                if (((code >= 1 && code <= 9) || (code >= 18 && code <= 29))
+                if (((code >= 1 && code <= 9) || (code >= 18 && code <= 29) || code == coop::anim_state::ActRideCutLeft)
                     && coop::anim_state::ActionSequence(static_cast<std::uint8_t>(code), holdMs) != nullptr)
                     s_FastUntil = s_LocalFrames + static_cast<std::uint64_t>(holdMs) * 30 / 1000 + 3;
             }
@@ -1437,6 +1503,46 @@ namespace coop::weapons {
             return true;
         }
 
+        /* Spullen in Links armen, 10 keer per seconde : elk houdt zijn plek zolang hij het vasthoudt. */
+        void ShareHeld(const std::uintptr_t* actors, const char (*names)[48], int count, const float link[12]) {
+            static std::uintptr_t s_HeldActor[HeldSlots] = {};
+            const auto at = [&](std::uintptr_t actor) {
+                for (int i = 0; i < count; i++)
+                    if (actors[i] == actor)
+                        return i;
+                return -1;
+            };
+            for (auto& a : s_HeldActor)
+                if (a != 0 && at(a) < 0)
+                    a = 0;
+            for (int i = 0; i < count; i++) {
+                bool placed = false;
+                for (const auto a : s_HeldActor)
+                    placed |= a == actors[i];
+                for (int k = 0; k < HeldSlots && !placed; k++)
+                    if (s_HeldActor[k] == 0) {
+                        s_HeldActor[k] = actors[i];
+                        placed = true;
+                    }
+            }
+            for (int k = 0; k < HeldSlots; k++) {
+                Pose p;
+                if (const int i = s_HeldActor[k] != 0 ? at(s_HeldActor[k]) : -1; i >= 0) {
+                    float m[12];
+                    coop::game::GetActorMtx(s_HeldActor[k], m);
+                    Relative(link, m, p.m_Rel);
+                    p.m_Crc = Crc32(names[i]);
+                }
+                if (p.m_Crc == 0 && s_Sent[HeldSlot + k].m_Crc == 0)
+                    continue;
+                s_Sent[HeldSlot + k] = p;
+                g_Local[HeldSlot + k].Write(p);
+#if defined(COOP_TEST_SPAWN)
+                g_Remote[HeldSlot + k].Write(p);
+#endif
+            }
+        }
+
         void DropArrow() {
             if (s_Sent[ArrowSlot].m_Crc == 0)
                 return;
@@ -1513,7 +1619,7 @@ namespace coop::weapons {
             FastCtx ctx {};
             ctx.m_Link = link;
             DrawHand(link, ctx.m_Draw);
-            coop::game::ForEachListedActor(FastSlot, &ctx);
+            coop::game::ForEachNamedActor(IsCarried, FastSlot, &ctx);
             if (!Aiming() || ctx.m_Arrow == 0 || !TakeArrow(ctx.m_Arrow, coop::game::GetActorName(ctx.m_Arrow), link))
                 DropArrow(); /* geschoten of weggestopt */
         }
@@ -1613,7 +1719,7 @@ namespace coop::weapons {
         std::memcpy(near.m_Pos, st.m_Pos, sizeof(near.m_Pos));
         ReadHands(st.m_PlayerActor);
         DrawHand(link, near.m_Draw);
-        coop::game::ForEachListedActor(CollectNear, &near);
+        coop::game::ForEachNamedActor(IsCarried, CollectNear, &near);
 
         /* Op een voertuig, zwevend of op het schild ligt Links oorsprong op heuphoogte of staat hij op het schild
            (gemeten in de clips Horse_Wait en Shield_Board_Go2, 21-12-2026) : de gewone ondergrens liet het schild vallen. */
@@ -1782,6 +1888,7 @@ namespace coop::weapons {
                     break;
                 }
         }
+        ShareHeld(held, heldName, h, link);
         s_PrevHeldCount = h;
         for (int i = 0; i < h; i++) {
             s_PrevHeld[i] = held[i];
@@ -1873,16 +1980,37 @@ namespace coop::weapons {
             int m_Count;
         };
 
+        /* Van deze pop, of wacht een plek er nog op (pops.hpp) ? */
+        bool Claims(std::uintptr_t actor, const char* name) {
+            for (const Shown& sh : s_Shown)
+                if (sh.m_Actor == actor
+                    || (name != nullptr && sh.m_Actor == 0 && sh.m_Name != nullptr && std::strcmp(sh.m_Name, name) == 0))
+                    return true;
+            return false;
+        }
+
+        /* Zelfde wapen bij een andere pop : zoek er een van niemand. */
+        struct FreeCtx {
+            const char* m_Name;
+            const float* m_Pos;
+            std::uintptr_t m_Actor;
+        };
+        bool CollectFree(const coop::game::ActorInfo& info, void* user) {
+            auto& ctx = *static_cast<FreeCtx*>(user);
+            const float dx = info.m_Pos[0] - ctx.m_Pos[0], dy = info.m_Pos[1] - ctx.m_Pos[1], dz = info.m_Pos[2] - ctx.m_Pos[2];
+            if (info.m_Name == nullptr || std::strcmp(info.m_Name, ctx.m_Name) != 0 || dx * dx + dy * dy + dz * dz > 64.0f
+                || coop::pops::Claimed(info.m_Actor, nullptr) || coop::game::GetActorState(info.m_Actor) == 3)
+                return false;
+            ctx.m_Actor = info.m_Actor;
+            return true;
+        }
+
         bool CollectOrphan(const coop::game::ActorInfo& info, void* user) {
             auto& ctx = *static_cast<OrphanCtx*>(user);
             if (info.m_Name == nullptr || std::strncmp(info.m_Name, "CoopWeapon_", 11) != 0)
                 return false;
-            for (const Shown& sh : s_Shown) {
-                if (sh.m_Actor == info.m_Actor)
-                    return false;
-                if (sh.m_Actor == 0 && sh.m_Name != nullptr && std::strcmp(sh.m_Name, info.m_Name) == 0)
-                    return false; /* deze plek wacht er nog op */
-            }
+            if (coop::pops::Claimed(info.m_Actor, info.m_Name))
+                return false;
             if (coop::game::GetActorState(info.m_Actor) != 3)
                 ctx.m_Actors[ctx.m_Count++] = info.m_Actor;
             return ctx.m_Count >= 4;
@@ -1894,7 +2022,7 @@ namespace coop::weapons {
             if (s_Frames % 30 != 0)
                 return;
             OrphanCtx now {};
-            coop::game::ForEachListedActor(CollectOrphan, &now);
+            coop::game::ForEachNamedActor([](const char* name) { return std::strncmp(name, "CoopWeapon_", 11) == 0; }, CollectOrphan, &now);
             for (int i = 0; i < now.m_Count; i++)
                 for (int o = 0; o < s_Before.m_Count; o++)
                     if (now.m_Actors[i] == s_Before.m_Actors[o]) {
@@ -1910,6 +2038,8 @@ namespace coop::weapons {
     void OnFramePuppet(std::uintptr_t puppet, const float puppetMtx[12]) {
         static coop::game::Bone s_PuppetHand[Spots];
         s_Frames++;
+        coop::pops::g_Claims[COOP_POP - 1] = Claims;
+        coop::pops::g_Flames[COOP_POP - 1] = FlameAt;
         RemoveOrphans();
         bool listed[Slots];
         RefreshListed(listed);
@@ -1979,6 +2109,11 @@ namespace coop::weapons {
                     for (int o = 0; o < Slots; o++)
                         if (o != s && actor != 0 && s_Shown[o].m_Actor == actor)
                             actor = 0;
+                    if (actor != 0 && coop::pops::Claimed(actor, nullptr)) {
+                        FreeCtx other { sh.m_Name, sh.m_RequestPos, 0 };
+                        coop::game::ForEachListedActor(CollectFree, &other);
+                        actor = other.m_Actor;
+                    }
                     if (actor != 0) {
                         sh.m_Actor = actor;
                         sh.m_Sequence = nullptr;
@@ -2015,6 +2150,10 @@ namespace coop::weapons {
                                 std::memcpy(held, hung, sizeof(held));
                             }
                             Compose(puppetMtx, held, world);
+#if COOP_POP == 1
+                            if (h == 1)
+                                coop::sword_probe::OnFrame(puppet, puppetMtx, sh.m_Actor, held, world);
+#endif
                             static bool s_Said = false;
                             if (!s_Said) {
                                 s_Said = true;
@@ -2052,6 +2191,14 @@ namespace coop::weapons {
         }
     }
 
+    int BowsOnLink(WornBow (&out)[2]) {
+        int count = 0;
+        for (int k = 0; k < WornSlots && count < 2; k++)
+            if (s_Sent[k].m_Crc != 0 && std::strncmp(s_SentNames[k], "Weapon_Bow_", 11) == 0)
+                out[count++] = { s_SentNames[k], s_SlotActor[k] };
+        return count;
+    }
+
     const char* NockedArrow() { return s_Sent[ArrowSlot].m_Crc != 0 ? s_SentNames[ArrowSlot] : nullptr; }
 
     bool PuppetSlate(float out[12]) {
@@ -2084,18 +2231,21 @@ namespace coop::weapons {
         return false;
     }
 
-    int RemoteFlameNear(const float pos[3], float reach) {
-        coop::flame_rules::Shape spot;
-        std::memcpy(spot.m_A, pos, sizeof(spot.m_A));
-        std::memcpy(spot.m_B, pos, sizeof(spot.m_B));
-        const std::uint64_t now = coop::clock::NowMs();
-        for (const Flame& f : s_Flames)
-            if (f.m_Fire != 0 && now - f.m_AtMs <= FlameFreshMs && coop::flame_rules::Dist2(f.m_Shape, spot) <= reach * reach)
-                return f.m_Fire;
-        return 0;
+    bool RemoteBowAt(float pos[3], float dir[3], bool& inHand) {
+        for (int s = 0; s < Slots; s++) {
+            const Pose p = g_Remote[s].Read();
+            const char* name = p.m_Crc != 0 ? coop::config::WeaponActorFor(p.m_Crc) : nullptr;
+            if (name == nullptr || std::strstr(name, "Weapon_Bow_") == nullptr)
+                continue;
+            for (int r = 0; r < 3; r++)
+                pos[r] = p.m_Rel[r * 4 + 3], dir[r] = -p.m_Rel[r * 4];
+            inHand = p.m_Hand == 1;
+            return true;
+        }
+        return false;
     }
 
-    float RemoteFlameDistance(const float pos[3]) {
+    float FlameAt(const float pos[3]) {
         coop::flame_rules::Shape spot;
         std::memcpy(spot.m_A, pos, sizeof(spot.m_A));
         std::memcpy(spot.m_B, pos, sizeof(spot.m_B));
@@ -2119,6 +2269,14 @@ namespace coop::weapons {
                 return true;
         }
         return false;
+    }
+
+    void SetDissolve(float level) {
+        bool listed[Slots] = {};
+        RefreshListed(listed);
+        for (int s = 0; s < Slots; s++)
+            if (listed[s])
+                coop::warp_look::Dissolve(s_Shown[s].m_Actor, level);
     }
 
     void RemoveAll(bool deleteActors) {

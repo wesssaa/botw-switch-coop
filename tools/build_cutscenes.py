@@ -20,6 +20,7 @@ import oead
 LOCAL_QUEST_CUTSCENES = {
     "Demo154_1", "Demo154_2", "Demo145_0", "Demo146_0", "Demo146_1",
     "Demo147_0", "Demo148_0", "Demo149_1", "Demo139_0",
+    "Demo104_0", "Demo104_1", "Demo109_0", "Demo109_1", "Demo109_2",  # Meesterzwaard : ieder trekt zijn eigen
 }
 
 

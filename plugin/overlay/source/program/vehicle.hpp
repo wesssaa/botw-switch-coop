@@ -53,7 +53,8 @@ namespace coop::vehicle {
     inline SeqValue<Pose> g_Remote;
 
 #ifdef COOP_REMOTE_PAD
-    /* Testgereedschap : PAD met alleen bit 50 zet een echte motor voor Link neer. */
+    /* Testgereedschap : PAD met alleen bit 50 zet een echte motor voor Link neer. De duur kiest iets anders : 101 een paard
+       (Epona), 102 regen aan of uit. Een verzoek : volgnummer * 1000 + duur. */
     inline std::atomic<int> g_TestSpawn { 0 };
 #endif
 

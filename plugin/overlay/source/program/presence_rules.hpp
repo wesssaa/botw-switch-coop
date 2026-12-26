@@ -26,6 +26,14 @@ namespace coop::presence_rules {
         return std::string_view(name).find(part) != std::string_view::npos;
     }
 
+    /*
+     * De draken in de lucht en Naydra met de vloek vliegen een vaste route van het spel zelf. Meetrekken of namaken alsof het
+     * een gewone vijand is, haalt ze van die route : bij SavageWind-Coop was de draak zo weg bij de tweede speler.
+     */
+    constexpr bool IsDragon(const char* name) { return name != nullptr && std::string_view(name).starts_with("Enemy_Dragon_"); }
+    /* Het gevecht met Naydra houdt wel zijn gedeelde leven. */
+    constexpr bool IsSkyDragon(const char* name) { return IsDragon(name) && !Has(name, "Grudge"); }
+
     /* Is leven 0 echt dood ? Niet bij skeletten en de Stalnox (die staan weer op) en eindbazen met een volgende fase. */
     constexpr bool DeathCounts(const char* name) {
         return !Has(name, "_Bone") && !Has(name, "Ganon") && !Has(name, "SiteBoss") && !Has(name, "_Boss");

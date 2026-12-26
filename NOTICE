@@ -26,6 +26,18 @@ Origin
 This project is a fork of BOTW-COOP-mod by dorianskyfr
 (https://github.com/dorianskyfr/BOTW-COOP-mod), MIT License.
 
+Ideas from other mods
+---------------------
+Some fixes follow ideas from BOTW-COOP-PC and SavageWind-Coop, both under the
+MIT License: the drowning test of a followed enemy, a Guardian shot that hangs in
+the air, cracked shrine walls, extra scenery names, the Korok seed at block
+puzzles, a Master Sword for each player, shared Great Fairy fountains, more
+room for the data of partner clothes, dragons that keep their own flight path, and
+taken items that come back after a Game Over.
+Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors;
+Copyright (c) 2026 Peiikai (LAS Recomp). The MIT permission notice is the same as
+in LICENSE.
+
 Game content
 ------------
 This repository contains no game assets, game files or keys. All files the

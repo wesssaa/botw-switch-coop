@@ -1,5 +1,7 @@
 #pragma once
 
+#include "world_rules.hpp"
+
 #include <atomic>
 #include <cstdint>
 
@@ -42,6 +44,9 @@ namespace coop::flags {
 
     /* Startpakket : kampioenkrachten, paraglider, 30 harten, 3 staminawielen in de save. Fil du jeu. */
     bool ApplyStarterKitFlags();
+
+    /* Hoe ver deze spelstand is (worlds.cpp). Onwaar : nog niet in de wereld, of nog niet gelezen. Fil du jeu. */
+    bool ReadProgress(world_rules::Progress& out);
 
     /* Hachage du drapeau booleen d'indice index dans la table du jeu ; 0 si illisible. Fil du jeu. */
     std::uint32_t HashOfBoolIndex(int index);
@@ -86,6 +91,7 @@ namespace coop::flags {
         std::uint32_t m_Value; /* Change_* */
         bool m_Saved = false;  /* ontvangen uit de opgeslagen stand van de server (afzender 0) */
         bool m_Live = false;   /* kwam binnen als FLAGL : net gebeurd, niet uit het blijvende geheugen */
+        int m_From = 0;        /* speler die hem net zette (FLAG) ; 0 : uit het geheugen (relic_news.hpp) */
     };
 
     /* Valeurs de Change::m_Value. */
@@ -138,8 +144,14 @@ namespace coop::flags {
      * reconnexion) : le fil du jeu renvoie alors tous ses drapeaux partages a 1.
      */
     inline std::atomic<bool> g_ResyncRequested { false };
+    /* Alles wat al op 1 stond zit in g_Outgoing (WRLE, worlds.hpp). */
+    inline std::atomic<bool> g_ResyncDone { false };
 
     /* Leve par le fil du jeu pour redemander l'etat complet au serveur (paravoile obtenue). */
     inline std::atomic<bool> g_StateRequested { false };
+#ifdef COOP_TEST_KIT
+    /* Proef : tussenstappen tegenhouden alsof de Beesten hier nog niet bevrijd zijn. Verandert niets aan de spelstand. */
+    inline std::atomic<bool> g_TestRelicOpen { false };
+#endif
 
 }

@@ -16,6 +16,8 @@
  */
 namespace coop::enemy_life {
 
+    void Install();
+
     /* A appeler une fois par image depuis le fil du jeu. */
     void OnFrame();
 
@@ -24,6 +26,8 @@ namespace coop::enemy_life {
 
     /* Outil de test : enleve `amount` points de vie a l'ennemi de carte actif le plus proche. */
     void DebugHurtNearest(int amount);
+    /* Testhulp : klap op de dichtstbijzijnde grote baas (solo_rules.hpp), telt als een klap van onze speler ; last : tot leven 0. */
+    void DebugHurtBoss(int amount, bool last);
     /* Outil de test : ennemis actifs a moins de radius m mis a value points de vie (1, ou 0 pour essayer la mort). */
     void DebugWeakenAll(float radius, int value);
 
@@ -159,6 +163,8 @@ namespace coop::enemy_life {
      * nog even moet blijven staan om zelf te sterven en haar buit te laten vallen. Fil du jeu (objects.cpp).
      */
     bool KeepForLoot(const coop::game::ActorInfo& info, std::uint64_t ageFrames);
+    /* Zelfde plek, voor een zware vijand waarvan ieder zijn eigen heeft (solo_rules.hpp) : waar zolang de onze blijft staan. */
+    bool KeepOwn(const coop::game::ActorInfo& info, bool saved);
     /* Wat de partner over deze kaartvijand stuurt (enemy_presence.cpp). Fil du jeu. */
     struct PartnerView {
         std::uint64_t m_AtUs = 0;     /* laatste EMTX of EDST, 0 = nooit */

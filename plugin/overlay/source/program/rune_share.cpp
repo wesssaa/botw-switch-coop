@@ -10,7 +10,10 @@
 #include "player_damage.hpp"
 #include "pvp.hpp"
 #include "rune_stream.hpp"
+#include "players.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
+#include "solo_rules.hpp"
 #include "weapons.hpp"
 
 #include "lib.hpp"
@@ -109,6 +112,7 @@ namespace coop::rune_share {
             bool m_Enemy = false;
             std::uint64_t m_HeardMs = 0, m_EndMs = 0;
             coop::rune_stream::Stream m_Stream;
+            int m_From = 0;                    /* wie het vasthoudt */
             float m_Offset[3] = {};
             float m_Last[3] = {};              /* plek volgens de partner : de straal wijst daarheen, ook zonder kopie hier */
             bool m_HasLast = false;
@@ -134,8 +138,10 @@ namespace coop::rune_share {
         std::uint8_t* const s_Record = s_Slot + Slot_Record;
         std::atomic<std::uint64_t> s_OwnHitMs { 0 };
 
-        coop::champion_fx::Handle s_Chains, s_Beam;
-        std::uint64_t s_Frames = 0, s_BeamFrame = 0;
+        constexpr int Pops = coop::players::Max; /* 0 : de maat */
+        coop::champion_fx::Handle s_Chains, s_Beam[Pops];
+        std::uint64_t s_Frames = 0, s_BeamFrame[Pops] = {};
+        float s_HeldRise[Pops] = {};
 
         std::uintptr_t Manager(std::uintptr_t offset) { return At<std::uintptr_t>(Base() + offset); }
 
@@ -424,6 +430,8 @@ namespace coop::rune_share {
             if (!s.m_Ok || coop::game::GetActorState(s.m_Found.m_Actor) != 1)
                 return 0;
             enemy = IsEnemy(s.m_Found.m_Name);
+            if (enemy && coop::solo_rules::IsSolo(s.m_Found.m_Name))
+                return 0; /* eigen exemplaar : Stasis van de partner raakt alleen de zijne */
             return s.m_Found.m_Actor;
         }
 
@@ -495,7 +503,7 @@ namespace coop::rune_share {
                     return;
                 }
             coop::game::ActorInfo info {};
-            if (!FindByActor(actor, info))
+            if (!FindByActor(actor, info) || coop::solo_rules::IsSolo(info.m_Name))
                 return;
             if (info.m_HashId == 0) {
                 static std::uintptr_t s_Told = 0;
@@ -717,6 +725,12 @@ namespace coop::rune_share {
                 if (Log())
                     Logging.Log("[botw-coop] rune samen : %08x volgt de partner (soort %u)", m.m_Hash, m.m_Kind);
             }
+            if (r->m_From != m.m_From) {
+                if (r->m_From != 0 && m.m_Kind == Done)
+                    return; /* van de vorige ; een ander heeft het nu vast */
+                r->m_From = m.m_From;
+                r->m_Stream = {}; /* zijn klok loopt anders */
+            }
             r->m_HeardMs = now;
             if (!holds && r->m_Kind == Frozen && !r->m_Thaw && Here(*r) && IsFrozen(r->m_Actor)) {
                 /* Onze eigen Stasis zat er ook nog op : zijn einde telt voor allebei, anders blijft het hier in de lucht staan. */
@@ -831,7 +845,10 @@ namespace coop::rune_share {
                 if (!freeze)
                     CheckImpact(r, target, velocity, now);
             }
-            if (freeze && !r.m_Thaw && !IsFrozen(actor)) {
+            bool taken = false; /* een andere speler houdt al iets stil : om de beurt overnemen zou elk beeld wisselen */
+            for (const Remote& other : s_Remote)
+                taken |= &other != &r && other.m_Thaw && other.m_From != r.m_From && other.m_Kind == Frozen && other.m_EndMs == 0;
+            if (freeze && !taken && !r.m_Thaw && !IsFrozen(actor)) {
                 for (Remote& other : s_Remote)
                     if (&other != &r && other.m_Thaw)
                         Thaw(other); /* een klappenlijst, dus een tegelijk */
@@ -975,8 +992,9 @@ namespace coop::rune_share {
         if (!coop::game::IsSupported())
             return;
         s_Frames++;
-        if (s_Beam.m_Effect != 0 && s_Frames - s_BeamFrame > 1)
-            coop::champion_fx::Fade(s_Beam);
+        for (int pop = 0; pop < Pops; pop++)
+            if (s_Beam[pop].m_Effect != 0 && s_Frames - s_BeamFrame[pop] > 1)
+                coop::champion_fx::Fade(s_Beam[pop]);
         const auto stage = coop::game::ReadLoadedStage();
         if (stage.m_Revision != s_Stage) {
             /* Nieuwe wereld : de onderdelen van de oude bestaan niet meer. */
@@ -998,7 +1016,7 @@ namespace coop::rune_share {
             return;
         }
         const auto now = coop::clock::NowMs();
-        const auto scope = coop::session::g_Remote.ScopeInStage(stage);
+        const auto scope = coop::players::WorldScope(stage);
 #ifdef COOP_TEST_KIT
         ProbeStasis(now);
         RunWatch(now);
@@ -1007,7 +1025,7 @@ namespace coop::rune_share {
         while (g_Incoming.Pop(m))
             if (m.m_Scope.Matches(scope))
                 Accept(m, now);
-        UpdateLocal(now, scope.m_PeerTrack != 0 && coop::session::g_Remote.IsActive());
+        UpdateLocal(now, scope.m_PeerTrack != 0 && (coop::session::g_Remote.IsActive() || coop::players::Many()));
         for (Remote& r : s_Remote)
             if (r.m_Hash != 0)
                 Follow(r, now);
@@ -1018,23 +1036,30 @@ namespace coop::rune_share {
 #endif
     }
 
-    static float s_HeldRise = 0.0f;
-    float RemoteHeldRise() { return s_HeldRise; }
+    float RemoteHeldRise(int pop) { return s_HeldRise[pop]; }
 
     void OnFramePuppet(const float puppetMtx[12]) {
+        float slate[12];
+        const bool shown = coop::weapons::PuppetSlate(slate);
+        ShowBeam(0, coop::session::g_Remote.Id(), puppetMtx, shown ? slate : nullptr);
+    }
+
+    void ShowBeam(int pop, int from, const float puppetMtx[12], const float* seen) {
         const Remote* held = nullptr;
         for (const Remote& r : s_Remote)
-            if (r.m_Hash != 0 && r.m_Kind == Held && r.m_EndMs == 0 && (r.m_Actor != 0 || r.m_HasLast))
+            if (r.m_Hash != 0 && r.m_From == from && r.m_Kind == Held && r.m_EndMs == 0 && (r.m_Actor != 0 || r.m_HasLast))
                 held = &r;
         if (held == nullptr) {
-            s_HeldRise = 0.0f;
+            s_HeldRise[pop] = 0.0f;
             return; /* OnFrame laat de straal doven */
         }
 
         /* Begin : bovenkant van de Slate (midden + een halve Y-as, main+0xb99c18), anders voor de borst van de pop. */
         float slate[12];
-        const bool shown = coop::weapons::PuppetSlate(slate);
-        if (!shown) {
+        const bool shown = seen != nullptr;
+        if (shown)
+            std::memcpy(slate, seen, sizeof(slate));
+        else {
             std::memcpy(slate, puppetMtx, sizeof(slate));
             for (int i = 0; i < 3; i++)
                 slate[i * 4 + 3] += puppetMtx[i * 4 + 1] * 0.8f + puppetMtx[i * 4 + 2] * 0.5f;
@@ -1046,10 +1071,10 @@ namespace coop::rune_share {
             for (int i = 0; i < 3; i++)
                 to[i] = mtx[i * 4 + 3];
         }
-        float from[3], dir[3], up[3], length = 0.0f;
+        float start[3], dir[3], up[3], length = 0.0f;
         for (int i = 0; i < 3; i++) {
-            from[i] = slate[i * 4 + 3] + slate[i * 4 + 1] * 0.5f;
-            dir[i] = to[i] - from[i];
+            start[i] = slate[i * 4 + 3] + slate[i * 4 + 1] * 0.5f;
+            dir[i] = to[i] - start[i];
             up[i] = slate[i * 4 + 2];
             length += dir[i] * dir[i];
         }
@@ -1058,24 +1083,25 @@ namespace coop::rune_share {
             return;
         for (float& v : dir)
             v /= length;
-        s_HeldRise = dir[1];
+        s_HeldRise[pop] = dir[1];
 
-        if (!coop::champion_fx::Alive(s_Beam)) {
+        auto& line = s_Beam[pop];
+        if (!coop::champion_fx::Alive(line)) {
             const auto effects = Manager(EffectMgr);
             const auto user = coop::champion_fx::EffectUser(effects != 0 ? At<std::uintptr_t>(effects + 0x30) : 0);
             if (user == 0)
                 return;
-            s_Beam = {};
-            coop::champion_fx::Create(user, "MagneConnect", s_Beam);
+            line = {};
+            coop::champion_fx::Create(user, "MagneConnect", line);
             if (Log())
                 Logging.Log("[botw-coop] rune samen : straal van de partner naar %08x (gemaakt=%d, Slate=%d)", held->m_Hash,
-                    s_Beam.m_Effect != 0, shown);
-            if (!coop::champion_fx::Alive(s_Beam))
+                    line.m_Effect != 0, shown);
+            if (!coop::champion_fx::Alive(line))
                 return;
         }
         float beam[12];
-        Call(LookMtx, static_cast<float*>(beam), static_cast<const float*>(dir), static_cast<const float*>(up), static_cast<const float*>(from), 0);
-        const auto e = s_Beam.m_Effect; /* velden zoals main+0xd40bb8 ze elk beeld zet */
+        Call(LookMtx, static_cast<float*>(beam), static_cast<const float*>(dir), static_cast<const float*>(up), static_cast<const float*>(start), 0);
+        const auto e = line.m_Effect; /* velden zoals main+0xd40bb8 ze elk beeld zet */
         std::memcpy(reinterpret_cast<void*>(e + 0xc0), beam, sizeof(beam));
         At<float>(e + 0xb4) = At<float>(e + 0xb8) = At<float>(e + 0xbc) = 1.0f;
         At<float>(e + 0x10c) = 1.0f;
@@ -1093,7 +1119,7 @@ namespace coop::rune_share {
                 shared[3 + i] = size > 0.01f ? slate[i * 4 + 1] / size : dir[i];
             }
         }
-        s_BeamFrame = s_Frames;
+        s_BeamFrame[pop] = s_Frames;
     }
 
 }

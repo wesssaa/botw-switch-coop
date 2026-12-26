@@ -229,7 +229,26 @@ static class GameListTest
             && HostAway.Guests("10:00:00.000 GUESTS 1\n") == 1 && HostAway.Guests("10:00:00.000 NICK GUESTS 5\n") == null && HostAway.Guests("") == null);
         check("launcher sluiten: vraag over de vriend, over het eigen spel, of niets", HostAway.CloseQuestion(1, true).Contains("vriend") && HostAway.CloseQuestion(1, false).Contains("vriend")
             && !HostAway.CloseQuestion(0, true).Contains("vriend") && HostAway.CloseQuestion(0, false) == null);
+        check("met vier spelers: het gaat over alle drie de vrienden", HostAway.CloseQuestion(3, true).Contains("3 vrienden") && HostAway.GameClosedText(3).Contains("3 vrienden")
+            && HostAway.GameClosedText(1).Contains("je vriend speelt"));
         check("uitleg bij de gast", HostAway.ClosedText.StartsWith("Het spel is gesloten omdat de host weg was."));
+        check("Ryujinx sluiten: eerst twee keer vragen, dan pas stoppen", HostClose.Next(4, 0, 0, false) == HostClose.Step.Wait && HostClose.Next(5, 0, 0, false) == HostClose.Step.Ask
+            && HostClose.Next(14, 0, 1, false) == HostClose.Step.Wait && HostClose.Next(15, 0, 1, false) == HostClose.Step.Ask && HostClose.Next(39, 0, 2, false) == HostClose.Step.Wait
+            && HostClose.Next(40, 0, 2, false) == HostClose.Step.Stop);
+        check("de mod schrijft nog: nooit stoppen", HostClose.Next(500, 480, 2, false) == HostClose.Step.Wait && HostClose.Next(510, 480, 2, false) == HostClose.Step.Stop);
+        check("Ryujinx zelf geopend: alleen vragen", HostClose.Next(500, 0, 2, true) == HostClose.Step.Wait);
+        {
+            static System.Diagnostics.Process Stay() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ping", "-n 120 localhost") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
+            using System.Diagnostics.Process mine = Stay(), other = Stay(), busy = Stay();
+            string told = null;
+            new HostClose(mine) { Speed = 200 }.CloseAsync(false, x => told = x).Wait(10000);
+            check("blijft het staan, dan sluit alleen de Ryujinx van de launcher", mine.WaitForExit(5000) && !other.HasExited && told != null);
+            var started = new HostClose(busy) { Speed = 2000 };
+            started.Feed("|I| Application LoadGuestApplication: Loading as NSP.");
+            check("er is al een ander spel gestart: afblijven", started.CloseAsync(false, null).Wait(5000) && !busy.HasExited);
+            check("al dicht: niets te doen", new HostClose(mine) { Speed = 200 }.CloseAsync(false, null).Wait(5000));
+            other.Kill(); busy.Kill();
+        }
         check("Windows sluit nu niet af", !HostAway.WindowsClosing);
         var plugin = Path.Combine(Path.GetDirectoryName(Here()), "..", "..", "plugin", "overlay", "source", "program", "host_wait.cpp");
         if (File.Exists(plugin))

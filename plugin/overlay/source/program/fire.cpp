@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "pvp.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -128,7 +129,7 @@ namespace coop::fire {
                 const float* m_Pos;
                 bool m_Found;
             } ctx { pos, false };
-            coop::game::ForEachListedActor([](const coop::game::ActorInfo& info, void* user) {
+            coop::game::ForEachNamedActor(coop::game::IsEnemyName, [](const coop::game::ActorInfo& info, void* user) {
                 auto& c = *static_cast<Ctx*>(user);
                 if (info.m_Name == nullptr || std::strncmp(info.m_Name, "Enemy_", 6) != 0)
                     return false;
@@ -155,7 +156,7 @@ namespace coop::fire {
         void Scan(std::uint64_t stageRevision) {
             for (Tracked& t : s_Tracked)
                 t.m_Seen = false;
-            coop::game::ForEachListedActor(OnActor, nullptr);
+            coop::game::ForEachNamedActor([](const char* name) { return KindOf(name) >= 0; }, OnActor, nullptr);
             for (Tracked& t : s_Tracked) {
                 if (t.m_Actor == 0 || t.m_Seen)
                     continue;
@@ -236,7 +237,7 @@ namespace coop::fire {
         s_Frames++;
         g_GameFrame.store(s_Frames, std::memory_order_relaxed);
         const auto stage = coop::game::ReadLoadedStage();
-        const auto peerStage = coop::session::g_Remote.ScopeInStage(stage);
+        const auto peerStage = coop::players::WorldScope(stage);
         PollPending(peerStage);
         if (stage.m_Revision == 0) {
             for (Tracked& t : s_Tracked)

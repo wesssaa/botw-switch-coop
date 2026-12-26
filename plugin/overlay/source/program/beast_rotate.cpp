@@ -6,6 +6,8 @@
 #include "cutscene.hpp"
 #include "flags.hpp"
 #include "game.hpp"
+#include "players.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
 #include "warp.hpp"
 
@@ -278,7 +280,10 @@ namespace coop::beast_rotate {
             WheelPhase phase;
             while (g_WheelIncoming.Pop(phase)) {
                 for (auto& wheel : s_Wheels) {
-                    if (wheel.m_Hash == phase.m_Hash && phase.m_Scope.Matches(wheel.m_Scope))
+                    /* Met meer spelers leidt een ; wie er na hem komt stuurt soms ook nog even. */
+                    if (wheel.m_Hash == phase.m_Hash && phase.m_Scope.Matches(wheel.m_Scope)
+                        && (wheel.m_Remote.m_From == 0 || phase.m_From <= wheel.m_Remote.m_From
+                            || phase.m_TimeMs - wheel.m_Remote.m_TimeMs > WheelLifetimeMs))
                         wheel.m_Remote = phase;
                 }
             }
@@ -287,8 +292,9 @@ namespace coop::beast_rotate {
         void FollowHydraulicWheel(std::uintptr_t action, std::uint32_t hash, float* anglePtr) {
             if (!coop::game::IsWorldReady())
                 return;
-            const auto scope = coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage());
-            const int peer = coop::session::g_Remote.Id();
+            const auto stage = coop::game::ReadLoadedStage();
+            const auto scope = coop::players::WorldScope(stage);
+            const int peer = coop::players::LowestHere(coop::session::g_Remote.Id(), stage.m_Key, coop::clock::NowMs());
             if (scope.m_PeerTrack == 0 || peer <= 0)
                 return;
             const int local = coop::session::g_LocalId;

@@ -1,9 +1,9 @@
 # Maakt een GitHub-release van de Nederlandse versie, die de launcher (SelfUpdate.cs) bij het starten aanbiedt.
 # Assets: botw-coop-mod-nl.zip, BotwCoopLauncher.exe en update.json (versies + SHA-256).
 # Gebruik:  .\make-release-nl.ps1 -Zip <pad\botw-coop-mod-nl.zip> -Exe <pad\BotwCoopLauncher.exe> [-Publish]
-# VERSION in de zip is de technische naam: "v1.1-nl.10.1" voor V1.1, "v1.2-nl.10.2" voor V1.2, "v1.2.1-nl.10.2.1" voor V1.2.1.
-# De staart is alleen voor launchers tot en met 0.99.4: die lezen het nummer achter "-nl." en moeten dat hoger vinden dan
-# 7.14, anders bieden ze de mod niet aan. Spelers zien "V1.1"; ook de tag en de titel van de uitgave zijn zonder staart.
+# VERSION in de zip is de technische naam: "v1.1-nl.10.1" was V1.1, "v1.2-nl.11.0" is V1.2, "v1.2.1-nl.11.0.1" zou V1.2.1 zijn.
+# De staart is alleen voor launchers tot en met 0.99.4: die lezen het nummer achter "-nl." en moeten dat bij elke
+# uitgave hoger vinden dan bij de vorige, anders bieden ze de mod niet aan. Spelers zien "V1.2"; ook de tag en de titel van de uitgave zijn zonder staart.
 # Zonder -Publish wordt alleen update.json gemaakt en getoond (er gaat niets naar GitHub).
 param(
     [Parameter(Mandatory)] [string] $Zip,
@@ -25,8 +25,8 @@ try {
 } finally { $archive.Dispose() }
 
 $launcher = (Get-Item $Exe).VersionInfo.ProductVersion -replace '\+.*$', ''
-if ($mod -notmatch '^v(?<name>1\.(?<rest>\d+(\.\d+)?))-nl\.10\.(?<tail>[\d.]+)$' -or $Matches.tail -ne $Matches.rest) {
-    throw "VERSION in de zip is '$mod'; verwacht zoiets als v1.1-nl.10.1 (zie boven in dit script)."
+if ($mod -notmatch '^v(?<name>1\.\d+(\.\d+)?)-nl\.(?<tail>\d+(\.\d+){1,3})$' -or [version]$Matches.tail -lt [version]"11.0") {
+    throw "VERSION in de zip is '$mod'; verwacht zoiets als v1.2-nl.11.0 (zie boven in dit script)."
 }
 $name = $Matches.name
 if (($launcher -replace '\.0$', '') -ne $name) { throw "Launcher $launcher hoort niet bij mod $name (Version in BotwCoopLauncher.csproj)." }

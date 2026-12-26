@@ -101,7 +101,7 @@ static class ProfileSetupTest
     }
 
     /// <summary>imkvdb.arc zoals Ryujinx (LibHac KeyValueArchive) hem schrijft: sleutel van 64 bytes, waarde van 64 bytes.</summary>
-    static byte[] Index(params (string Title, ulong High, ulong Low, ulong Save)[] saves)
+    internal static byte[] Index(params (string Title, ulong High, ulong Low, ulong Save)[] saves)
     {
         var ms = new MemoryStream();
         void U32(uint v) { var b = new byte[4]; BinaryPrimitives.WriteUInt32LittleEndian(b, v); ms.Write(b); }

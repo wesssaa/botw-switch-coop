@@ -11,6 +11,7 @@ static_assert(IsLocalQuestCutscene("Demo147_0"));
 static_assert(IsLocalQuestCutscene("Demo148_0"));
 static_assert(IsLocalQuestCutscene("Demo149_1"));
 static_assert(IsLocalQuestCutscene("Demo139_0"));
+static_assert(IsLocalQuestCutscene("Demo104_0") && IsLocalQuestCutscene("Demo109_0") && !IsLocalQuestCutscene("Demo103_0"));  /* Meesterzwaard */
 static_assert(!IsLocalQuestCutscene("Demo136_0"));
 static_assert(!IsLocalQuestCutscene("Demo154_10"));
 
@@ -64,3 +65,22 @@ static_assert(!CausedByPartner(51000, 50000, 52000));   /* wij waren de laatste 
 static_assert(!CausedByPartner(50000, 50500, 52000));   /* bijna tegelijk : allebei */
 static_assert(CausedByPartner(40000, 50000, 52000));
 static_assert(!CausedByPartner(0, 50000, 71000));       /* te lang geleden */
+
+using coop::cutscene::BossPlayable;
+using coop::cutscene::LinkFor;
+using coop::cutscene::LinkKind;
+
+static_assert(LinkFor("Demo348_1", "Demo348_1").m_Kind == LinkKind::First && LinkFor("Demo348_1", "Demo348_1").m_Play == "Demo348_1");
+static_assert(LinkFor("Demo344_0", "Demo344_0").m_Kind == LinkKind::None);
+static_assert(LinkFor("Demo004_0", "Demo004_0_FirstTower").m_Play == "Demo164_0");
+static_assert(LinkFor("Demo004_0", "Demo004_0_11").m_Kind == LinkKind::None);
+static_assert(LinkFor("Demo346_6", "Demo346_6_Cannon03").m_Play == "Demo114_0");
+static_assert(LinkFor("Demo346_6", "Demo346_6_Cannon01").m_Kind == LinkKind::None);
+static_assert(LinkFor("Demo044_0", "ClearRemainsFire").m_Kind == LinkKind::Boss);
+static_assert(LinkFor("Demo044_0", "Access00").m_Kind == LinkKind::None);
+static_assert(BossPlayable(1, 0, 0, 0));
+static_assert(!BossPlayable(0, 0, 0, 0));   /* nog terminals uit */
+static_assert(!BossPlayable(1, 0, 1, 0));   /* gevecht loopt al */
+static_assert(BossPlayable(1, 0, 1, 1));    /* baas dood : het Beast bevrijden */
+static_assert(!BossPlayable(1, 1, 1, 1));
+static_assert(!BossPlayable(-1, 0, 0, 0));

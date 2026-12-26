@@ -15,13 +15,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("seconds", type=float, nargs="+", help="om en om erbij en weg")
     parser.add_argument("--port", type=int, default=47800)
+    parser.add_argument("--password", default="-")
     args = parser.parse_args()
     for i, seconds in enumerate(args.seconds):
         print(time.strftime("%H:%M:%S"), "de host is", "er" if i % 2 == 0 else "weg", f"({seconds:.0f} s)", flush=True)
         if i % 2:
             time.sleep(seconds)
             continue
-        host = Fake(args.port, password="-", source="127.0.0.2")
+        host = Fake(args.port, password=args.password, source="127.0.0.2")
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             host.pump(0.5)   # stuurt geen plek, zoals een spel op het titelscherm

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "players.hpp"
 #include "seqvalue.hpp"
 #include "session.hpp"
 
@@ -17,11 +18,14 @@
  * - meldt de maker niets meer (geladen, dood, ver weg, weggevallen), dan wordt de kopie na AdoptFrames ons eigen hout en melden
  *   wij het. Wie terugkomt krijgt het vuur dus weer te zien. Ligt er bij hem nog hout op die plek, dan is dat de kopie ;
  *   melden allebei hetzelfde vuur, dan houdt het laagste spelernummer het ;
+ *   Hout dat de maker als laatste uit meldde nemen wij niet over ;
+ * - gedoofd hout is eerst een tijd onbrandbaar, anders vat het meteen weer vlam (campfire_rules.hpp) ;
  * - verdwijnt een kopie hier vanzelf, dan komt ze niet terug.
  */
 namespace coop::campfire {
 
     constexpr int Slots = 8;
+    constexpr int CopySlots = Slots * coop::players::Max; /* kopieen : rij van de speler (player_rows.hpp) * Slots + vak */
 
     enum State : std::uint32_t { State_Gone = 0, State_Placed = 1, State_Burning = 2 };
 
@@ -41,11 +45,11 @@ namespace coop::campfire {
         int           m_Owner = 0;
         bool          m_Lit = false;
     };
-    inline SeqValue<Ask> g_AskOutgoing[Slots]; /* spelthread -> netthread */
-    inline SeqValue<Ask> g_AskIncoming[Slots]; /* netthread -> spelthread */
+    inline SeqValue<Ask> g_AskOutgoing[CopySlots]; /* spelthread -> netthread */
+    inline SeqValue<Ask> g_AskIncoming[CopySlots]; /* netthread -> spelthread */
 
     inline SeqValue<Fire> g_Local[Slots];  /* spelthread -> netthread */
-    inline SeqValue<Fire> g_Remote[Slots]; /* netthread -> spelthread */
+    inline SeqValue<Fire> g_Remote[CopySlots]; /* netthread -> spelthread */
 
     /* Spelthread, elk beeld. */
     void OnFrame();

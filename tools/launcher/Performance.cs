@@ -91,7 +91,9 @@ static class Performance
             var config = Source(exe, dataDir) ?? throw new IOException(L.T("De instellingen van Ryujinx zijn niet te lezen.", "Ryujinx's settings cannot be read."));
             var wanted = (JsonObject)config.DeepClone();
             item.Write(wanted, item.Options[option]);
-            var pending = RyujinxControllers.Read(PendingFile) ?? new JsonObject();
+            var pending = RyujinxControllers.ReadOwn(PendingFile, out var busy) ?? new JsonObject();
+            if (busy)   // niet leeg verdergaan: dan was een andere keuze die nog wacht weg
+                throw new IOException(L.T("Je vorige keuze is nog niet te lezen. Probeer het zo weer.", "Your previous choice cannot be read yet. Try again in a moment."));
             var fields = Waiting(pending, dataDir)?["velden"]?.DeepClone() as JsonObject ?? new JsonObject();
             foreach (var key in item.Keys)
             {
@@ -147,6 +149,7 @@ static class Performance
                         if (Merge(config, fields))
                         {
                             WriteGame(GameFile(dataDir), config);
+                            SettingsGuard.Chosen(GameFile(dataDir), fields.Select(f => f.Key).ToList());
                             log?.Invoke(L.T("Prestaties: je keuze staat klaar voor de volgende keer dat je Zelda start.", "Performance: your choice is ready for the next time you start Zelda."));
                         }
                     }

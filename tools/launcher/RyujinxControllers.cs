@@ -24,6 +24,39 @@ static class RyujinxControllers
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
+    /// <summary>
+    /// Voor de eigen bestanden van de launcher: nooit verder met een leeg bestand omdat het even bezet was, want dat zou bij het
+    /// opslaan alles wissen. busy = na wat wachten nog niet te lezen; null zonder busy = er is niets, of het is beschadigd (kopie bewaard).
+    /// </summary>
+    internal static JsonObject ReadOwn(string file, out bool busy)
+    {
+        busy = false;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(file))
+                    return null;
+                if (JsonNode.Parse(File.ReadAllText(file)) is JsonObject good)
+                    return good;
+                break;
+            }
+            catch (JsonException) { break; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 5)
+                {
+                    busy = true;
+                    return null;
+                }
+                Thread.Sleep(40);
+            }
+        }
+        try { File.Copy(file, file + ".kapot", true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
     internal static bool IsTrue(JsonNode node) => node is JsonValue v && v.TryGetValue(out bool b) && b;
 
     /// <summary>
@@ -67,6 +100,7 @@ static class RyujinxControllers
         foreach (var entry in inputs.Where(x => extra.Remove.Contains(Player(x))).ToList())
             inputs.Remove(entry);
         RyujinxSession.WriteJson(extra.File, root);
+        SettingsGuard.Chosen(extra.File, "input_config");
         return backup;
     }
 

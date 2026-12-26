@@ -5,7 +5,10 @@
 #include "enemy_life.hpp"
 #include "night_enemies.hpp"
 #include "presence_rules.hpp"
+#include "players.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
+#include "solo_rules.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -186,7 +189,8 @@ namespace coop::enemy_presence {
                 NoteUnshared(info);
                 return false;
             }
-            if (coop::flags::IsQuestLocalEnemy(info.m_HashId, s_Stage.m_Key))
+            if (coop::flags::IsQuestLocalEnemy(info.m_HashId, s_Stage.m_Key) || coop::solo_rules::IsSolo(info.m_Name)
+                || rules::IsDragon(info.m_Name))
                 return false;
             const float dist = Distance(info.m_Pos, s_PlayerPos);
             Seen* s = Find(info.m_HashId, dist <= rules::ReportRadius);
@@ -327,10 +331,22 @@ namespace coop::enemy_presence {
 
         /* ---- Vergelijken en melden ---- */
 
+        /* Is er een andere speler zo dichtbij dat hij deze vijand ook zou moeten zien ? */
+        bool OtherNear(const float pos[3]) {
+            if (s_PartnerNear && Distance(pos, s_PartnerPos) <= rules::ReportRadius)
+                return true;
+            coop::players::Spot spot;
+            for (int i = 0; coop::players::Many() && i < coop::players::Max; i++)
+                if (coop::players::g_Table.SpotAt(i, s_Stage.m_Key, coop::clock::NowMs(), spot) && Distance(pos, spot.m_Pos) <= rules::ReportRadius)
+                    return true;
+            return false;
+        }
+
         void Announce(Seen& s) {
-            if (s_Scope.m_PeerTrack == 0 || !s_PartnerNear || Distance(s.m_Pos, s_PartnerPos) > rules::ReportRadius)
+            if (s_Scope.m_PeerTrack == 0 || !OtherNear(s.m_Pos))
                 return;
-            if (s.m_SentUs != 0 && (s.m_ThereSinceUs != 0 || s_NowUs - s.m_SentUs < rules::AnnounceUs))
+            /* Met meer spelers zegt "een ander heeft hem" niets over de derde : dan blijven melden. */
+            if (s.m_SentUs != 0 && ((s.m_ThereSinceUs != 0 && !coop::players::Many()) || s_NowUs - s.m_SentUs < rules::AnnounceUs))
                 return;
             Msg msg;
             msg.m_Hash = s.m_Hash;
@@ -443,12 +459,13 @@ namespace coop::enemy_presence {
             for (Seen& s : s_Seen)
                 s = Seen {};
         }
-        s_Scope = coop::session::g_Remote.ScopeInStage(s_Stage);
+        s_Scope = coop::players::WorldScope(s_Stage);
         coop::game::PlayerState player;
         const bool ready = s_StageRevision != 0 && coop::game::ReadPlayer(player) && player.m_PlayerActor != 0;
         Msg msg;
         while (g_Incoming.Pop(msg))
-            if (ready && msg.m_Scope.Matches(s_Scope) && !coop::flags::IsQuestLocalEnemy(msg.m_Hash, s_Stage.m_Key))
+            if (ready && msg.m_Scope.Matches(s_Scope) && !coop::flags::IsQuestLocalEnemy(msg.m_Hash, s_Stage.m_Key)
+                && !coop::solo_rules::IsSolo(msg.m_Name))
                 Handle(msg);
         if (!ready || s_Frames % ScanEvery != 0)
             return;
@@ -459,7 +476,7 @@ namespace coop::enemy_presence {
         if (s_PartnerNear)
             for (int k = 0; k < 3; k++)
                 s_PartnerPos[k] = last.m_Mtx[4 * k + 3];
-        coop::game::ForEachListedActor(OnActor, nullptr);
+        coop::game::ForEachNamedActor(coop::game::IsEnemyName, OnActor, nullptr);
         if (coop::enemy_life::WorldStopped())
             return; /* in een menu verandert er niets */
         UpdateCopies();

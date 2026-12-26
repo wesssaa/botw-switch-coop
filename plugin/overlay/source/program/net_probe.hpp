@@ -21,6 +21,10 @@ namespace coop::net_probe {
     /* Zijn bijnaam ; met drie of vier spelers met zijn nummer ervoor ("P3 Link"). */
     PlayerName Name(int id);
     PlayerName PlainName(int id);
+    /* Name, hoogstens zoveel tekens (UTF-8 blijft heel). */
+    PlayerName ShortName(int id, int chars);
+    /* Is deze speler er nu ? Ook wie niet onze maat is. Elke draad. */
+    bool Online(int id);
 
     /* Hoe vaak speler `id` de sessie verliet (BYE) : zijn nummer kan daarna van een ander zijn. */
     inline std::atomic<std::uint32_t> g_Byes[16] {};

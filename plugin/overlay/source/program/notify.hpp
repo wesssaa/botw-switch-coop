@@ -26,6 +26,11 @@ namespace coop::notify {
        namenlijst en anders een algemeen woord ; nooit de interne naam. Fil du jeu. Blijft 32 namen lang geldig. */
     const char* ItemName(const char* actor, int effect = -1);
 
+    /* Speldraad : het gewone tekstvenster van het spel met eigen tekst (minigame_signs), buiten een gebeurtenis om ; het gaat na A
+       vanzelf dicht. `text` moet blijven bestaan tot het venster dicht is. false : kan nu niet. */
+    bool OpenDialogue(const char16_t* text, unsigned length);
+    bool IsDialogueOpen();
+
     /* De banner houdt zoveel tekens ; Post kort langere tekst af met "…". */
     constexpr int BannerChars = 46;
 
@@ -40,6 +45,7 @@ namespace coop::notify {
         TagGiveOffer = 3, /* aanbod van de partner bij snel geven (transfers.cpp) */
         TagNoPartner = 4, /* « geen partner » (tpa.cpp, warp.cpp) : hooguit een keer per 10 s, wat er ook om vraagt */
         TagHostWait = 6,  /* de host is weg (host_wait.cpp) : blijft staan tot Cancel */
+        TagMinigame = 7,  /* alles over een minigame : weg bij een nieuwe ronde, bij weggaan, laden en een open menu */
         TagExtra = 5,     /* wat de partner doet, geen antwoord nodig : alleen in beeld met extra_messages=1 */
     };
 
@@ -54,6 +60,8 @@ namespace coop::notify {
 
     /* Fil du jeu : de banner van deze soort staat nu in beeld (TagTpaIn blijft staan tot Cancel of een ander bericht). */
     bool IsShowing(int tag);
+    /* Fil du jeu : er staat een banner in beeld, van welke soort ook. */
+    bool IsShowingAny();
 
     /* Fil du jeu : hetzelfde, en hij staat er helemaal (niet meer in beweging). */
     bool IsStanding(int tag);

@@ -8,7 +8,7 @@ namespace BotwCoopLauncher;
 /// Besturing kiezen (RyujinxInput, ControlsModel, ControllerScan) met verzonnen instellingen en verzonnen controllers. De echte
 /// SDL-dll komt alleen aan bod als er een Ryujinx op deze pc staat, met nagemaakte (virtuele) controllers.
 /// </summary>
-static class ControlsTest
+static partial class ControlsTest
 {
     const string XboxType = "00000003-045e-0000-0000-000000000001", PsType = "00000005-054c-0000-0000-000000000002", ProType = "00000003-057e-0000-0920-000000000003";
     static readonly PadDevice s_xbox = new("0-" + XboxType, "Xbox Test Controller", PadKind.Xbox), s_xbox2 = s_xbox with { Id = "1-" + XboxType },
@@ -42,8 +42,14 @@ static class ControlsTest
             Layouts();
             Deciding();
             Later();
+            Order();
+            Connections();
+            Adding();
+            Nearby();
             Resting();
             Page();
+            OtherLayout();
+            KeyboardAndMouse();
             Motion();
             Names();
             Lines();
@@ -257,25 +263,145 @@ static class ControlsTest
         Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
         using var page = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false);
         page.Found([]);
-        s_check("pagina: toetsenbord gekozen, met « Indeling aanpassen » alleen daar", page.KeyboardChosenForTest && !page.PadChosenForTest && page.EditForTest(true) && !page.EditForTest(false));
+        s_check("pagina: toetsenbord gekozen, met « Indeling aanpassen » op allebei de vakken, ook zonder controller", page.KeyboardChosenForTest && !page.PadChosenForTest && page.EditForTest(true) && page.EditForTest(false));
         page.ClickForTest(false);
         s_check("pagina: klik op controller zonder controller doet niets", m.Now().Id == PadDevice.Keyboard.Id);
         page.Found([s_xbox]);
-        s_check("pagina: een controller, dan geen rij om te kiezen", page.ChipsForTest == 0 && page.PadTitleForTest == s_xbox.Title);
+        s_check("pagina: een controller, dan geen rij om te kiezen", page.RowsForTest == 0 && page.PadTitleForTest == s_xbox.Title);
         page.ClickForTest(false);
-        s_check("pagina: klik op controller kiest hem", m.Now().Id == s_xbox.Id && page.PadChosenForTest && page.EditForTest(false) && !page.EditForTest(true));
+        s_check("pagina: klik op controller kiest hem", m.Now().Id == s_xbox.Id && page.PadChosenForTest && page.EditForTest(false) && page.EditForTest(true));
         page.Found([s_xbox, s_ps]);
-        s_check("pagina: twee controllers, dan een rij met twee", page.ChipsForTest == 2 && page.PadTitleForTest == s_xbox.Title);
+        s_check("pagina: twee controllers, dan een rij met twee", page.RowsForTest == 2 && page.PadTitleForTest == s_xbox.Title);
         m.Switch(s_ps);   // zo kiest de launcher vanzelf
         page.Reload();
         s_check("pagina open terwijl de launcher zelf wisselt: de nieuwe staat er", page.PadTitleForTest == s_ps.Title && page.PadChosenForTest);
         page.Found([]);
         s_check("pagina: gekozen controller weg, hij blijft gekozen", page.PadTitleForTest == s_ps.Title && page.PadChosenForTest && m.Now().Id == s_ps.Id);
         page.ClickForTest(true);
-        s_check("pagina: terug naar het toetsenbord", m.Now().Id == PadDevice.Keyboard.Id && page.KeyboardChosenForTest);
+        s_check("pagina: terug naar het toetsenbord, nu met muis (er was geen eigen indeling)", m.Now().Id == KeyMouse.Id && page.KeyboardChosenForTest);
         using var none = new ControlsPanel(() => null, v => v, System.Drawing.Color.Black, _ => { }, live: false);
         none.ClickForTest(true);
-        s_check("pagina zonder Ryujinx: niets te kiezen", !none.KeyboardChosenForTest && !none.EditForTest(true));
+        s_check("pagina zonder Ryujinx: niets te kiezen", !none.KeyboardChosenForTest && !none.EditForTest(true) && !none.EditForTest(false));
+    }
+
+    /// <summary>« Indeling aanpassen » bij het apparaat waar je niet mee speelt: bekijken en veranderen, en je speelt gewoon door zoals het was.</summary>
+    static void OtherLayout()
+    {
+        System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = false;
+        RyujinxInput.Slot a = RyujinxInput.PadSlots.First(x => x.Key == "A"), x = RyujinxInput.PadSlots.First(s => s.Key == "X");
+        var m = Fresh();
+        Write(Config(73, Entry(s_xbox, "Player1")));
+        m.Choose(s_xbox, [s_xbox]);
+        var config = File.ReadAllText(Path.Combine(s_data, "Config.json"));
+        bool Untouched() => File.ReadAllText(Path.Combine(s_data, "Config.json")) == config;
+        using var page = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false);
+        page.Found([s_xbox]);
+
+        page.ClickEditForTest(true);
+        s_check("andere kaart: de indeling van toetsenbord en muis klapt uit, je speelt nog met de controller", page.MouseLayoutForTest?.DeviceId == KeyMouse.Id && m.Now().Id == s_xbox.Id && page.PadChosenForTest && Untouched());
+        s_check("andere kaart: er staat bij waar je nu mee speelt", page.UseForTest?.Contains(s_xbox.Title) == true);
+        page.MouseLayoutForTest.Wait("X");
+        page.MouseLayoutForTest.Take("T");
+        s_check("andere kaart: toets veranderd en bewaard, de keuze en Ryujinx niet", KeyOf(m.LayoutOf(PadDevice.KeyboardMouse), "X") == "T" && page.MouseLayoutForTest.KeysForTest["T"] == L.T("Springen", "Jump") && !page.MouseLayoutForTest.KeysForTest.ContainsKey("Space") && Untouched() && m.Now().Id == s_xbox.Id);
+        page.Reload();
+        s_check("andere kaart: de pagina ververst zich, de indeling blijft staan", page.EditingForTest == KeyMouse.Id);
+        page.ClickEditForTest(false);
+        s_check("andere kaart: dan de eigen controller, zonder die regel", page.EditingForTest == s_xbox.Id && page.UseForTest == null && page.MouseLayoutForTest == null);
+        page.ClickEditForTest(true);
+        page.ClickUseForTest();
+        s_check("hiermee spelen: nu wel gekozen, met de aangepaste toets", m.Now().Id == KeyMouse.Id && KeyOf(Player(Load(), "Player1"), "X") == "T" && page.KeyboardChosenForTest && page.UseForTest == null && page.EditingForTest == KeyMouse.Id);
+
+        // Geen controller, en er is er nog nooit een geweest.
+        m = Fresh();
+        Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
+        config = File.ReadAllText(Path.Combine(s_data, "Config.json"));
+        page.Found([]);
+        page.FoldForTest.Set(false, animate: false);
+        page.ClickEditForTest(false);
+        s_check("geen controller: een gewone om te bekijken, met uitleg", page.EditingForTest == PadDevice.PlainId && page.UseForTest?.Contains(L.T("nog geen controller", "no controller yet")) == true);
+        page.LayoutForTest.Wait(a);
+        page.LayoutForTest.Clicked("X");
+        s_check("geen controller: kiezen door op de tekening te klikken, er verandert niets aan waarmee je speelt", RyujinxInput.Get(m.LayoutOf(PadDevice.Plain), a) != RyujinxInput.Get(RyujinxInput.Default(PadDevice.Plain, true), a) && Untouched() && m.Order().Count == 0);
+        var chosen = RyujinxInput.Get(m.LayoutOf(PadDevice.Plain), a);
+        page.Found([s_xbox]);
+        page.ClickForTest(false);
+        s_check("geen controller: de eerste die je aansluit krijgt die knoppen", m.Now().Id == s_xbox.Id && RyujinxInput.Get(Player(Load(), "Player1"), a) == chosen);
+
+        // Een groot venster: alles staat er vanzelf, zonder klik en zonder scrollen.
+        using (var big = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false))
+        {
+            big.Found([s_xbox]);
+            big.Place(new System.Drawing.Size(1240, 520), false);
+            big.RoomyForTest();
+            s_check("groot venster: te laag, dan niet vanzelf open", !big.FoldForTest.Open);
+            big.Place(new System.Drawing.Size(1240, 536), false);
+            big.RoomyForTest();
+            var keys = big.MouseLayoutForTest;
+            bool Seen(System.Windows.Forms.Control c) => c.Width > 0 && big.RectangleToClient(c.RectangleToScreen(c.ClientRectangle)) is var r && r.Top >= 0 && r.Bottom <= big.Height && r.Left >= 0 && r.Right <= big.Width;
+            s_check("groot venster: toetsen, muis en controller vanzelf in beeld, ook als je met de controller speelt", big.FoldForTest.Open && m.Now().Id == s_xbox.Id && keys != null && keys.DrawingsForTest.All(Seen));
+            big.FoldForTest.Set(false, animate: false);
+            big.RoomyForTest();
+            s_check("groot venster: zelf ingeklapt blijft dicht", !big.FoldForTest.Open);
+        }
+
+        // De bordjes: elke knop zegt wat hij doet, en na ruilen verandert dat mee.
+        m = Fresh();
+        Write(Config(73, Entry(s_xbox, "Player1")));
+        page.Found([s_xbox]);
+        page.FoldForTest.Set(false, animate: false);
+        page.ClickEditForTest(false);
+        var pad = page.LayoutForTest;
+        string Sign(string spot) => pad.PictureForTest.Labels[spot].Text;
+        s_check("bordjes: elke knop van de tekening heeft een actie", PadPicture.Spots.All(s => Sign(s).Length > 1) && PadPicture.Spots.Length == 18);
+        s_check("lijst: naast elke knop wat hij doet, ook met de boog", pad.RowsForTest.Count == 18 && pad.RowsForTest.All(r => r.Contains(", ")) && pad.RowsForTest.Count(r => r.Contains(L.T("met boog: ", "with bow: "))) == 5);
+        string before = Sign("A"), other = Sign("X");
+        // Op de Xbox-tekening staat de Switch-knop A rechts en X boven; ruilen.
+        pad.Wait(a);
+        pad.Clicked("X");
+        pad.Wait(x);
+        pad.Clicked("A");
+        s_check($"bordjes: na ruilen staan de acties andersom ({before}, {other})", before != other && Sign("X") == before && Sign("A") == other);
+        page.FoldForTest.Set(false, animate: false);
+
+        // Niets meer in een los venster.
+        page.HelpFoldForTest.Set(true, animate: false);
+        s_check("co-op-knoppen: klapt uit op de pagina en duwt de vakken omlaag", page.HelpFoldForTest.Height > 300 && page.CardTopForTest > 300);
+        page.HelpFoldForTest.Set(false, animate: false);
+        s_check("co-op-knoppen: ingeklapt staat alles weer waar het stond", page.CardTopForTest == 74);
+        var add = page.AddingForTest(new BluetoothScan(start: false));
+        s_check("controller toevoegen: klapt uit op de pagina", page.Adding && add.Window.Parent != null && page.AddFoldForTest.Height == add.Window.Height + 12);
+        page.AddFoldForTest.Set(false, animate: false);
+        s_check("controller toevoegen: ingeklapt stopt ook het zoeken", !page.Adding && add.Window.IsDisposed);
+        var source = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Here())!, "..", "launcher"));
+        s_check("besturing: geen losse vensters meer", new[] { "ControlsGuide.cs", "AddController.cs", "ButtonsPanel.cs", "KeyMousePanel.cs", "PadPicture.cs" }.All(f => !File.ReadAllText(Path.Combine(source, f)).Contains("ShowDialog")));
+
+        var english = L.En;
+        try
+        {
+            foreach (var en in new[] { false, true })
+                foreach (var scale in new[] { 1f, 1.25f, 1.5f })
+                {
+                    L.Use(en ? "en" : "nl");
+                    using (var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero))
+                        Theme.TestZoom = scale * 96 / g.DpiX;
+                    int S(int v) => (int)Math.Round(v * scale);
+                    var bad = new List<string>();
+                    using var host = new ControlsPanel(() => m, S, System.Drawing.Color.Black, _ => { }, live: false);
+                    foreach (var device in new[] { s_xbox, s_ps, s_pro, PadDevice.Plain })
+                        foreach (var width in new[] { 768, 1000, 1199, 1200, 1251, 1500, 1900 })
+                        {
+                            using var drawn = new ButtonsPanel(m, host, device, S);
+                            drawn.Place(width);
+                            bad.AddRange(drawn.ClippedForTest().Select(t => $"{device.Kind} {width}: {t}"));
+                        }
+                    s_check($"controllerpagina: niets afgekapt, over elkaar of gekruist ({(en ? "Engels" : "Nederlands")}, {scale:P0}){(bad.Count == 0 ? "" : ": " + string.Join(" | ", bad.Take(8)))}", bad.Count == 0);
+                }
+        }
+        finally
+        {
+            L.Use(english ? "en" : "nl");
+            Theme.TestZoom = 1;
+        }
     }
 
     static void Motion()
@@ -312,20 +438,22 @@ static class ControlsTest
 
         using var page = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false);
         page.Found([xbox]);
-        s_check("pagina: geen sensor maar wel CemuHook, dan blijft de knop", page.HasMotion && !page.MotionForTest);
+        s_check("pagina: geen sensor maar wel CemuHook, dan blijft de knop", !page.MotionLockedForTest && !page.MotionForTest);
         m = Fresh();
         Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
         page.Found([xbox, ps]);
-        s_check("pagina: toetsenbord, geen knop", !page.HasMotion && page.MotionNoteForTest.Length > 0);
+        s_check("pagina: toetsenbord, bewegen doorgestreept", page.MotionLockedForTest && !page.MotionForTest);
         m.Choose(xbox, [xbox, ps]);
         page.Reload();
-        s_check("pagina: geen sensor, geen knop maar uitleg", !page.HasMotion && page.MotionNoteForTest.Length > 0);
+        s_check("pagina: zeker geen sensor, doorgestreept", page.MotionLockedForTest && !page.MotionForTest);
+        page.ToggleMotionForTest();
+        s_check("pagina: doorgestreept is niet aan te klikken", !page.MotionForTest && !On() && new ControlsMemory().Motion == null);
         page.Found([ps]);
-        s_check("pagina: gekozen controller niet aangesloten, geen knop maar uitleg", !page.HasMotion && page.MotionNoteForTest.Length > 0);
+        s_check("pagina: gekozen controller nu uit, maar we weten nog dat hij geen sensor heeft", page.MotionLockedForTest);
         page.Found([xbox, ps]);
         m.Choose(ps, [xbox, ps]);
         page.Reload();
-        s_check("pagina: sensor, knop staat aan", page.HasMotion && page.MotionForTest);
+        s_check("pagina: sensor, knop staat aan", !page.MotionLockedForTest && page.MotionForTest);
         page.ToggleMotionForTest();
         s_check("pagina: knop uit staat in Ryujinx, en is onthouden", !On() && !page.MotionForTest && new ControlsMemory().Motion == false);
         RyujinxProfiles.RunningForTest = true;
@@ -333,6 +461,106 @@ static class ControlsTest
         s_check("Ryujinx open: de keuze wacht en staat er al", !On() && page.MotionForTest && m.Waiting);
         RyujinxProfiles.RunningForTest = false;
         s_check("Ryujinx dicht: alsnog aan", m.ApplyWaiting() && On());
+
+        // Nog nooit gezien: uit, wel aan te zetten, en vanzelf aan zodra we de sensor zien.
+        foreach (var own2 in new[] { false, true })
+        {
+            m = Fresh();
+            Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
+            m.Choose(s_ps, []);
+            page.Found([]);
+            s_check("bewegen: niet zeker, dan uit maar wel aan te klikken", !On() && !page.MotionLockedForTest && !page.MotionForTest);
+            if (own2)
+            {
+                page.ToggleMotionForTest();
+                s_check("bewegen: niet zeker, toch aangezet", On() && page.MotionForTest);
+                page.ToggleMotionForTest();   // en weer uit: dat is dan een eigen keuze
+            }
+            page.Found([ps]);
+            s_check(own2 ? "bewegen: eigen keuze uit blijft uit, ook met sensor" : "bewegen: sensor gezien, dan vanzelf aan", On() != own2 && page.MotionForTest != own2);
+            page.Found([]);
+            s_check("bewegen: controller uit, de stand blijft", page.MotionForTest != own2 && !page.MotionLockedForTest);
+        }
+        m = Fresh();
+        Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
+        m.Choose(s_ps, []);
+        page.Found([s_ps with { Motion = false }]);
+        s_check("bewegen: toch geen sensor, dan uit en doorgestreept", !On() && page.MotionLockedForTest);
+    }
+
+    /// <summary>Meer controllers in volgorde van voorkeur: de eerste die er is doet mee.</summary>
+    static void Order()
+    {
+        System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = false;
+        string Ids(IEnumerable<PadDevice> all) => string.Join(" ", all.Select(d => d.Id[..1] + d.Kind));
+        var m = Fresh();
+        Write(Config(73, Entry(s_xbox, "Player1")));
+        s_check("lijst: wat Ryujinx nu gebruikt staat erin", Ids(m.Order()) == "0Xbox");
+        s_check("lijst: een reserve komt achteraan, een keer", m.Add(s_ps, [s_xbox, s_ps]) && !m.Add(s_ps, [s_xbox, s_ps]) && Ids(m.Order()) == "0Xbox 0PlayStation" && m.Now().Id == s_xbox.Id);
+        s_check("lijst: toetsenbord en losse Joy-Con horen er niet in", !m.Add(PadDevice.Keyboard, []) && !m.Add(s_half, [s_half]));
+        s_check("lijst: eerste is er, niets te doen", m.FollowOrder([s_ps, s_xbox]) == null && m.Now().Id == s_xbox.Id);
+        s_check("lijst: eerste is er niet, dan de reserve", m.FollowOrder([s_ps])?.Id == s_ps.Id && m.Now().Id == s_ps.Id && Ids(m.Order()) == "0Xbox 0PlayStation");
+        s_check("lijst: eerste weer aan, dan die weer", m.FollowOrder([s_ps, s_xbox])?.Id == s_xbox.Id && m.Now().Id == s_xbox.Id);
+        s_check("lijst: geen een aangesloten, dan blijft het zo", m.FollowOrder([]) == null && m.FollowOrder([s_pro]) == null && m.Now().Id == s_xbox.Id);
+        m.Move(1, -1, [s_ps, s_xbox]);
+        s_check("lijst: omhoog gezet, dan doet die meteen mee", Ids(m.Order()) == "0PlayStation 0Xbox" && m.Now().Id == s_ps.Id);
+        m.Choose(s_xbox, [s_ps, s_xbox]);
+        s_check("lijst: zelf gekozen komt bovenaan", Ids(m.Order()) == "0Xbox 0PlayStation");
+        m.Back();
+        s_check("lijst: terug zet de vorige bovenaan, dus er wordt niet weer gewisseld", Ids(m.Order()) == "0PlayStation 0Xbox" && m.FollowOrder([s_ps, s_xbox]) == null);
+        m.Choose(PadDevice.Keyboard, [s_ps, s_xbox]);
+        s_check("lijst: bij het toetsenbord blijft het toetsenbord", m.FollowOrder([s_ps, s_xbox]) == null && m.Order().Count == 2);
+
+        s_check("gelijke controllers: het volgnummer mag anders zijn", ControlsModel.Match([s_xbox2], [s_xbox])[0] == s_xbox
+            && ControlsModel.Match([s_xbox2, s_xbox], [s_xbox]) is [null, var one] && one == s_xbox);
+        m = Fresh();
+        Write(Config(73, Entry(s_xbox2, "Player1")));
+        m.Add(s_ps, [s_xbox, s_xbox2, s_ps]);
+        m.KeepForLater([]);
+        s_check("later aanzetten: niet dubbel in de lijst", Ids(m.Order()) == "0Xbox 0PlayStation" && m.Now().Id == s_xbox.Id);
+
+        // Ryujinx open: de keuze wacht.
+        RyujinxProfiles.RunningForTest = true;
+        m.Move(1, -1, [s_ps, s_xbox]);
+        s_check("lijst, Ryujinx open: wisselen wacht", m.Waiting && m.Now().Id == s_ps.Id && RyujinxInput.IdOf(Player(Load(), "Player1")) == s_xbox.Id);
+        RyujinxProfiles.RunningForTest = false;
+        s_check("lijst, Ryujinx dicht: alsnog", m.ApplyWaiting() && RyujinxInput.IdOf(Player(Load(), "Player1")) == s_ps.Id);
+
+        // De pagina.
+        m = Fresh();
+        Write(Config(73, Entry(s_xbox, "Player1")));
+        using var page = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false);
+        page.Found([s_xbox]);
+        s_check("toevoegen: een controller past zonder scrollen", !page.ScrollsForTest);
+        page.Found([s_xbox, s_ps]);
+        s_check("nieuwe controller: staat er los onder, niet in de lijst en niet gekozen", Ids(m.Order()) == "0Xbox" && page.RowsForTest == 2 && m.Now().Id == s_xbox.Id);
+        page.RowButtonForTest(1, L.T("Toevoegen", "Add"));
+        s_check("nieuwe controller: toevoegen op de regel zelf", Ids(m.Order()) == "0Xbox 0PlayStation" && m.Now().Id == s_xbox.Id);
+        page.RowButtonForTest(1, "▲");
+        s_check("pagina: omhoog", page.RowForTest(0) == s_ps.Id && page.PadTitleForTest == s_ps.Title);
+        page.RowButtonForTest(1, "✕");
+        s_check("pagina: uit de lijst, maar nog wel aangesloten", Ids(m.Order()) == "0PlayStation" && page.RowsForTest == 2);
+        // Indeling aanpassen: uitgeklapt op de pagina zelf.
+        page.FoldForTest.Set(true, animate: false);
+        s_check("indeling: klapt uit op de pagina, voor de gekozen controller", page.LayoutForTest?.DeviceId == s_ps.Id && page.ScrollsForTest);
+        page.LayoutForTest.Wait(RyujinxInput.PadSlots.First(x => x.Key == "A"));
+        page.OnPressed(new PadState(s_ps.Id, ["X"], 0, 0, 0, 0));
+        string A() => RyujinxInput.Get(Player(Load(), "Player1"), RyujinxInput.PadSlots.First(x => x.Key == "A"));
+        s_check("indeling: knop gekozen en bewaard", A() == "X");
+        page.ToggleMotionForTest();
+        var motion = page.MotionForTest;
+        page.LayoutForTest.Wait(RyujinxInput.PadSlots.First(x => x.Key == "A"));
+        page.OnPressed(new PadState(s_ps.Id, ["Y"], 0, 0, 0, 0));
+        s_check("indeling: bewegen ertussendoor omgezet blijft zo", A() == "Y" && page.MotionForTest == motion && RyujinxInput.Motion(Player(Load(), "Player1")) == motion);
+        page.ClickForTest(true);
+        s_check("indeling: ander apparaat gekozen, dan die indeling", page.MouseLayoutForTest?.DeviceId == KeyMouse.Id);
+        page.ClickForTest(false);
+        page.FoldForTest.Set(false, animate: false);
+        s_check("indeling: ingeklapt is weer weg", page.LayoutForTest == null && page.MouseLayoutForTest == null);
+
+        page.Refresh();
+        page.Found([s_ps]);
+        s_check("pagina: vernieuwen, alleen wat er is", page.RowsForTest == 0 && page.PadTitleForTest == s_ps.Title);
     }
 
     static void Resting()
@@ -368,9 +596,9 @@ static class ControlsTest
             && Same(Player(Load(), "Player2"), Entry(s_ps, "Player2")));
         s_check("en « Terug » gaat nog naar wat er daarvoor stond", m.Previous is { IsKeyboard: true });
 
-        // De server laat twee spelers toe zolang de launcher er niets over zegt. Meer: MAX_PLAYERS in relay.py is de schakelaar.
+        // De server laat vier spelers toe zonder dat de launcher er iets over zegt. MAX_PLAYERS in relay.py is de schakelaar.
         var tools = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Here())!, ".."));
-        s_check("server: standaard twee spelers", File.ReadAllText(Path.Combine(tools, "relay.py")).Contains("\nMAX_PLAYERS = 2"));
+        s_check("server: standaard vier spelers", File.ReadAllText(Path.Combine(tools, "relay.py")).Contains("\nMAX_PLAYERS = 4"));
         s_check("launcher: geeft nergens een ander aantal spelers mee", Directory.GetFiles(Path.Combine(tools, "launcher"), "*.cs")
             .Select(File.ReadAllText).All(x => !x.Contains("--max-players") && !x.Contains("--mates")));
     }
@@ -380,33 +608,219 @@ static class ControlsTest
     static void Deciding()
     {
         RyujinxInput.Current On(PadDevice device, params string[] others) => new("", false, device == null ? null : Entry(device, "Player1"), [.. others]);
-        void Case(string name, RyujinxInput.Current current, PadDevice[] now, PadDevice[] before, RyujinxInput.Step step, PadDevice device = null, bool asked = false, PadDevice refused = null) =>
-            s_check(name, RyujinxInput.Decide(current, now, before, d => d.Type == refused?.Type, asked) == (step, device));
-        const RyujinxInput.Step nothing = RyujinxInput.Step.Nothing, go = RyujinxInput.Step.Switch, ask = RyujinxInput.Step.Ask;
+        void Case(string name, RyujinxInput.Current current, PadDevice[] now, PadDevice[] own, PadDevice[] before, RyujinxInput.Step step, PadDevice device = null, bool asked = false,
+            PadDevice refused = null, bool any = true, bool auto = true) =>
+            s_check(name, RyujinxInput.Decide(current, now, own, before, d => d.Model == refused?.Model, asked, any, auto) == (step, device));
+        const RyujinxInput.Step nothing = RyujinxInput.Step.Nothing, go = RyujinxInput.Step.Switch, ask = RyujinxInput.Step.Ask, offer = RyujinxInput.Step.Offer;
+        var keys = On(PadDevice.Keyboard);
 
-        Case("geen controllers: niets", On(PadDevice.Keyboard), [], null, nothing);
-        Case("geen controllers en de gekozen is weg: niets (Spelen waarschuwt)", On(s_xbox), [], null, nothing);
-        Case("de gekozen controller is er: niets", On(s_xbox), [s_xbox], null, nothing);
-        Case("de gekozen is weg en er is er een: die", On(s_xbox), [s_ps], null, go, s_ps);
-        Case("nog geen Player 1 en er is er een: die", On(null), [s_ps], null, go, s_ps);
-        Case("zelfde controller met een ander nummer: die", On(s_xbox2), [s_xbox], null, go, s_xbox);
-        Case("de gekozen is weg en er zijn er twee: vragen", On(s_ps), [s_xbox, s_xbox2], null, ask);
-        Case("zelfde vraag al gehad: niet nog eens", On(s_ps), [s_xbox, s_xbox2], null, nothing, asked: true);
-        Case("toetsenbord, net een ingeplugd: die", On(PadDevice.Keyboard), [s_xbox], [], go, s_xbox);
-        Case("toetsenbord, bij de start al een controller: die", On(PadDevice.Keyboard), [s_xbox], null, go, s_xbox);
-        Case("toetsenbord, bij de start twee controllers: vragen", On(PadDevice.Keyboard), [s_xbox, s_ps], null, ask);
-        Case("toetsenbord, en die vraag al gehad: niets", On(PadDevice.Keyboard), [s_xbox], null, nothing, asked: true);
-        Case("toetsenbord, zelfde controller als net: niets", On(PadDevice.Keyboard), [s_xbox], [s_xbox], nothing);
-        Case("er werkt er al een en er komt er een bij: de nieuwe", On(s_xbox), [s_xbox, s_ps], [s_xbox], go, s_ps);
-        Case("er komen er twee tegelijk bij: vragen", On(s_xbox), [s_xbox, s_xbox2, s_ps], [s_xbox], ask);
-        Case("nieuwe erbij, maar bij deze twee koos de speler al zelf: niets", On(s_xbox), [s_xbox, s_ps], [s_xbox], nothing, asked: true);
-        Case("nieuwe erbij die de speler terugzette: niets", On(s_xbox), [s_xbox, s_ps], [s_xbox], nothing, refused: s_ps);
-        Case("de gekozen controller zelf komt terug naast een andere: niets", On(s_xbox), [s_xbox, s_ps], [s_ps], nothing);
-        Case("nieuwe erbij die bij een andere speler hoort: niets", On(s_xbox, s_ps.Id), [s_xbox, s_ps], [s_xbox], nothing);
-        Case("twee dezelfde, de eerste gekozen: niets", On(s_xbox), [s_xbox, s_xbox2], null, nothing);
-        Case("teruggezet door de speler: nooit meer vanzelf", On(PadDevice.Keyboard), [s_xbox], [], nothing, refused: s_xbox);
-        Case("losse Joy-Con: nooit vanzelf", On(PadDevice.Keyboard), [s_half], [], nothing);
-        Case("wisselen in Ryujinx aan en die controller doet al mee: niets", On(PadDevice.Keyboard, "0", s_xbox.Id), [s_xbox], null, nothing);
+        // Een eigen controller: vanzelf.
+        Case("geen controllers: niets", keys, [], [], null, nothing);
+        Case("de gekozen controller is er: niets", On(s_xbox), [s_xbox], [s_xbox], null, nothing);
+        Case("toetsenbord, net een eigen ingeplugd: die", keys, [s_xbox], [s_xbox], [], go, s_xbox);
+        Case("toetsenbord, bij de start is er een eigen: die", keys, [s_xbox], [s_xbox], null, go, s_xbox);
+        Case("toetsenbord, twee eigen: de bovenste", keys, [s_xbox, s_ps], [s_ps, s_xbox], null, go, s_ps);
+        Case("toetsenbord zelf gekozen bij deze controller: bij de start niets", keys, [s_xbox], [s_xbox], null, nothing, asked: true);
+        Case("toetsenbord, zelfde controller als net: niets", keys, [s_xbox], [s_xbox], [s_xbox], nothing);
+        Case("toetsenbord, een eigen erbij naast een onbekende: de eigen", keys, [s_ps, s_xbox], [s_xbox], [s_ps], go, s_xbox);
+        Case("vinkje uit: niet vanzelf", keys, [s_xbox], [s_xbox], [], nothing, auto: false);
+        Case("teruggezet door de speler: nooit meer vanzelf", keys, [s_xbox], [s_xbox], [], nothing, refused: s_xbox);
+        Case("wisselen in Ryujinx aan en die controller doet al mee: niets", On(PadDevice.Keyboard, "0", s_xbox.Id), [s_xbox], [s_xbox], null, nothing);
+
+        // Een onbekende: nooit vanzelf, alleen aanbieden.
+        foreach (var auto in new[] { true, false })
+        {
+            Case($"onbekende erbij terwijl de eigen werkt: aanbieden (vinkje {auto})", On(s_xbox), [s_xbox, s_ps], [s_xbox], [s_xbox], offer, s_ps, auto: auto);
+            Case($"de gekozen is weg en er is een onbekende: aanbieden (vinkje {auto})", On(s_xbox), [s_ps], [], null, offer, s_ps, auto: auto);
+            Case($"toetsenbord en een onbekende erbij: aanbieden (vinkje {auto})", keys, [s_ps], [], [], offer, s_ps, auto: auto);
+        }
+        Case("al aangeboden: niet nog eens", On(s_xbox), [s_xbox, s_ps], [s_xbox], [s_xbox], nothing, asked: true);
+        Case("onbekende was er net ook al: niets", On(s_xbox), [s_xbox, s_ps], [s_xbox], [s_xbox, s_ps], nothing);
+        Case("losse Joy-Con: niet aanbieden", keys, [s_half], [], [], nothing);
+        Case("onbekende die bij een andere speler hoort: niets", On(s_xbox, s_ps.Id), [s_xbox, s_ps], [s_xbox], [s_xbox], nothing);
+
+        // Nog nooit iets ingesteld: vragen, niet doen.
+        Case("nooit iets ingesteld, een controller: vragen", keys, [s_xbox], [], null, ask, any: false);
+        Case("nooit iets ingesteld, geen Player 1: vragen", On(null), [s_ps], [], null, ask, any: false);
+        Case("nooit iets ingesteld, twee controllers: vragen", keys, [s_xbox, s_ps], [], null, ask, any: false);
+        Case("nooit iets ingesteld, en al gevraagd: niets", keys, [s_xbox], [], null, nothing, asked: true, any: false);
+
+        // Dezelfde met kabel in plaats van Bluetooth is geen nieuwe.
+        Case("toetsenbord, eigen controller van Bluetooth naar kabel: niets", keys, [s_cable], [s_cable], [s_air], nothing);
+    }
+
+    // ---- een controller met kabel en Bluetooth ----
+
+    const string AirType = "00000005-18d1-0000-9400-000000006800", CableType = "00000003-18d1-0000-9400-000000006800";
+    static readonly PadDevice s_air = new("0-" + AirType, "Stadia Test Controller", PadKind.Other), s_cable = s_air with { Id = "0-" + CableType };
+
+    static string Listed(ControlsModel m) => string.Join(" ", m.Order().Select(d => d.Id[..1] + d.Kind + d.Connection));
+
+    static void Connections()
+    {
+        System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = false;
+        PadDevice Second(PadDevice d) => d with { Id = "1" + d.Id[1..] };
+        s_check("aansluiting: zelfde merk en model, andere id", s_air.Model == s_cable.Model && s_air.Type != s_cable.Type && s_air.OtherConnection(s_cable.Id) && !s_air.OtherConnection(Second(s_air).Id) && !s_air.OtherConnection(s_ps.Id));
+        s_check("aansluiting: Xbox Series heeft per aansluiting een eigen nummer", PadDevice.ModelOf("0-00000003-045e-0000-120b-000000006800") == PadDevice.ModelOf("0-00000005-045e-0000-130b-000000006800")
+            && PadDevice.ModelOf("0-00000003-045e-0000-120b-000000006800") != PadDevice.ModelOf("0-00000003-045e-0000-ea02-000000006800"));
+        s_check("aansluiting: XInput zegt altijd USB, dus onbekend", PadDevice.ConnectionOf("0-00000003-045e-0000-120b-000000007801") == "");
+        s_check("adres: alleen als het een Bluetooth-adres is", Sdl.AddressOf("AA-bb-01-02-03-04") == "aabb01020304" && Sdl.AddressOf("000000000000") == null && Sdl.AddressOf("SN12345") == null && Sdl.AddressOf(null) == null);
+
+        string Merge(PadDevice[] found, params PadDevice[] own) => string.Join(" ", PadDevice.Merge(found, own).Select(d => d.Id[..1] + d.Connection));
+        s_check("tegelijk kabel en Bluetooth: een, de kabel gaat voor", Merge([s_air, s_cable], s_air) == "0USB" && Merge([s_cable, s_air]) == "0USB");
+        s_check("twee gelijke via Bluetooth: twee", Merge([s_air, Second(s_air)], s_air) == "0Bluetooth 1Bluetooth");
+        s_check("twee gelijke met kabel: twee", Merge([s_cable, Second(s_cable)]) == "0USB 1USB");
+        s_check("twee in de lijst, nu een met kabel en een met Bluetooth: twee", Merge([s_cable, s_air], s_air, Second(s_air)) == "0USB 0Bluetooth");
+        s_check("drie meldingen, een dubbel: twee", Merge([s_air, Second(s_air), s_cable]) == "1Bluetooth 0USB");
+        s_check("verschillende adressen: echt twee", Merge([s_cable with { Address = "aabb01020304" }, s_air with { Address = "aabb01020305" }]) == "0USB 0Bluetooth");
+        s_check("zelfde adres: een, ook met twee in de lijst", Merge([s_cable with { Address = "aabb01020304" }, s_air with { Address = "aabb01020304" }], s_air, Second(s_air)) == "0USB");
+        s_check("andere modellen blijven staan", Merge([s_xbox, s_ps, s_air]) == "0USB 0Bluetooth 0Bluetooth");
+
+        // Wisselen van Bluetooth naar kabel: een regel, dezelfde knoppen, en Ryujinx krijgt de echte id.
+        var m = Fresh();
+        Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
+        m.Choose(s_air, [s_air]);
+        m.Add(s_ps, [s_air, s_ps]);
+        var entry = (JsonObject)m.Now().Entry.DeepClone();
+        var a = RyujinxInput.PadSlots.First(x => x.Key == "A");
+        RyujinxInput.Assign(entry, a, "Misc1");
+        m.Apply(entry, true);
+        m.SetMotion(false);
+        s_check("van Bluetooth naar kabel: zelfde controller, de echte id gaat naar Ryujinx", m.FollowOrder([s_cable, s_ps])?.Id == s_cable.Id && (string)Player(Load(), "Player1")["id"] == s_cable.Id);
+        s_check("van Bluetooth naar kabel: zelfde knoppen en beweging, zelfde plek, een regel", RyujinxInput.Get(Player(Load(), "Player1"), a) == "Misc1" && !RyujinxInput.Motion(Player(Load(), "Player1"))
+            && Listed(m) == "0OtherUSB 0PlayStationBluetooth");
+        s_check("van Bluetooth naar kabel: « Terug » blijft naar het toetsenbord gaan", m.Previous is { IsKeyboard: true });
+        entry = (JsonObject)m.Now().Entry.DeepClone();
+        RyujinxInput.Assign(entry, a, "X");
+        m.Apply(entry, true);
+        s_check("en terug naar Bluetooth: ook wat met de kabel is aangepast", m.FollowOrder([s_air, s_ps], onlySame: true)?.Id == s_air.Id && RyujinxInput.Get(Player(Load(), "Player1"), a) == "X");
+        var root = Load();   // nu in Ryujinx zelf aangepast
+        root["input_config"][0]["right_joycon"]["button_a"] = "Y";
+        Write(root);
+        s_check("in Ryujinx zelf aangepast, dan kabel: dat gaat mee", m.FollowOrder([s_cable, s_ps])?.Id == s_cable.Id && RyujinxInput.Get(Player(Load(), "Player1"), a) == "Y");
+        s_check("vinkje uit: niet naar een andere controller, wel dezelfde blijven volgen", m.FollowOrder([s_ps], onlySame: true) == null && m.Now().Id == s_cable.Id);
+        s_check("kabel erbij is geen nieuwe controller", !m.Add(s_air, [s_air, s_ps]) && Listed(m) == "0OtherUSB 0PlayStationBluetooth");
+        s_check("twee echte gelijke: twee regels", m.Add(Second(s_cable), [s_cable, Second(s_cable), s_ps]) && m.Order().Count == 3 && new ControlsMemory().Order.Count == 3);
+        new ControlsMemory().SetRefused(s_air, true);
+        s_check("niet meer vanzelf geldt voor kabel en Bluetooth, en gaat er ook samen af", new ControlsMemory().Refused(s_cable));
+        new ControlsMemory().SetRefused(s_cable, false);
+        s_check("weer wel vanzelf: allebei", !new ControlsMemory().Refused(s_air) && !new ControlsMemory().Refused(s_cable));
+        new ControlsMemory().SeeSensors([s_ps with { Motion = true }]);
+        s_check("sensor gezien via Bluetooth: ook bekend met kabel", new ControlsMemory().Sensor(s_ps with { Id = s_ps.Id.Replace("00000005", "00000003") }) == true);
+
+        // De pagina: Ryujinx staat nog op Bluetooth, de kabel zit er net in.
+        m = Fresh();
+        Write(Config(73, Entry(s_air, "Player1")));
+        using (var page = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false))
+        {
+            page.Found([s_cable]);
+            s_check("pagina: kabel in plaats van Bluetooth, een controller, gekozen", page.RowsForTest == 0 && page.PadChosenForTest && page.PadTitleForTest == s_air.Title);
+            page.Found([s_air, s_cable, s_ps]);
+            s_check("pagina: even dubbel is een regel", page.RowsForTest == 2 && page.RowForTest(0) == s_cable.Id);
+        }
+
+        // Oude gegevens: in de lijst van voor V1.2 stond hij twee keer.
+        m = Fresh();
+        Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
+        var own = Entry(s_cable, "Player1");
+        own["right_joycon"]["button_a"] = "Paddle1";
+        JsonObject Old(params PadDevice[] order) => new()
+        {
+            ["volgorde"] = new JsonArray(order.Select(d => (JsonNode)new JsonObject { ["id"] = d.Id, ["naam"] = d.Name, ["soort"] = d.Kind.ToString() }).ToArray()),
+            ["knoppen"] = new JsonObject { [s_cable.Id] = own.DeepClone(), [s_xbox.Id] = Entry(s_xbox, "Player1"), [s_air.Id] = Entry(s_air, "Player1") },
+            ["beweging"] = true, ["iets-van-later"] = 5,
+        };
+        var file = Path.Combine(Settings.WorkDir, "besturing.json");
+        Write(Old(s_air, s_ps, s_cable), file);
+        s_check("oude lijst: samengevoegd, volgorde blijft", Listed(m) == "0OtherBluetooth 0PlayStationBluetooth");
+        s_check("oude lijst: de zelf aangepaste knoppen gelden nu ook met Bluetooth", RyujinxInput.Get(new ControlsMemory().LayoutFor(s_air), a) == "Paddle1" && RyujinxInput.Get(new ControlsMemory().LayoutFor(s_cable), a) == "Paddle1");
+        m.Choose(s_ps, [s_ps]);
+        var saved = Load(file);
+        s_check("oude lijst: niets kwijt", Same(saved["knoppen"][s_cable.Id], own) && Same(saved["knoppen"][s_air.Id], Entry(s_air, "Player1")) && saved["knoppen"][s_xbox.Id] != null && (int)saved["iets-van-later"] == 5 && (bool)saved["beweging"]);
+        Write(Old(s_air, Second(s_air), s_ps, s_cable), file);
+        s_check("oude lijst: twee echte gelijke blijven twee", Listed(m) == "0OtherBluetooth 1OtherBluetooth 0PlayStationBluetooth");
+    }
+
+    // ---- controller toevoegen ----
+
+    static void Adding()
+    {
+        var m = Fresh();
+        Write(Config(73, Entry(s_xbox, "Player1")));
+        using var page = new ControlsPanel(() => m, v => v, System.Drawing.Color.Black, _ => { }, live: false);
+        page.Found([s_xbox, s_ps]);
+        var radio = new BluetoothScan(start: false);
+        var add = page.AddingForTest(radio);
+        s_check("toevoegen: wat er al aan zit staat bovenaan, en er is nog niets toegevoegd", add.RowsForTest is [var top] && top.StartsWith(s_ps.Title) && Listed(m) == "0XboxUSB");
+        s_check("toevoegen: zoeken loopt", add.NearForTest == L.T("Zoeken…", "Searching…"));
+        radio.Line("""{"radio":"On"}""");
+        radio.Line("""{"nearby":[{"number":7,"name":"Stadia Test Controller"}]}""");
+        s_check("toevoegen: controller in de buurt staat eronder", add.RowsForTest.Count == 2 && add.RowsForTest[1].StartsWith("Stadia Test Controller"));
+        add.ClickForTest(0);
+        s_check("toevoegen: een klik en hij staat achteraan in de lijst, niet gekozen", Listed(m) == "0XboxUSB 0PlayStationBluetooth" && m.Now().Id == s_xbox.Id && add.RowsForTest.Count == 1 && add.MessageForTest.StartsWith(s_ps.Title));
+
+        add.ClickForTest(0);
+        s_check("koppelen: bezig", add.RowsForTest[0].EndsWith(L.T("Koppelen…", "Pairing…")));
+        radio.Line("""{"paired":false}""");
+        s_check("koppelen mislukt: gezegd, opnieuw te proberen, niets in de lijst", add.MessageForTest.StartsWith(L.T("Koppelen lukte niet", "Pairing did not work")) && add.RowsForTest[0].EndsWith(L.T("Koppelen", "Pair")) && m.Order().Count == 2);
+        add.ClickForTest(0);
+        radio.Line("""{"paired":true}""");
+        radio.Line("""{"nearby":[]}""");
+        s_check("koppelen gelukt: wachten op de controller", add.MessageForTest.StartsWith(L.T("Gekoppeld", "Paired")) && m.Order().Count == 2);
+        page.Found([s_xbox, s_ps, s_air]);
+        s_check("koppelen: hij verschijnt en staat in de lijst", Listed(m) == "0XboxUSB 0PlayStationBluetooth 0OtherBluetooth" && add.MessageForTest.StartsWith(s_air.Title));
+        page.Found([s_xbox, s_ps, s_air, s_cable]);
+        s_check("daarna ook de kabel erin: geen tweede", m.Order().Count == 3);
+        page.Found([s_xbox]);
+        page.Found([s_xbox, s_pro]);
+        s_check("aangesloten terwijl het venster open is (kabel of via Windows): ook toegevoegd", m.Order().Count == 4 && m.Now().Id == s_xbox.Id);
+        page.Found([s_xbox, s_half]);
+        s_check("een losse Joy-Con niet", m.Order().Count == 4);
+
+        radio.Line("""{"radio":"Off"}""");
+        s_check("Bluetooth uit: dat staat er", add.NearForTest.StartsWith(L.T("Bluetooth staat uit", "Bluetooth is off")));
+        radio.Line("""{"radio":"None"}""");
+        s_check("geen Bluetooth: dat staat er", add.NearForTest.StartsWith(L.T("Deze pc heeft geen Bluetooth", "This PC has no Bluetooth")));
+        radio.Line("""{"radio":"Failed"}""");
+        s_check("zoeken lukt niet: naar het venster van Windows", add.NearForTest.StartsWith(L.T("Zoeken lukt hier niet", "Searching does not work here")));
+        radio.Line("onzin");
+        radio.Line("[]");
+    }
+
+    /// <summary>Het echte hulpproces: alleen kijken, er wordt nooit gekoppeld. Namen van apparaten komen niet in de uitvoer.</summary>
+    static void Nearby()
+    {
+        s_check("in de buurt: alleen controllers", new[] { "Stadia1A2B-3c4d", "Xbox Wireless Controller", "DualSense Wireless Controller", "Joy-Con (L)", "Pro Controller", "8BitDo Pro 2", "Test Gamepad" }.All(BluetoothScan.LooksLikeController)
+            && !new[] { "Woonkamer TV", "iPad van iemand", "Koptelefoon", "ThinkPad", "", null }.Any(BluetoothScan.LooksLikeController));
+        var info = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath, BluetoothScan.Option) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true };
+        using var p = System.Diagnostics.Process.Start(info);
+        var read = Task.Run(() =>
+        {
+            string radio = null;
+            var near = false;
+            while ((radio == null || !near) && p.StandardOutput.ReadLine() is { } line)
+            {
+                if (JsonNode.Parse(line)["radio"] is { } state)
+                    radio = (string)state;
+                near |= JsonNode.Parse(line)["nearby"] != null;
+            }
+            return near ? radio : null;
+        });
+        var answered = read.Wait(20000) && read.Result != null;
+        s_check("echt hulpproces voor Bluetooth: meldt of het aan staat, en zoekt zonder fout", answered && read.Result is "On" or "Off" or "None");
+        Console.WriteLine("  --   Bluetooth op deze pc: " + (answered ? read.Result : "geen antwoord"));
+        if (answered)
+        {
+            var seen = 0;
+            var more = Task.Run(() => { while (p.StandardOutput.ReadLine() is { } line) seen = Math.Max(seen, (int?)JsonNode.Parse(line)["seen"] ?? 0); });
+            more.Wait(12000);
+            Console.WriteLine($"  --   apparaten in de koppelstand in de buurt: {seen}");
+        }
+        s_check("hulpproces voor Bluetooth: blijft lopen terwijl het zoekt", !p.HasExited);
+        p.StandardInput.Close();
+        s_check("hulpproces voor Bluetooth: stopt als de launcher weg is", p.WaitForExit(3000));
+        if (!p.HasExited)
+            p.Kill();
     }
 
     static void Names()

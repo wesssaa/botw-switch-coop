@@ -1,5 +1,7 @@
 #include "grass.hpp"
 
+#include "player_rows.hpp"
+
 #include "config.hpp"
 #include "game.hpp"
 #include "log_budget.hpp"
@@ -334,7 +336,7 @@ namespace coop::grass {
         }
         for (int i = 0; i < 3; i++)
             s_Player[i].store(st.m_Pos[i], std::memory_order_relaxed);
-        const auto peerStage = coop::session::g_Remote.ScopeInStage(stage);
+        const auto peerStage = coop::players::WorldScope(stage);
         for (int i = 0; i < CutsPerFrame && g_CutIn.Pop(in); i++) {
             const float dx = in.m_Pos[0] - st.m_Pos[0], dz = in.m_Pos[2] - st.m_Pos[2];
             if (in.m_Scope.Matches(peerStage) && dx * dx + dz * dz <= CutRadius * CutRadius)

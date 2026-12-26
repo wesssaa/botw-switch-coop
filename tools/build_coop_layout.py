@@ -516,6 +516,10 @@ TEXTS = [
     *(dict(MINIMAP_TEXT, file="blyt/MainScreen3D_00.bflyt", new=f"T_CoopPl{n}_00", parent="RootPane", pos=(-608.0 + 112.0 * (n - 1), -345.0),
            left=True, size=(200.0, 36.0), scale=(0.55, 0.55), text_id=f"@T_CPl{n}_00", mat=(*MINIMAP_TEXT["mat"][:3], color))
       for n, color in PLAYER_COLORS.items()),
+    # Uitslag van een minigame, midden in beeld : titel, vier regels en wat je daarna kunt doen (partner_ui.cpp, UpdateResult).
+    *(dict(MINIMAP_TEXT, file="blyt/MainScreen3D_00.bflyt", new=f"T_CoopMg{n}_00", parent="RootPane", pos=(0.0, y),
+           size=(960.0, 36.0), scale=(k, k), chars=40, text_id=f"@T_CMg{n}_00")
+      for n, y, k in ((0, 190.0, 1.2), (1, 140.0, 0.9), (2, 106.0, 0.9), (3, 72.0, 0.9), (4, 38.0, 0.9), (5, -6.0, 0.6))),
 ]
 
 

@@ -252,6 +252,15 @@ class WhitelistGeneration(unittest.TestCase):
                 bsf.main(tsv, os.path.join(d, "x.bin"))
 
 
+class Fountains(unittest.TestCase):
+    def test_fountains_are_progress(self):
+        """Een keer betalen : de fonteinen zelf zijn van iedereen, wat de feeen al zeiden niet."""
+        for i in range(1, 6):
+            self.assertEqual(bsf.group_of(row(f"RevivalGreatFairy{i}")), 1)
+        for name in ("GreatFairy1_Talk", "GreatFairy1_AllRevival", "IsOtherFairyRevivalForGreatFairy1", "RevivalGreatFairy10"):
+            self.assertEqual(bsf.group_of(row(name)), 0, name)
+
+
 class QuestSteps(unittest.TestCase):
     """Groep 5 : welke queststappen gaan naar de ander (build_sync_flags.quest_step_shared)."""
 
@@ -274,16 +283,17 @@ class QuestSteps(unittest.TestCase):
             self.assertFalse(self._step(quest, quest + "_Finish"), quest)
         self.assertTrue(self._step("isso_treasure_mini", "isso_treasure_mini_Finish"))
         self.assertFalse(self._step("GanonQuest", "GanonQuest_Finished"))
+        self.assertFalse(self._step("Get_MasterSword", "Get_MasterSword_Finish"))
 
 
 @unittest.skipUnless(os.path.isfile(os.path.join(GAMEDATA, "quest-steps.tsv")), "quest-steps.tsv niet in build/")
 class RelicSteps(unittest.TestCase):
     def test_plugin_holds_every_shared_middle_step(self):
-        """flags.cpp houdt alle gedeelde tussenstappen van Medoh, Rudania en Naboris tegen, en geen begin of einde."""
+        """flags.cpp houdt alle gedeelde tussenstappen van de vier Beesten tegen, en geen begin of einde."""
         with open(os.path.join(GAMEDATA, "flags.tsv"), encoding="utf-8") as source:
             rows = {r["name"]: r for r in csv.DictReader(source, delimiter="\t")}
         steps = bsf.load_quest_steps(os.path.join(GAMEDATA, "quest-steps.tsv"), rows)
-        want = {n for n in steps if re.match(r"(Wind|Fire|Electric)_Relic_", n) and not n.endswith(("_Activated", "_Finished"))}
+        want = {n for n in steps if re.match(r"(Wind|Water|Fire|Electric)_Relic_", n) and not n.endswith(("_Activated", "_Finished"))}
         with open(os.path.join(os.path.dirname(INC), "flags.cpp"), encoding="utf-8") as source:
             table = re.search(r"RelicSteps\[\] = \{(.*?)\n        \};", source.read(), re.S)[1]
         self.assertEqual(set(re.findall(r'Crc32\("(\w+)"\)', table)), want)

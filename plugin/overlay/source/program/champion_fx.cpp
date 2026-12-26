@@ -21,11 +21,8 @@ namespace coop::champion_fx {
         constexpr std::uintptr_t FadeSound = 0x56cc8c;
         constexpr std::uintptr_t PlacePair = 0x159f8a8; /* zo zet de chemie van het spel haar ontploffing neer (main+0x1181950) */
         constexpr std::uintptr_t PlayerShieldHandle = 0x2360;
-        constexpr const char* Names[Count] = { nullptr, "Kago_Wind", "Kago_Lightning" };
-        constexpr const char* ShieldNames[] = { nullptr, "Kago_ShieldCount_01", "Kago_ShieldCount_02", "Kago_ShieldCount_03" };
         std::atomic<std::uintptr_t> s_LocalUser { 0 };
         std::atomic<std::uintptr_t> s_LocalShieldHandle { 0 };
-        std::atomic<std::uint64_t> s_RemoteShield { 0 };
 
         struct Running {
             std::atomic<std::uintptr_t> m_Effect { 0 };
@@ -36,6 +33,8 @@ namespace coop::champion_fx {
 
         /* Elk effect van de eigen Link een keer in het log : zo zien we welke er voor de pop nog missen. */
         void NoteLocal(const char* name, const Handle& handle) {
+            if (std::strcmp(name, ChargeFlash) == 0)
+                g_LocalFlash.store(true, std::memory_order_relaxed);
             for (int i = 0; i < WatchedCount; i++)
                 if (std::strcmp(name, Watched[i]) == 0) {
                     s_Running[i].m_Id.store(handle.m_Id, std::memory_order_relaxed);
@@ -57,10 +56,6 @@ namespace coop::champion_fx {
                     return;
             }
         }
-
-        std::uintptr_t s_ShieldUser = 0;
-        Handle s_ShieldHandle;
-        unsigned s_AppliedCharges = 0;
 
 #ifdef COOP_TEST_KIT
         struct Redirected {
@@ -109,29 +104,6 @@ namespace coop::champion_fx {
                 return Orig(handle);
             }
         };
-
-        void UpdateShield(std::uintptr_t user) {
-            if (user != s_ShieldUser) {
-                ForgetPuppet();
-                s_ShieldUser = user;
-            }
-            const auto message = s_RemoteShield.load(std::memory_order_relaxed);
-            const auto age = coop::clock::NowMs() - (message >> 2);
-            const unsigned charges = age <= MaxAgeMs ? message & MaxShieldCharges : 0;
-            if (charges == s_AppliedCharges)
-                return;
-            if (Alive(s_ShieldHandle)) {
-                Fade(s_ShieldHandle);
-                Logging.Log("[botw-coop] Kampioen : schild van Daruk weggehaald voor de partner");
-            }
-            s_ShieldHandle = {};
-            s_AppliedCharges = charges;
-            if (charges != 0 && user != 0) {
-                CreateEffectHook::Orig(user, ShieldNames[charges], &s_ShieldHandle);
-                if (s_ShieldHandle.m_Effect != 0)
-                    Logging.Log("[botw-coop] Kampioen : schild van Daruk getoond voor de partner (%u)", charges);
-            }
-        }
     }
 
     namespace {
@@ -218,38 +190,6 @@ namespace coop::champion_fx {
             }
         }
         s_LocalShieldHandle.store(user != 0 ? actor + PlayerShieldHandle : 0, std::memory_order_relaxed);
-    }
-
-    void PlayPending(std::uintptr_t puppet) {
-        const auto user = EffectUser(puppet);
-        UpdateShield(user);
-        for (unsigned effect = Wind; effect < Count; effect++) {
-            const auto received = g_Remote[effect].exchange(0, std::memory_order_relaxed);
-            if (received == 0 || coop::clock::NowMs() - received > MaxAgeMs)
-                continue;
-            if (user != 0) {
-                Handle handle;
-                CreateEffectHook::Orig(user, Names[effect], &handle);
-                if (handle.m_Effect != 0)
-                    Logging.Log("[botw-coop] Kampioen : %s getoond voor de partner", Names[effect]);
-            }
-        }
-    }
-
-    void ReceiveShield(unsigned charges) {
-        s_RemoteShield.store((coop::clock::NowMs() << 2) | charges, std::memory_order_relaxed);
-    }
-
-    void ForgetPuppet() {
-        s_ShieldUser = 0;
-        s_ShieldHandle = {};
-        s_AppliedCharges = 0;
-    }
-
-    void ClearRemote() {
-        s_RemoteShield.store(0, std::memory_order_relaxed);
-        for (auto& effect : g_Remote)
-            effect.store(0, std::memory_order_relaxed);
     }
 
 #ifdef COOP_TEST_CHAMPION_FX

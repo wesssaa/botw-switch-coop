@@ -3,11 +3,13 @@
 #include "champion_fx.hpp"
 #include "clock.hpp"
 #include "game.hpp"
+#include "shock.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 namespace coop::puppet_look {
@@ -51,9 +53,39 @@ namespace coop::puppet_look {
         Handle s_TrailHandle;
         std::uint64_t s_TrailMs = 0;
         bool s_WasInWater = false;
+        float s_LastY = 0.0f, s_Drop = 0.0f;           /* snelste daling van zojuist, m per 1/30 s */
+        std::uint64_t s_YMs = 0, s_DropMs = 0;
+        constexpr std::uint64_t DropKeepMs = 400;      /* zijn stand "zwemt" komt soms iets na zijn plek */
+
+        void FollowDrop(std::uintptr_t actor, std::uint64_t now) {
+            float at[12];
+            coop::game::GetActorMtx(actor, at);
+            const float y = at[7];
+            const std::uint64_t past = now - s_YMs;
+            if (past == 0)
+                return;
+            /* Een sprong van meer dan 5 m is een teleport, geen val. */
+            const float drop = s_YMs == 0 || past > 500 || std::fabs(y - s_LastY) > 5.0f ? 0.0f : (y - s_LastY) * 1000.0f / 30.0f / static_cast<float>(past);
+            if (drop < s_Drop || now - s_DropMs > DropKeepMs) {
+                s_Drop = drop;
+                s_DropMs = now;
+            }
+            s_LastY = y;
+            s_YMs = now;
+        }
         std::atomic<std::uint64_t> s_Until[FxCount] = {};
         std::uint64_t s_StartedMs[FxCount] = {};
         Handle s_Running[FxCount];
+        std::atomic<unsigned> s_ShockCode { 0 };
+        std::atomic<std::uint64_t> s_ShockMs { 0 };
+        constexpr std::uint64_t ShockFreshMs = 500; /* was de pop er even niet, dan geen schokgolf achteraf */
+        std::atomic<bool> s_Flash { false };
+
+        /* Het logboek maakt van Japanse tekens vraagtekens : de spatten krijgen daar een gewone naam. */
+        const char* LogName(const char* key) {
+            return std::strcmp(key, SplashFor(-1.0f)) == 0 ? "spat groot"
+                : std::strcmp(key, SplashFor(-0.1f)) == 0 ? "spat middel" : key;
+        }
 
         /* Elke sleutel een keer in het log, met of het spel er echt iets voor maakte. */
         void NoteMade(const char* key, bool made) {
@@ -61,7 +93,7 @@ namespace coop::puppet_look {
             for (const char*& k : s_Known) {
                 if (k == nullptr) {
                     k = key;
-                    Logging.Log("[botw-coop] pop : effect \"%s\" %s", key, made ? "gemaakt" : "NIET gemaakt");
+                    Logging.Log("[botw-coop] pop : effect \"%s\" %s", LogName(key), made ? "gemaakt" : "NIET gemaakt");
                     return;
                 }
                 if (std::strcmp(k, key) == 0)
@@ -91,6 +123,12 @@ namespace coop::puppet_look {
             s_Until[fx].store(coop::clock::NowMs() + static_cast<std::uint64_t>(holdMs), std::memory_order_relaxed);
     }
 
+    void ReceiveFlash() { s_Flash.store(true, std::memory_order_relaxed); }
+    void ReceiveShock(unsigned code) {
+        s_ShockMs.store(coop::clock::NowMs(), std::memory_order_relaxed);
+        s_ShockCode.store(code, std::memory_order_release);
+    }
+
     void OnFrame(std::uintptr_t actor, std::uint32_t id, const char* sequence, bool played, std::uint8_t state) {
         if (sequence == nullptr)
             return;
@@ -103,16 +141,19 @@ namespace coop::puppet_look {
             s_Trail = nullptr;
             s_TrailHandle = {};
             s_WasInWater = InWater(state);
+            s_YMs = s_DropMs = 0;
+            s_Drop = 0.0f;
             for (int i = 0; i < FxCount; i++) {
                 s_Running[i] = {};
                 s_StartedMs[i] = 0;
             }
         }
         const std::uint64_t now = coop::clock::NowMs();
+        FollowDrop(actor, now);
         const auto user = coop::champion_fx::EffectUser(actor);
         const bool changed = std::strcmp(sequence, s_Before) != 0;
         /* Dezelfde beweging opnieuw is een nieuwe klap of slag ; bevroren blijven is dat niet. */
-        const bool begins = changed || (played && std::strcmp(sequence, "Frozen") != 0);
+        const bool begins = changed || (played && std::strcmp(sequence, "Frozen") != 0 && std::strcmp(sequence, "SneakFrozen") != 0);
         s_Before = sequence;
 
         if (const char* const face = FaceFor(sequence); s_Face.m_Name == nullptr || std::strcmp(face, s_Face.m_Name) != 0 || (played && Once(face)))
@@ -137,8 +178,8 @@ namespace coop::puppet_look {
         }
         if (const bool water = InWater(state); water != s_WasInWater) {
             Handle once;
-            if (water)
-                Start(user, "ReactionWater_In", once);
+            if (const char* const splash = water ? SplashFor(s_Drop) : nullptr; splash != nullptr)
+                Start(user, splash, once);
             s_WasInWater = water;
         }
 
@@ -149,6 +190,17 @@ namespace coop::puppet_look {
         }
         if (s_Trail != nullptr)
             Keep(user, s_Trail, s_TrailHandle, s_TrailMs, now);
+
+        if (const unsigned code = s_ShockCode.exchange(0, std::memory_order_acquire);
+            code != 0 && coop::clock::NowMs() - s_ShockMs.load(std::memory_order_relaxed) < ShockFreshMs) {
+            float at[12];
+            coop::game::GetActorMtx(actor, at);
+            coop::shock::Show(at, code);
+        }
+        if (s_Flash.exchange(false, std::memory_order_relaxed)) {
+            Handle once;
+            Start(user, coop::champion_fx::ChargeFlash, once);
+        }
 
         for (int i = 0; i < FxCount; i++) {
             if (now < s_Until[i].load(std::memory_order_relaxed))

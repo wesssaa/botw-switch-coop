@@ -31,6 +31,7 @@ namespace coop::rune_share {
         std::uint32_t m_Hash = 0;
         std::uint32_t m_TimeMs = 0;
         float m_Mtx[12] = {};
+        int m_From = 0;                    /* bij ontvangst : wie het vasthoudt */
     };
 
     struct Impulse {
@@ -91,8 +92,10 @@ namespace coop::rune_share {
     void OnFrame();
     /* Speldraad, elk beeld dat de pop getekend wordt : straal van zijn Slate naar het voorwerp. */
     void OnFramePuppet(const float puppetMtx[12]);
+    /* Hetzelfde voor elke pop : pop 0 is de maat, from zijn verbindingsnummer, slate de stand van zijn Slate (nullptr : onbekend). */
+    void ShowBeam(int pop, int from, const float puppetMtx[12], const float* slate);
     /* Hoe steil de partner zijn Magnesis-voorwerp omhoog houdt (sinus, omlaag negatief) ; 0 als hij niets vasthoudt. Speldraad. */
-    float RemoteHeldRise();
+    float RemoteHeldRise(int pop = 0);
 
     /* De gewone volgregels blijven van dit voorwerp af (wij of de partner zijn ermee bezig). Speldraad. */
     bool Owns(std::uint32_t hashId);

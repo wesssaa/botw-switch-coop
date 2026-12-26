@@ -7,6 +7,8 @@
 #include "enemy_presence.hpp"
 #include "log_budget.hpp"
 #include "night_rules.hpp"
+#include "players.hpp"
+#include "player_rows.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -291,6 +293,11 @@ namespace coop::night_enemies {
 
         /* Staat de eigenaar zelf ver van deze vijand ? Plek onbekend : nee, dan gaat de kopie weg zoals altijd. */
         bool OwnerLeftIt(const Mob& m) {
+            if (coop::players::Many()) {
+                float at[3];
+                return coop::players::PosIn(rules::OwnerOf(m.m_Number), coop::game::ReadLoadedStage().m_Key, coop::clock::NowMs(), at)
+                    && rules::OwnerLeftIt(Distance(m.m_Pos, at));
+            }
             coop::session::Sample prev, last;
             std::uint64_t updates = 0;
             if (!coop::session::g_Remote.Snapshot(prev, last, updates))
@@ -387,7 +394,7 @@ namespace coop::night_enemies {
         }
 
         void Scan() {
-            coop::game::ForEachListedActor(OnActor, nullptr);
+            coop::game::ForEachNamedActor(coop::game::IsEnemyName, OnActor, nullptr);
             for (Mob& m : s_Mobs) {
                 if ((!HasActor(m) && m.m_Role != Role::Leaving) || s_NowUs - m.m_SeenUs < (m.m_Role == Role::Copy && m.m_LastLife < 0 ? FreshUs : VanishUs))
                     continue;
@@ -546,6 +553,13 @@ namespace coop::night_enemies {
             if (coop::session::g_Remote.Snapshot(prev, last, updates)) {
                 const float partner[3] = { last.m_Mtx[3], last.m_Mtx[7], last.m_Mtx[11] };
                 nearest = std::fmin(nearest, Distance(pos, partner));
+            }
+            if (coop::players::Many()) {
+                const auto stage = coop::game::ReadLoadedStage();
+                coop::players::Spot spot;
+                for (int i = 0; i < coop::players::Max; i++)
+                    if (coop::players::g_Table.SpotAt(i, stage.m_Key, coop::clock::NowMs(), spot))
+                        nearest = std::fmin(nearest, Distance(pos, spot.m_Pos));
             }
             return rules::Weigh(name, fighting, nearest);
         }
@@ -780,7 +794,7 @@ namespace coop::night_enemies {
         }
 
         void UpdateScope(const coop::game::LoadedStage& stage) {
-            auto peer = coop::session::g_Remote.ScopeInStage(stage);
+            auto peer = coop::players::WorldScope(stage);
             if (peer.m_PeerTrack != 0)
                 s_ScopeOkUs = s_NowUs;
             else if (s_Scope.m_PeerTrack != 0 && stage.m_Revision == s_StageRevision && coop::session::g_Remote.IsActive()
@@ -792,8 +806,12 @@ namespace coop::night_enemies {
             }
             /* Tijdens het laden is er geen stand van de partner : pas daarna vergelijken. */
             if (stage.m_Revision != 0 && peer.m_PeerTrack != s_KnownTrack) {
+                /* Met meer spelers kan de maat wisselen terwijl iedereen er nog is : dan blijft alles staan, en wie echt weg is
+                   valt vanzelf stil (SilenceUs). */
+                const bool swapped = s_KnownTrack != 0 && peer.m_PeerTrack != 0 && coop::players::Many();
                 s_KnownTrack = peer.m_PeerTrack;
-                OnPartnerChange();
+                if (!swapped)
+                    OnPartnerChange();
             }
             s_Scope = peer;
         }
@@ -942,9 +960,11 @@ namespace coop::night_enemies {
         if (s_Scope.m_PeerTrack == 0 || localId <= 0 || localId > 255)
             return;
         const int partnerId = coop::session::g_Remote.Id();
-        UpdateRemotes(bonesGone, rules::WeWaitAndPair(localId, partnerId)); /* eerst koppelen, dan pas de rest zelf melden */
+        /* Met meer spelers op volgorde van nummer : de eerste meldt, de tweede koppelt en meldt de rest, dan de derde. */
+        const int before = coop::players::Many() ? coop::players::Before(localId) : rules::WeWaitAndPair(localId, partnerId);
+        UpdateRemotes(bonesGone, before != 0); /* eerst koppelen, dan pas de rest zelf melden */
         SendFarewells();
-        AnnounceOwn(rules::AnnounceWaitUs(localId, partnerId));
+        AnnounceOwn(before > 1 ? before * rules::PairWindowUs : rules::AnnounceWaitUs(before, 0));
     }
 
     bool Number(coop::game::ActorInfo& info) {

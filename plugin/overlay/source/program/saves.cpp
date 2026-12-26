@@ -2,6 +2,7 @@
 
 #include "clock.hpp"
 #include "dynsym.hpp"
+#include "minigame_save_rules.hpp"
 #include "sha256.hpp"
 
 #include "lib.hpp"
@@ -63,8 +64,13 @@ namespace coop::saves {
 
         bool Seed();
 
-        /* nullptr bloque l'opération quand le chemin coop ne peut pas être utilisé. */
-        const char* Map(const char* path, char* buf, std::size_t cap) {
+        /* Tijdens een minigame : save:/coop alleen lezen, schrijven gaat naar save:/coop-mini (minigame_save_rules.hpp). */
+        std::atomic<bool> s_ReadOnly { false };
+        void MakeMiniFolders(const char* path);
+
+        /* nullptr bloque l'opération quand le chemin coop ne peut pas être utilisé. write : een schrijfactie. mini : of die naar
+           save:/coop-mini gaat ; dan mag er niets mislukken, want op een fout bij het opslaan kan het spel stoppen. */
+        const char* Map(const char* path, char* buf, std::size_t cap, bool write = false, bool* mini = nullptr) {
             if (!IsSavePath(path))
                 return path;
             const char* rest = path + 5;
@@ -90,6 +96,16 @@ namespace coop::saves {
             }
             if (s_State.load(std::memory_order_acquire) != 1)
                 return nullptr;
+            if (write && s_ReadOnly.load(std::memory_order_acquire)) {
+                if (!minigame_save::MiniPath(rest, buf, cap))
+                    return nullptr;
+                static std::atomic<int> s_Logs { 0 };
+                if (s_Logs.fetch_add(1, std::memory_order_relaxed) < 20)
+                    Logging.Log("[botw-coop] minigame : schrijven naar %s gaat naar %s", path, buf);
+                MakeMiniFolders(buf);
+                *mini = true;
+                return buf;
+            }
             if (std::strncmp(rest, "coop", 4) == 0 && (rest[4] == '/' || rest[4] == '\0'))
                 return path;
             const int n = std::snprintf(buf, cap, "save:/coop/%s", rest);
@@ -140,6 +156,14 @@ namespace coop::saves {
         /* Kenmerk van de teruggezette Koroks en van de oude resten (saves.hpp, KorokMark), onder hetzelfde slot. */
         constexpr const char* MarkNames[] = { " korok ", " resten " };
         std::uint32_t s_KorokMark[2] = {}, s_SnapKorokMark[2] = {}, s_KorokLoad = 0;
+        /* Kenmerk van de co-op-wereld (saves.hpp, WorldMark). */
+        struct World {
+            std::uint64_t m_Id = 0;
+            world_rules::Progress m_Progress;
+        };
+        World s_World, s_SnapWorld;
+        Money s_Money, s_SnapMoney, s_LoadedMoney;
+        std::uint32_t s_WorldLoad = 0;
         std::uint64_t s_Owed[MaxOwed] = {}, s_SnapOwed[MaxOwed] = {};   /* 0 : leeg */
         std::atomic<std::uint64_t> s_BusySinceUs { 0 };  /* 0 : aucune sauvegarde en cours */
 
@@ -170,9 +194,11 @@ namespace coop::saves {
         /* SaveMgr, demandes de sauvegarde 1.9.0 (main+0x1152054 et +0x11520d4, desassemblees) :
            bool f(SaveMgr* this, int dossier) ; 0 si le gestionnaire est occupe (+0x38 non nul), sinon +0x38 = 2,
            dossier en +0x148 et commande 2 au fil SaveMgrThread. */
-        constexpr std::uintptr_t SaveRequestA = 0x1152054, SaveRequestB = 0x11520d4;
+        constexpr std::uintptr_t SaveRequestA = 0x1152054, SaveRequestB = 0x11520d4, SaveBlocked = 0xd4d09c;
 
         void BeginSave() {
+            if (s_ReadOnly.load(std::memory_order_acquire))
+                return; /* gaat naar save:/coop-mini : er wordt geen punt vastgelegd */
             {
                 MarkerLock lock;
                 s_SnapCount = s_MarkerCount;
@@ -180,6 +206,8 @@ namespace coop::saves {
                     s_SnapMarkers[i] = s_Markers[i];
                 std::memcpy(s_SnapKorokMark, s_KorokMark, sizeof(s_KorokMark));
                 std::memcpy(s_SnapOwed, s_Owed, sizeof(s_Owed));
+                s_SnapWorld = s_World;
+                s_SnapMoney = s_Money;
             }
             s_SnapValid.store(true, std::memory_order_release);
             s_BusySinceUs.store(coop::clock::NowUs() | 1, std::memory_order_release);
@@ -231,12 +259,19 @@ namespace coop::saves {
             return digits > 0 && std::strcmp(p, "/game_data.sav") == 0 ? slot : -1;
         }
 
+        void PrepareMiniFile(const char* path);
+
         HOOK_DEFINE_TRAMPOLINE(OpenFileHook) {
             static std::uint32_t Callback(FileHandle* out, const char* path, int mode) {
                 char buf[0x320];
-                const char* mapped = Map(path, buf, sizeof(buf));
+                bool mini = false;
+                const char* mapped = Map(path, buf, sizeof(buf), (mode & (OpenMode_Write | OpenMode_Append)) != 0, &mini);
                 if (!mapped)
                     return SaveUnavailable;
+                if (mini) {
+                    PrepareMiniFile(mapped);
+                    mode |= OpenMode_Append;    /* hij begint leeg */
+                }
                 const auto result = Orig(out, mapped, mode);
                 const int slot = result == 0 ? GameDataSlot(mapped) : -1;
                 if (slot >= 0 && (mode & OpenMode_Write)) {
@@ -305,15 +340,19 @@ namespace coop::saves {
         HOOK_DEFINE_TRAMPOLINE(CreateFileHook) {
             static std::uint32_t Callback(const char* path, std::int64_t size) {
                 char buf[0x320];
-                const char* mapped = Map(path, buf, sizeof(buf));
-                return mapped ? Orig(mapped, size) : SaveUnavailable;
+                bool mini = false;
+                const char* mapped = Map(path, buf, sizeof(buf), true, &mini);
+                const std::uint32_t result = mapped ? Orig(mapped, size) : SaveUnavailable;
+                return mini ? 0 : result;
             }
         };
         HOOK_DEFINE_TRAMPOLINE(DeleteFileHook) {
             static std::uint32_t Callback(const char* path) {
                 char buf[0x320];
-                const char* mapped = Map(path, buf, sizeof(buf));
-                return mapped ? Orig(mapped) : SaveUnavailable;
+                bool mini = false;
+                const char* mapped = Map(path, buf, sizeof(buf), true, &mini);
+                const std::uint32_t result = mapped ? Orig(mapped) : SaveUnavailable;
+                return mini ? 0 : result;
             }
         };
         HOOK_DEFINE_TRAMPOLINE(GetEntryTypeHook) {
@@ -333,25 +372,65 @@ namespace coop::saves {
         HOOK_DEFINE_TRAMPOLINE(CreateDirectoryHook) {
             static std::uint32_t Callback(const char* path) {
                 char buf[0x320];
-                const char* mapped = Map(path, buf, sizeof(buf));
-                return mapped ? Orig(mapped) : SaveUnavailable;
+                bool mini = false;
+                const char* mapped = Map(path, buf, sizeof(buf), true, &mini);
+                const std::uint32_t result = mapped ? Orig(mapped) : SaveUnavailable;
+                return mini ? 0 : result;
             }
         };
         HOOK_DEFINE_TRAMPOLINE(DeleteDirectoryRecursivelyHook) {
             static std::uint32_t Callback(const char* path) {
                 char buf[0x320];
-                const char* mapped = Map(path, buf, sizeof(buf));
-                return mapped ? Orig(mapped) : SaveUnavailable;
+                bool mini = false;
+                const char* mapped = Map(path, buf, sizeof(buf), true, &mini);
+                const std::uint32_t result = mapped ? Orig(mapped) : SaveUnavailable;
+                return mini ? 0 : result;
             }
         };
         HOOK_DEFINE_TRAMPOLINE(RenameFileHook) {
             static std::uint32_t Callback(const char* from, const char* to) {
                 char a[0x320], b[0x320];
-                const char* source = Map(from, a, sizeof(a));
-                const char* target = Map(to, b, sizeof(b));
-                return source && target ? Orig(source, target) : SaveUnavailable;
+                bool mini = false;
+                const char* source = Map(from, a, sizeof(a), true, &mini);
+                const char* target = Map(to, b, sizeof(b), true, &mini);
+                const std::uint32_t result = source && target ? Orig(source, target) : SaveUnavailable;
+                return mini ? 0 : result;
             }
         };
+
+        /* Het spel mag niet opslaan (uking::SaveSystem::isSaveBlocked, main+0xd4d09c) : automatisch, in het menu en in de wereld. */
+        HOOK_DEFINE_TRAMPOLINE(SaveBlockedHook) {
+            static bool Callback(std::uintptr_t system, bool camera) {
+                return s_ReadOnly.load(std::memory_order_acquire) || Orig(system, camera);
+            }
+        };
+
+        void MakeMiniFolders(const char* path) {
+            char part[0x320];
+            const std::size_t root = std::strlen(minigame_save::MiniRoot);
+            for (std::size_t i = root; path[i] != '\0' && i < sizeof(part); i++)
+                if (path[i] == '/') {
+                    std::memcpy(part, path, i);
+                    part[i] = '\0';
+                    CreateDirectoryHook::Orig(part); /* bestaat hij al : ook goed */
+                }
+        }
+
+        void PrepareMiniFile(const char* path) {
+            int type = -1;
+            if (GetEntryTypeHook::Orig(&type, path) != 0)
+                CreateFileHook::Orig(path, 0);
+        }
+
+        /* Speldraad of het eerste openen van een save, nooit tijdens een opslag : het vastleggen geldt voor alles wat open stond. */
+        bool RemoveMini() {
+            int type = -1;
+            if (GetEntryTypeHook::Orig(&type, minigame_save::MiniRoot) != 0)
+                return true;
+            const bool ok = DeleteDirectoryRecursivelyHook::Orig(minigame_save::MiniRoot) == 0 && s_Commit("save") == 0;
+            Logging.Log("[botw-coop] minigame : %s %s", minigame_save::MiniRoot, ok ? "leeggemaakt" : "leegmaken MISLUKT");
+            return ok;
+        }
 
         /* ---- Premiere copie (appels directs aux fonctions d'origine, sans redirection) ---- */
 
@@ -407,8 +486,7 @@ namespace coop::saves {
                     break;
                 for (std::int64_t i = 0; ok && i < n; i++) {
                     const DirectoryEntry& e = entries[depth][i];
-                    if (depth == 0 && (std::strcmp(e.m_Name, "coop") == 0 || std::strncmp(e.m_Name, "coop_", 5) == 0
-                        || std::strcmp(e.m_Name, "seeded") == 0))
+                    if (depth == 0 && minigame_save::SkipSeed(e.m_Name))
                         continue;
                     char src[0x320], dst[0x320];
                     const int ns = std::snprintf(src, sizeof(src), "%s/%s", from, e.m_Name);
@@ -524,7 +602,7 @@ namespace coop::saves {
                 s_RevisionMax = std::strtoull(buf, nullptr, 10);
         }
 
-        char s_AnnexBuf[64 + MaxMarkers * 128];
+        char s_AnnexBuf[512 + MaxOwed * 17 + MaxMarkers * 128];
 
         void WriteAnnex(int slot) {
             s_PendingRevision = 0;
@@ -538,11 +616,18 @@ namespace coop::saves {
                 MarkerLock lock;
                 const bool snap = s_SnapValid.load(std::memory_order_acquire);
                 /* Kenmerk en wachtende beloningen staan achter de revisie : daar leest een oudere versie overheen. */
-                char extra[64 + MaxOwed * 17] = {};
+                static char extra[176 + MaxOwed * 17];
+                extra[0] = '\0';
                 int used = 0;
                 for (int i = 0; i < 2; i++)
                     if (const auto mark = snap ? s_SnapKorokMark[i] : s_KorokMark[i]; mark != 0)
                         used += std::snprintf(extra + used, sizeof(extra) - used, "%s%08x", MarkNames[i], static_cast<unsigned>(mark));
+                if (const World& world = snap ? s_SnapWorld : s_World; world.m_Id != 0)
+                    used += std::snprintf(extra + used, sizeof(extra) - used, " wereld %016lx %x %x", static_cast<unsigned long>(world.m_Id),
+                        static_cast<unsigned>(world.m_Progress.m_Real), static_cast<unsigned>(world.m_Progress.m_Flags));
+                if (const Money& money = snap ? s_SnapMoney : s_Money; money.m_World != 0)
+                    used += std::snprintf(extra + used, sizeof(extra) - used, " geld %016lx %d %d", static_cast<unsigned long>(money.m_World),
+                        static_cast<int>(money.m_Net), static_cast<int>(money.m_Money));
                 for (bool first = true; const std::uint64_t key : snap ? s_SnapOwed : s_Owed) {
                     if (key == 0)
                         continue;
@@ -576,6 +661,9 @@ namespace coop::saves {
                 std::memset(s_KorokMark, 0, sizeof(s_KorokMark)); /* zonder leesbare bijlage : niet teruggezet */
                 std::memset(s_Owed, 0, sizeof(s_Owed));
                 s_KorokLoad++;
+                s_Money = s_LoadedMoney = {};
+                s_World = {}; /* zonder leesbare bijlage : hoort bij geen enkele wereld, dan vraagt de server het */
+                s_WorldLoad++;
             }
             LoadRevisionMax();
             char path[64];
@@ -591,7 +679,10 @@ namespace coop::saves {
             int index = 0;
             unsigned long revision = 0;
             unsigned marks[2] = {};
-            std::uint64_t owed[MaxOwed] = {};
+            World world;
+            Money money;
+            static std::uint64_t owed[MaxOwed];
+            std::memset(owed, 0, sizeof(owed));
             static Marker parsed[MaxMarkers];
             int count = 0;
             bool ok = true;
@@ -609,6 +700,24 @@ namespace coop::saves {
                     for (int i = 0; i < 2; i++)
                         if (const char* mark = std::strstr(line, MarkNames[i]))
                             std::sscanf(mark + std::strlen(MarkNames[i]), "%8x", &marks[i]);
+                    if (const char* mark = std::strstr(line, " wereld ")) {
+                        const char* rest = nullptr;
+                        unsigned real = 0, flags = 0;
+                        if (world_rules::ReadId(mark + 8, world.m_Id, &rest) && std::sscanf(rest, " %8x %8x", &real, &flags) == 2)
+                            world.m_Progress = { static_cast<int>(real), static_cast<int>(flags) };
+                        else
+                            world.m_Id = 0;
+                    }
+                    if (const char* mark = std::strstr(line, " geld ")) {
+                        const char* rest = nullptr;
+                        int net = 0, amount = 0;
+                        if (world_rules::ReadId(mark + 6, money.m_World, &rest) && std::sscanf(rest, " %d %d", &net, &amount) == 2) {
+                            money.m_Net = net;
+                            money.m_Money = amount;
+                        } else {
+                            money.m_World = 0;
+                        }
+                    }
                     if (const char* list = std::strstr(line, " quest ")) {
                         list += 7;
                         for (std::uint64_t& key : owed) {
@@ -671,6 +780,9 @@ namespace coop::saves {
                 s_KorokMark[1] = marks[1];
                 std::memcpy(s_Owed, owed, sizeof(s_Owed));
                 s_KorokLoad++;
+                s_World = world;
+                s_Money = s_LoadedMoney = money;
+                s_WorldLoad++;
             }
             PublishReport(true, revision, "point charge");
         }
@@ -678,7 +790,7 @@ namespace coop::saves {
         /* Solde des marqueurs (docs/TRANSACTIONS_OBJETS.md) : un marqueur present dans l'annexe de tous les points existants
            ne peut plus etre contredit par un chargement ; le relais solde alors ce cote (TXS) et le marqueur peut quitter les
            sauvegardes suivantes (TXZ). Un point sans annexe lisible bloque tout solde. Fil SaveMgrThread. */
-        char s_ScanBuf[64 + MaxMarkers * 128];
+        char s_ScanBuf[sizeof(s_AnnexBuf)];
 
         void FindUniversalMarkers() {
             static Marker current[MaxMarkers];
@@ -739,6 +851,7 @@ namespace coop::saves {
             if (marker == 0 && type == 1) {
                 Logging.Log("[botw-coop] savegames : coop-kopie al gemaakt, omleiding naar save:/coop/");
                 EnsureProfile(true);
+                RemoveMini(); /* achtergebleven na een crash ; save:/coop zelf is dan nog die van voor de minigame */
                 return true;
             }
             if (marker != PathNotFound)
@@ -827,12 +940,21 @@ namespace coop::saves {
         /* Demandes de sauvegarde (1.9.0, Install n'est appele que pour cette version). */
         SaveRequestHookA::InstallAtOffset(SaveRequestA);
         SaveRequestHookB::InstallAtOffset(SaveRequestB);
-        Logging.Log("[botw-coop] savegames : 13 hooks geplaatst, coop-kopie bij het eerste openen van een savegame");
+        SaveBlockedHook::InstallAtOffset(SaveBlocked);
+        Logging.Log("[botw-coop] savegames : 14 hooks geplaatst, coop-kopie bij het eerste openen van een savegame");
 #endif
     }
 
     bool Active() {
         return s_State.load(std::memory_order_acquire) == 1;
+    }
+
+    void SetReadOnly(bool on) {
+        if (on)
+            RemoveMini();
+        s_ReadOnly.store(on, std::memory_order_release);
+        if (!on)
+            RemoveMini();
     }
 
     const char* ProfileId() {
@@ -922,6 +1044,44 @@ namespace coop::saves {
             return false;
         s_KorokMark[kind] = mark;
         return true;
+    }
+
+    std::uint64_t WorldMark(std::uint32_t& load, world_rules::Progress& progress) {
+        MarkerLock lock;
+        load = s_WorldLoad;
+        progress = s_World.m_Progress;
+        return s_World.m_Id;
+    }
+
+    bool SetWorldMark(std::uint64_t world, std::uint32_t load) {
+        MarkerLock lock;
+        if (load != s_WorldLoad)
+            return false;
+        s_World.m_Id = world;
+        return true;
+    }
+
+    void SetWorldProgress(const world_rules::Progress& progress, std::uint32_t load) {
+        MarkerLock lock;
+        if (load == s_WorldLoad)
+            s_World.m_Progress = progress;
+    }
+
+    void NewGame() {
+        MarkerLock lock;
+        s_World = {};
+        s_Money = s_LoadedMoney = {};
+        s_WorldLoad++;
+    }
+
+    void SetMoney(const Money& money) {
+        MarkerLock lock;
+        s_Money = money;
+    }
+
+    Money LoadedMoney() {
+        MarkerLock lock;
+        return s_LoadedMoney;
     }
 
     void SetOwed(const std::uint64_t* keys, int count) {

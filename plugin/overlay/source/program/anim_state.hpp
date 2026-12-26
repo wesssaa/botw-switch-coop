@@ -103,12 +103,14 @@ namespace coop::anim_state {
      */
     enum Hold : std::uint8_t { HoldNone, HoldSword, HoldLsword, HoldSpear, HoldBow, HoldRideAim, HoldRideWhistle, HoldAirAim,
         /* V1.1 : zware slag opladen in het zadel, motor in een slip, schuin glijdend of met gas, boog op het schild, van een helling
-           rollen (de stand blijft dan vallen). Hoogstens nog een erbij. */
-        HoldRideCharge, HoldRideDrift, HoldRideSlide, HoldRideBoost, HoldSurfAim, HoldRoll, HoldCount };
+           rollen (de stand blijft dan vallen). V1.2 : in het zadel klaar om zijn wapen te gooien. De codes zijn nu op. */
+        HoldRideCharge, HoldRideDrift, HoldRideSlide, HoldRideBoost, HoldSurfAim, HoldRoll, HoldRideThrow, HoldCount };
     constexpr std::uint8_t HoldCode = 240;
+    static_assert(HoldCode + HoldCount <= 255);
     std::uint8_t LocalHold();
     /* Soort van het uitgeruste wapen (pvp.cpp leest de tas) : HoldSword, HoldLsword, HoldSpear of HoldNone. */
     inline std::atomic<std::uint8_t> g_LocalMelee { HoldNone };
+    /* Alles hieronder wat Remote heet, bestaat ook per pop van een derde en vierde speler : pop_copy.hpp. */
     inline std::atomic<std::uint8_t> g_RemoteHold { HoldNone };
     inline std::atomic<std::uint8_t> g_RemoteMelee { HoldNone }; /* laatste wapen in zijn hand */
     inline std::atomic<std::uint8_t> g_RemoteHeld { HoldNone };  /* laatste wapen of boog in zijn hand */
@@ -168,7 +170,18 @@ namespace coop::anim_state {
     constexpr std::uint8_t ActRideJump = 140, ActRideReady = 141, ActRideDead = 145, ActBrake = 152, ActTurn = 153, ActStepLand = 154;
     /* Vuur, stroom, nat en adem in de kou op Link zelf : volgorde als champion_fx::Watched. */
     constexpr std::uint8_t ActFxFirst = 187;
-    constexpr std::uint8_t ActLand = 98, ActShock = 69;
+    /* V1.2 : slaan in het zadel (rechts en links), eraf springen met een slag, wapen pakken, wegbergen en gooien. */
+    constexpr std::uint8_t ActRideCut = 28, ActRideCutJump = 29, ActToss = 58, ActEquipOn = 75, ActEquipOff = 76, ActCutLand = 93, ActRideCutLeft = 191;
+    /* Hoe hoog de slag in het zadel is die er direct achteraan komt (puppet_pose.hpp, CutWay ; zes codes). Een aparte code, dus een oudere
+       module toont gewoon de rechte slag. Recht wordt niet gemeld. */
+    constexpr std::uint8_t ActRideAim = 192, ActRideAimLast = 197;
+    /* Teleport van de mod : Link lost op, en is er weer (warp_look.hpp). Geen reeksen ; een oudere module kent ze niet. */
+    constexpr std::uint8_t ActWarpOut = 198, ActWarpIn = 199;
+    /* Codes zonder rij in de tabel, die de pop zelf afhandelt (remote_actor.cpp, PlayAction). 200..239 is de schokgolf (shock.hpp). */
+    constexpr bool IsExtraAction(unsigned code) { return code >= ActRideAim && code <= ActWarpIn; }
+    /* Flits van het opladen (puppet_look.cpp). Boven de codes van een byte, want die zijn op ; een oudere module kent hem niet. */
+    constexpr unsigned ActChargeFlash = 256;
+    constexpr std::uint8_t ActLand = 98, ActShock = 69, ActUnfreeze = 68, ActClimbSlip = 161, ActStair = 168;
     constexpr std::uint8_t ActClimbJump = 47, ActHitUpper = 159, ActHitSneak = 160; /* lichte klap : alleen het bovenlijf, of gehurkt */
     constexpr std::uint8_t ActWallDash = 165, ActGlideOn = 166, ActReload = 169, ActRush = 21, ActRoll = 32; /* paraglider open, nieuwe pijl op de boog */
 

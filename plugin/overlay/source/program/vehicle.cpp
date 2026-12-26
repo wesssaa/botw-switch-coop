@@ -325,26 +325,35 @@ namespace coop::vehicle {
     void OnFrameLocal() {
 #ifdef COOP_REMOTE_PAD
         static int s_Spawned = 0;
+        static bool s_TestRain = false;
+        static const char* s_TestName = LocalName;
+        if (s_TestRain && coop::game::IsWorldReady())
+            coop::game::RequestWeather(2);
         if (const int n = g_TestSpawn.load(std::memory_order_acquire); n != s_Spawned && coop::game::IsWorldReady()) {
             s_Spawned = n;
             coop::game::PlayerState st;
-            if (coop::game::ReadPlayer(st) && st.m_PlayerActor != 0) {
+            if (n % 1000 == 102) {
+                s_TestRain = !s_TestRain;
+                Logging.Log("[botw-coop] test : regen %s", s_TestRain ? "aan" : "uit");
+            } else if (coop::game::ReadPlayer(st) && st.m_PlayerActor != 0) {
                 float m[12];
                 coop::game::GetActorMtx(st.m_PlayerActor, m);
                 const float pos[3] = { m[3] + m[2] * 1.5f, m[7] + 0.5f, m[11] + m[10] * 1.5f };
-                Logging.Log("[botw-coop] test : motor voor Link : %s", coop::game::RequestCreateActorAwake(LocalName, pos) ? "gevraagd" : "geweigerd");
+                s_TestName = n % 1000 == 101 ? "GameRomHorseEpona" : LocalName;
+                Logging.Log("[botw-coop] test : %s voor Link : %s", s_TestName == LocalName ? "motor" : "paard",
+                    coop::game::RequestCreateActorAwake(s_TestName, pos) ? "gevraagd" : "geweigerd");
             }
         }
         static int s_TestLogs = 0;
         if (s_LocalFrames % 30 == 0 && s_TestLogs < 400) {
             coop::game::PlayerState st;
             if (coop::game::IsWorldReady() && coop::game::ReadPlayer(st) && st.m_PlayerActor != 0
-                && coop::game::FindActor(LocalName, st.m_Pos, 6.0f) != 0) {
+                && coop::game::FindActor(s_TestName, st.m_Pos, 6.0f) != 0) {
                 s_TestLogs++;
                 float l[12], b[12];
                 coop::game::GetActorMtx(st.m_PlayerActor, l);
-                coop::game::GetActorMtx(coop::game::FindActor(LocalName, st.m_Pos, 6.0f), b);
-                Logging.Log("[botw-coop] test : anim %d, Link (%.2f %.2f %.2f) voor (%.2f %.2f %.2f), motor (%.2f %.2f %.2f) voor (%.2f %.2f %.2f)",
+                coop::game::GetActorMtx(coop::game::FindActor(s_TestName, st.m_Pos, 6.0f), b);
+                Logging.Log("[botw-coop] test : anim %d, Link (%.2f %.2f %.2f) voor (%.2f %.2f %.2f), rijdier (%.2f %.2f %.2f) voor (%.2f %.2f %.2f)",
                     coop::anim_state::Local(), double(l[3]), double(l[7]), double(l[11]), double(l[2]), double(l[6]), double(l[10]),
                     double(b[3]), double(b[7]), double(b[11]), double(b[2]), double(b[6]), double(b[10]));
             }

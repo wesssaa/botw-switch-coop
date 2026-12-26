@@ -6,6 +6,7 @@
 #include "session.hpp"
 
 #include "blast_rules.hpp"
+#include "players.hpp"
 #include "seqvalue.hpp"
 
 /*
@@ -31,6 +32,7 @@
 namespace coop::bombs {
 
     constexpr int Slots = 2; /* 0 : bombe ronde, 1 : bombe cube */
+    constexpr int CopySlots = Slots * coop::players::Max; /* kopieen : rij van de speler (player_rows.hpp) * Slots + vak */
 
     struct State {
         coop::session::SpatialScope m_Scope;
@@ -45,7 +47,7 @@ namespace coop::bombs {
     /* Ecrit par le fil du jeu, lu par le fil reseau. */
     inline SeqValue<State> g_Local[Slots];
     /* Ecrit par le fil reseau (messages BOMB du partenaire), lu par le fil du jeu. */
-    inline SeqValue<State> g_Remote[Slots];
+    inline SeqValue<State> g_Remote[CopySlots];
 
     constexpr int KindCount = 5;
     /* Nom de l'acteur pour un type (nullptr pour 0 ou un type inconnu). */

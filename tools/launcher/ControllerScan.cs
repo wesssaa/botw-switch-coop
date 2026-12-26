@@ -14,10 +14,25 @@ sealed record PadDevice(string Id, string Name, PadKind Kind)
 {
     public static PadDevice Keyboard => new("0", "", PadKind.Keyboard);
 
+    /// <summary>Hetzelfde toetsenbord, met de muis voor de camera (<see cref="KeyMouse"/>).</summary>
+    public static PadDevice KeyboardMouse => new(KeyMouse.Id, "", PadKind.Keyboard);
+    public bool HasMouse => Id == KeyMouse.Id;
+
+    /// <summary>
+    /// Een gewone controller, voor wie er nog geen heeft: zo kun je de indeling alvast bekijken en aanpassen. Die geldt daarna voor
+    /// de eerste keer dat er een onbekende controller bij komt (<see cref="ControlsMemory.EntryFor"/>). Hier speel je nooit mee.
+    /// </summary>
+    public static PadDevice Plain => new(PlainId, "", PadKind.Other);
+    public const string PlainId = "gewoon";
+    public bool IsPlain => Id == PlainId;
+
     public bool IsKeyboard => Kind == PadKind.Keyboard;
 
     /// <summary>Zit er een bewegingssensor in? Null = niet bekend (niet aangesloten, of niet te openen).</summary>
     public bool? Motion { get; init; }
+
+    /// <summary>Het adres of serienummer als dit een Bluetooth-adres is. Alleen om te zien of twee aansluitingen een controller zijn: nooit bewaren of tonen.</summary>
+    public string Address { get; init; }
 
     /// <summary>Een losse Joy-Con heeft te weinig knoppen voor Zelda.</summary>
     public bool Usable => Kind is not (PadKind.JoyConLeft or PadKind.JoyConRight);
@@ -27,13 +42,61 @@ sealed record PadDevice(string Id, string Name, PadKind Kind)
 
     public static string TypeOf(string id) => id?.IndexOf('-') is int dash and > 0 && !id.Contains('_') ? id[(dash + 1)..] : id;
 
+    /// <summary>
+    /// Merk en model: gelijk voor dezelfde controller met een kabel en met Bluetooth (de id verschilt dan), en voor SDL2 en SDL3.
+    /// Is het model niet bekend, dan de soort uit de id.
+    /// </summary>
+    public string Model => ModelOf(Id);
+
+    public static string ModelOf(string id)
+    {
+        if (TypeOf(id) is not { Length: 36 } t || t[9..13] == "0000" || t[14..18] != "0000")
+            return TypeOf(id);
+        var product = t[19..23];
+        // Xbox geeft Bluetooth een eigen nummer: Series (0b12, 0b13), One S (02ea, 02e0, 02fd, 0b20) en Elite 2 (0b00, 0b05, 0b22).
+        if (t[9..13] == "045e")
+            product = product switch { "130b" => "120b", "e002" or "fd02" or "200b" => "ea02", "050b" or "220b" => "000b", _ => product };
+        return t[9..13] + "-" + product;
+    }
+
     /// <summary>Hoe hij is aangesloten: staat vooraan in de GUID van SDL (3 = USB, 5 = Bluetooth). Leeg = onbekend.</summary>
-    public string Connection => Id.Length > 10 && Id[1] == '-' ? Id[6..10] switch { "0003" => "USB", "0005" => "Bluetooth", _ => "" } : "";
+    public string Connection => ConnectionOf(Id);
+
+    // XInput (een x achteraan) meldt altijd USB, ook draadloos: dan weten we het niet.
+    public static string ConnectionOf(string id) => TypeOf(id) is { Length: 36 } t && t[32..34] != "78" ? t[4..8] switch { "0003" => "USB", "0005" => "Bluetooth", _ => "" } : "";
+
+    /// <summary>Dezelfde controller, nu met kabel in plaats van Bluetooth of andersom?</summary>
+    public bool OtherConnection(string id) => id != Id && Model == ModelOf(id) && Connection.Length > 0 && ConnectionOf(id).Length > 0 && Connection != ConnectionOf(id);
+
+    /// <summary>
+    /// Een controller die even dubbel gemeld wordt, met kabel en met Bluetooth: een keer, de kabel gaat voor. Verschillen de adressen,
+    /// dan zijn het er echt twee. Dat geldt ook als de speler er al meer van dit model in zijn lijst heeft (<paramref name="own"/>).
+    /// </summary>
+    public static List<PadDevice> Merge(IReadOnlyList<PadDevice> found, IReadOnlyList<PadDevice> own)
+    {
+        var left = found.ToList();
+        foreach (var model in found.GroupBy(d => d.Model).Where(g => g.Count() > 1).ToList())
+        {
+            var cables = model.Where(d => d.Connection == "USB").ToList();
+            foreach (var air in model.Where(d => d.Connection == "Bluetooth"))
+            {
+                var same = cables.FirstOrDefault(c => c.Address != null && c.Address == air.Address);
+                if (same == null && left.Count(d => d.Model == model.Key) > Math.Max(1, own.Count(d => d.Model == model.Key)))
+                    same = cables.FirstOrDefault(c => c.Address == null || air.Address == null);
+                if (same == null)
+                    continue;
+                cables.Remove(same);
+                left.Remove(air);
+            }
+        }
+        return left;
+    }
 
     /// <summary>Soort in woorden. Ook voor het logboek: daar komt nooit de eigen naam of de id van een apparaat in.</summary>
     public string KindName => Kind switch
     {
-        PadKind.Keyboard => L.T("Toetsenbord", "Keyboard"),
+        // Ook met de muis uit heet de keuze zo; dat hij uit staat zegt de pagina erbij.
+        PadKind.Keyboard => L.T("Toetsenbord en muis", "Keyboard and mouse"),
         PadKind.Xbox => L.T("Xbox-controller", "Xbox controller"),
         PadKind.PlayStation => L.T("PlayStation-controller", "PlayStation controller"),
         PadKind.SwitchPro => "Switch Pro Controller",
@@ -217,12 +280,13 @@ sealed class ControllerScan : IDisposable
         return all.OfType<JsonObject>().Select(d => new PadDevice((string)d["id"], (string)d["name"], Enum.Parse<PadKind>((string)d["kind"]))
         {
             Motion = d["motion"] is JsonValue v && v.TryGetValue(out bool motion) ? motion : null,
+            Address = (string)d["address"],
         }).ToList();
     }
 
     internal static string Format(IEnumerable<PadDevice> all) => new JsonObject
     {
-        ["devices"] = new JsonArray(all.Select(d => (JsonNode)new JsonObject { ["id"] = d.Id, ["name"] = d.Name, ["kind"] = d.Kind.ToString(), ["motion"] = d.Motion }).ToArray()),
+        ["devices"] = new JsonArray(all.Select(d => (JsonNode)new JsonObject { ["id"] = d.Id, ["name"] = d.Name, ["kind"] = d.Kind.ToString(), ["motion"] = d.Motion, ["address"] = d.Address }).ToArray()),
     }.ToJsonString();
 
     internal static PadState ParseState(string line)
@@ -350,6 +414,7 @@ sealed class Sdl : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate RawGuid GuidFn(int id);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate nint IdPointerFn(int id);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int IdIntFn(int id);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate nint PadPointerFn(nint pad);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int PadIntFn(nint pad, int which);
 
     readonly nint _lib;
@@ -365,10 +430,11 @@ sealed class Sdl : IDisposable
     readonly IdPointerFn _name, _open;
     readonly IdIntFn _is, _type;
     readonly PadIntFn _button, _axis, _label, _sensor;
+    readonly PadPointerFn _serial;
 
     /// <summary>Een gevonden controller, in de volgorde van SDL. Id = zoals Ryujinx hem noemt.</summary>
     sealed record Found(int Instance, string Id, string Name, int Type);
-    readonly Dictionary<int, (nint Pad, Dictionary<string, int> Face, bool Motion)> _opened = new();
+    readonly Dictionary<int, (nint Pad, Dictionary<string, int> Face, bool Motion, string Address)> _opened = new();
 
     /// <summary>Het pad van de dll, SDL3 eerst (een map met allebei is een bijgewerkte Ryujinx).</summary>
     public static string Find(string folder) =>
@@ -398,6 +464,9 @@ sealed class Sdl : IDisposable
         _flush = Get<RangeFn>("SDL_FlushEvents");
         _quit = Get<VoidFn>("SDL_Quit");
         _free = Get<PointerFn>("SDL_free");
+        // Niet in elke SDL2: dan maar zonder.
+        if (NativeLibrary.TryGetExport(lib, three ? "SDL_GetGamepadSerial" : "SDL_GameControllerGetSerial", out var serial))
+            _serial = Marshal.GetDelegateForFunctionPointer<PadPointerFn>(serial);
         if (three)
         {
             _update = Get<VoidFn>("SDL_UpdateGamepads");
@@ -427,6 +496,13 @@ sealed class Sdl : IDisposable
             _axis = Get<PadIntFn>("SDL_GameControllerGetAxis");
             _sensor = Get<PadIntFn>("SDL_GameControllerHasSensor");
         }
+    }
+
+    /// <summary>Alleen een Bluetooth-adres (PlayStation en Nintendo geven dat ook via de kabel). Andere nummers zeggen niets over gelijk zijn.</summary>
+    internal static string AddressOf(string serial)
+    {
+        var text = string.Concat((serial ?? "").Where(char.IsAsciiLetterOrDigit)).ToLowerInvariant();
+        return text.Length == 12 && text.All(char.IsAsciiHexDigit) && text.Distinct().Count() > 1 ? text : null;
     }
 
     internal T Get<T>(string name) where T : Delegate => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(_lib, name));
@@ -561,7 +637,7 @@ sealed class Sdl : IDisposable
         return gamepads;
     }
 
-    public List<PadDevice> List() => Current().Select(x => x.Device with { Motion = Motion(x.Parts) }).ToList();
+    public List<PadDevice> List() => Current().Select(x => x.Device with { Motion = Motion(x.Parts), Address = x.Parts is [var one] && _opened.TryGetValue(one.Instance, out var open) ? open.Address : null }).ToList();
 
     bool? Motion(Found[] parts)
     {
@@ -613,12 +689,13 @@ sealed class Sdl : IDisposable
     {
         foreach (var f in Current().SelectMany(x => x.Parts))
             if (!_opened.ContainsKey(f.Instance) && _open(f.Instance) is var pad and not 0)
-                _opened[f.Instance] = (pad, FaceButtons(pad), Yes(_sensor(pad, 1)) && Yes(_sensor(pad, 2)));   // versnelling en draaien, zoals Ryujinx
+                _opened[f.Instance] = (pad, FaceButtons(pad), Yes(_sensor(pad, 1)) && Yes(_sensor(pad, 2)),   // versnelling en draaien, zoals Ryujinx
+                    AddressOf(_serial == null ? null : Marshal.PtrToStringUTF8(_serial(pad))));
     }
 
     void CloseAll()
     {
-        foreach (var (pad, _, _) in _opened.Values)
+        foreach (var (pad, _, _, _) in _opened.Values)
             _close(pad);
         _opened.Clear();
     }

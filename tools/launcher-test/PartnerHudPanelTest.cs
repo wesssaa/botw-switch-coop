@@ -8,7 +8,7 @@ using BotwCoopLauncher;
 // Het venster is verborgen (DWM cloak) en krijgt geen focus; de instellingen staan in een eigen lege map.
 static class PartnerHudPanelTest
 {
-    sealed class Unseen : Form
+    internal sealed class Unseen : Form
     {
         public Unseen()
         {

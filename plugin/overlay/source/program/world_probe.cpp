@@ -152,7 +152,7 @@ namespace coop::world_probe {
         for (Nearest& n : s_Nearest)
             n.m_Name[0] = '\0';
         s_Trees = s_Fellable = s_LastCode = 0;
-        coop::game::ForEachListedActor(OnScan, nullptr);
+        coop::game::ForEachNamedActor([](const char* name) { return KindOf(name) != Kind::None; }, OnScan, nullptr);
         if (s_Frames % NearestEvery == 0) {
             Logging.Log("[botw-coop] meting : %d bomen geladen, %d te vellen, laatste weigering %d", s_Trees, s_Fellable, s_LastCode);
             for (const Nearest& n : s_Nearest)

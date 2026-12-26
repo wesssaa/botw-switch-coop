@@ -6,6 +6,7 @@
 #include "game.hpp"
 #include "notify.hpp"
 #include "quest_share_rules.hpp"
+#include "minigame_guard.hpp"
 #include "saves.hpp"
 #include "trade_description.hpp"
 
@@ -38,10 +39,10 @@ namespace coop::quest_share {
         bool s_OtherPouch = false;       /* proef met een eigen tas (Eventide, Zwaardproef) : de tas ervoor en erna is een andere */
         bool s_Chest = false;
 
-        std::uint32_t s_Awaiting[512];   /* stappen die van de partner kwamen (rond) */
+        std::uint32_t s_Awaiting[rules::AwaitingSlots]; /* stappen die van de partner kwamen (rond) */
         int s_AwaitingNext = 0;
 
-        Msg s_Waiting[64];               /* nog te geven */
+        Msg s_Waiting[rules::WaitingMax];               /* nog te geven */
         int s_WaitingCount = 0;
         std::uint64_t s_NextGive = 0;
 
@@ -166,7 +167,7 @@ namespace coop::quest_share {
         }
 
         /* Binnengekomen, nog zonder hun vlag : die wacht soms op een gesprek of op de zweefdoek. */
-        Msg s_Early[128];
+        Msg s_Early[rules::EarlySlots];
         int s_EarlyNext = 0;
         /* Al aangenomen beloningen (vlag en naam) : STATE stuurt ze soms nog eens. */
         constexpr int MaxTaken = 2048;   /* ruim : 457 stappen, meestal een beloning ; vergeten = dubbel geven */
@@ -189,25 +190,12 @@ namespace coop::quest_share {
         bool s_LoadPending = false;      /* save gelezen, de wereld ervan nog niet geladen */
         bool s_ReadOwed = false;
 
-        /* Voor de volgende save : wat er nog aan moet komen (s_Taken : is er al) en wat op plek wacht. */
-        void SaveOwed() {
-            if (s_LoadPending)
-                return;
-            std::uint64_t keys[coop::saves::MaxOwed];
-            int count = 0;
-            for (int i = 0; i < s_RestoredCount && count < coop::saves::MaxOwed; i++)
-                if (!Has(s_Taken, MaxTaken, s_Restored[i]))
-                    keys[count++] = s_Restored[i];
-            for (int i = 0; i < s_WaitingCount && count < coop::saves::MaxOwed; i++)
-                keys[count++] = KeyOf(s_Waiting[i]);
-            coop::saves::SetOwed(keys, count);
-        }
-
         /* Van een stap uit de geladen spelstand alleen wat er nog miste ; de rest zat al in de tas. */
         bool AlreadyGiven(const Msg& m) {
+            const std::uint64_t key = KeyOf(m);
             bool restored = false;
             for (int i = 0; i < s_RestoredCount; i++) {
-                if (s_Restored[i] == KeyOf(m))
+                if (s_Restored[i] == key)
                     return false;
                 restored = restored || static_cast<std::uint32_t>(s_Restored[i] >> 32) == m.m_Flag;
             }
@@ -219,6 +207,28 @@ namespace coop::quest_share {
                 if (f == flag)
                     return true;
             return false;
+        }
+
+        /* Voor de volgende save : wat er nog aan moet komen (s_Taken : is er al) en wat op plek wacht. */
+        void SaveOwed() {
+            if (s_LoadPending)
+                return;
+            static std::uint64_t keys[coop::saves::MaxOwed];
+            int count = 0;
+            bool all = true;
+            for (int i = 0; i < s_RestoredCount; i++)
+                if (!Has(s_Taken, MaxTaken, s_Restored[i]))
+                    all = rules::AddOwed(keys, count, coop::saves::MaxOwed, s_Restored[i]) && all;
+            for (int i = 0; i < s_WaitingCount; i++)
+                all = rules::AddOwed(keys, count, coop::saves::MaxOwed, KeyOf(s_Waiting[i])) && all;
+            for (const Msg& m : s_Early) /* hun stap staat er al, maar de rij was vol */
+                if (m.m_Flag != 0 && IsAwaited(m.m_Flag) && !Has(s_Taken, MaxTaken, KeyOf(m)) && !AlreadyGiven(m))
+                    all = rules::AddOwed(keys, count, coop::saves::MaxOwed, KeyOf(m)) && all;
+            if (static bool s_Told = false; !all && !s_Told) {
+                s_Told = true;
+                Logging.Log("[botw-coop] quest : meer dan %d beloningen wachten, de rest staat niet in de save", coop::saves::MaxOwed);
+            }
+            coop::saves::SetOwed(keys, count);
         }
 
         void TakeIncoming() {
@@ -233,10 +243,13 @@ namespace coop::quest_share {
                 s_Match = true;
                 bool known = false;
                 for (const Msg& m : s_Early)
-                    known = known || (m.m_Flag != 0 && KeyOf(m) == KeyOf(in));
+                    known = known || (m.m_Flag != 0 && m.m_Flag == in.m_Flag && std::strcmp(m.m_Name, in.m_Name) == 0);
                 if (!known) {
-                    s_Early[s_EarlyNext] = in;
-                    s_EarlyNext = (s_EarlyNext + 1) % 128;
+                    const int slot = rules::SlotFor(s_EarlyNext, rules::EarlySlots, [](int i) { return s_Early[i].m_Flag == 0; });
+                    if (s_Early[slot].m_Flag != 0)
+                        Logging.Log("[botw-coop] quest : te veel beloningen zonder stap, %s van %08x vergeten", s_Early[slot].m_Name, s_Early[slot].m_Flag);
+                    s_Early[slot] = in;
+                    s_EarlyNext = (slot + 1) % rules::EarlySlots;
                 }
             }
             if (!s_Match)
@@ -246,8 +259,10 @@ namespace coop::quest_share {
             for (Msg& m : s_Early) {
                 if (m.m_Flag == 0 || !IsAwaited(m.m_Flag))
                     continue;
-                if (s_WaitingCount >= 64) {
-                    s_Match = true;
+                if (s_WaitingCount >= rules::WaitingMax) {
+                    s_Match = true; /* straks verder ; wat hier blijft staat via SaveOwed wel in de save */
+                    if (added)
+                        SaveOwed();
                     return;
                 }
                 if (!Has(s_Taken, MaxTaken, KeyOf(m)) && !AlreadyGiven(m)) {
@@ -270,7 +285,7 @@ namespace coop::quest_share {
 
     void OnRemoteStep(std::uint32_t flag) {
         s_Awaiting[s_AwaitingNext] = flag;
-        s_AwaitingNext = (s_AwaitingNext + 1) % 512;
+        s_AwaitingNext = (s_AwaitingNext + 1) % rules::AwaitingSlots;
         s_Match = true;
     }
 
@@ -295,7 +310,7 @@ namespace coop::quest_share {
         }
         if (!coop::game::IsWorldReady())
             s_ReadOwed = s_LoadPending;
-        if (!coop::game::IsWorldReady() || !coop::config::g_ShareRewards)
+        if (!coop::game::IsWorldReady() || !coop::config::g_ShareRewards || coop::minigame_guard::Isolated())
             return;
         if (s_ReadOwed) {
             s_ReadOwed = s_LoadPending = false;

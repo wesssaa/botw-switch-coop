@@ -18,8 +18,12 @@ namespace coop::player_damage {
     inline std::atomic<std::uintptr_t> g_Harmless[MaxHarmless] {};
 
     /* Bommen van de partner in onze wereld (bombs.cpp, elk beeld ; 0 = leeg) : raken ons niet als elkaar raken uit staat. */
-    inline constexpr int MaxPartnerBombs = 20;
+    inline constexpr int MaxPartnerBombs = 28;
     inline std::atomic<std::uintptr_t> g_PartnerBombs[MaxPartnerBombs] {};
+
+    /* Tot dit moment (coop::clock::NowMs) krijgt onze speler geen schade : tijdens een teleport. Het spel onthoudt zelf hoe hoog
+       hij hing, ook als wij hem terugzetten (24-12-2026 : 25 harten eraf na een mislukte sprong in de lucht). */
+    inline std::atomic<std::uint64_t> g_SafeUntilMs { 0 };
 
     /* Haak op de PlayerDamageManager-calc (1.9.0). Alleen aanroepen als game::IsSupported(). */
     void Install();
@@ -33,8 +37,10 @@ namespace coop::player_damage {
      * omverval-animatie met de juiste kant (voor/achter/links/rechts).
      * damage in kwarten hart, kind = pvp-soort (1 zwaard, 2 pijl, 3 geworpen wapen, 4 steen of kist), attacker = positie van de
      * aanvaller (mag nullptr zijn : dan komt de klap van voren). Fil du jeu.
+     * level : 0 licht, 1 middel, 2 neer, -1 : volgt uit de schade. element (pvp_swings.hpp) : vat vlam, bevriest of krijgt een schok,
+     * precies zoals het spel dat bij Link doet, dus niet met kleding of een drankje ertegen en niet twee keer vlak na elkaar.
      * false = kon niet (haak niet actief, geen speler) : dan moet de aanroeper het leven zelf schrijven.
      */
-    bool ApplyReaction(int damage, int kind, const float attacker[3]);
+    bool ApplyReaction(int damage, int kind, const float attacker[3], int level = -1, int element = 0);
 
 }

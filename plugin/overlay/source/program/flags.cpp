@@ -1,4 +1,5 @@
 #include "flags.hpp"
+#include "fountain_rules.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
@@ -7,10 +8,13 @@
 #include "item_share.hpp"
 #include "log_budget.hpp"
 #include "korok_reset.hpp"
+#include "korok_wait.hpp"
 #include "moon_sync.hpp"
 #include "notify.hpp"
 #include "objects.hpp"
+#include "net_probe.hpp"
 #include "quest_share.hpp"
+#include "relic_news.hpp"
 #include "saves.hpp"
 #include "session.hpp"
 
@@ -21,6 +25,7 @@
 #include <lib/util/sys/modules.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 
@@ -82,6 +87,10 @@ namespace coop::flags {
         std::uint8_t s_Toggles[MaxBools];
         int s_ResyncCursor = -1;
         bool s_WasInGame = false;
+        /* ReadProgress : pas even na het laden, daarna na elke ronde. */
+        constexpr int ProgressAfter = 10; /* beelden */
+        int s_ProgressFrames = 0;
+        world_rules::Progress s_Progress;
         /* Relecture etalee : prochain indice a relire, changements vus dans la passe en cours. */
         int s_ScanPos = 0;
         int s_PassChanged = 0;
@@ -143,6 +152,8 @@ namespace coop::flags {
             Crc32("MainField_Weapon_Sword_070_2427157272"), Crc32("AocField_Weapon_Sword_070_753456110"),
             Crc32("AocField_Weapon_Sword_070_1103301631"), Crc32("AocField_Weapon_Sword_070_1177494317"),
             Crc32("AocField_Weapon_Sword_070_3293659694"),
+            /* De quest ervan is pas klaar als deze speler zijn eigen zwaard trok ; ook uitgesloten in build_sync_flags.py. */
+            Crc32("Get_MasterSword_Finish"),
             /* Terminaux de téléchargement supplémentaires du catalogue 1.9.0. */
             Crc32("MainFieldDungeon_FldObj_DownloadTerminal_A_01_853644093"),
             Crc32("MainFieldDungeon_FldObj_DownloadTerminal_A_01_3154640188"),
@@ -152,6 +163,8 @@ namespace coop::flags {
            tools/audit_quest_objects.py, regles dans NOTES (audit des objets de quete). Appliquee aussi
            aux drapeaux recus, ce qui protege les joueurs dont la liste blanche est plus ancienne. */
 #include "quest_local_flags.inc"
+        /* Een Blupee geeft rupees aan wie hem raakt : ieder houdt de zijne, anders is de ander die rupees kwijt. */
+#include "blupee_flags.inc"
 
         /* Terminaux d'entree (y compris les fins d'epreuve) et de rune du catalogue GameData 1.9.0.
            Ils restent locaux aussi avec une ancienne liste CSF1 qui les classait parmi les objets.
@@ -211,10 +224,11 @@ namespace coop::flags {
         };
 
         /*
-         * Tussenstappen van het verhaal rond Medoh, Rudania en Naboris. Het spel zet daarbij ook vlaggen die niet gedeeld worden
+         * Tussenstappen van het verhaal rond de vier Beesten. Het spel zet daarbij ook vlaggen die niet gedeeld worden
          * (wie er met je meeloopt, kanonnen, vliegproef, helm) : kreeg de partner alleen de stap, dan stond zijn verhaal half en
          * kon het vastlopen. Ieder doet dit deel dus zelf ; begin en einde blijven gedeeld. Is het Beest hier bevrijd, dan
-         * komen ze alsnog allemaal tegelijk en klopt het geheel. m_Beast : plaats in BeastGates.
+         * komen ze alsnog allemaal tegelijk en klopt het geheel. Bij Ruta haalde Step4 de Sidon van het gevecht weg, terwijl
+         * het gevecht (Step2, BattleTime) en het einde van de regen (RainStop) niet gedeeld worden. m_Beast : plaats in BeastGates.
          */
         constexpr BeastFlag RelicSteps[] = {
             { Crc32("Wind_Relic_BattleFinished"), 0 },
@@ -222,6 +236,12 @@ namespace coop::flags {
             { Crc32("Wind_Relic_ParashawlFinished"), 0 },
             { Crc32("Wind_Relic_Saki"), 0 },
             { Crc32("Wind_Relic_Step1"), 0 },
+            { Crc32("Water_Relic_Step1"), 1 },
+            { Crc32("Water_Relic_Step1_1"), 1 },
+            { Crc32("Water_Relic_Step1_2"), 1 },
+            { Crc32("Water_Relic_Step3"), 1 },
+            { Crc32("Water_Relic_Step4"), 1 },
+            { Crc32("Water_Relic_Step5"), 1 },
             { Crc32("Fire_Relic_BattlePlaying"), 2 },
             { Crc32("Fire_Relic_Bridge"), 2 },
             { Crc32("Fire_Relic_Dungeon"), 2 },
@@ -288,6 +308,8 @@ namespace coop::flags {
             if (std::binary_search(std::begin(ShrineTerminalFlags), std::end(ShrineTerminalFlags), hash))
                 return false;
             if (std::binary_search(std::begin(QuestLocalFlags), std::end(QuestLocalFlags), hash))
+                return false;
+            if (coop::config::g_Critters && std::binary_search(std::begin(BlupeeFlags), std::end(BlupeeFlags), hash))
                 return false;
             if (group == 2 && IsTowerTerminal(hash))
                 return false; /* volgt zijn toren, zie RepairTerminals */
@@ -549,6 +571,30 @@ namespace coop::flags {
             { Crc32("MapTower_15"), Crc32("Location_MapTower15") },
         };
 
+        /* Torens, voltooide schrijnen en bevrijde Beesten, zoals WORLD_PROGRESS in tools/relay.py. */
+        int CountReal(const PtrArray& bools) {
+            static std::uint32_t s_Shrines[200];
+            if (s_Shrines[0] == 0)
+                for (int i = 0; i < 200; i++) {
+                    char name[24];
+                    std::snprintf(name, sizeof(name), "Clear_Dungeon%03d", i);
+                    s_Shrines[i] = Crc32(name);
+                }
+            int count = 0;
+            const auto add = [&](std::uint32_t hash) {
+                std::uintptr_t flag = 0;
+                std::uint8_t value = 0;
+                count += FindByHash(bools, hash, flag) >= 0 && ReadBoolValue(flag, value) && value == 1;
+            };
+            for (const TowerFlags& tower : Towers)
+                add(tower.m_Activation);
+            for (const std::uint32_t hash : s_Shrines)
+                add(hash);
+            for (const std::uint32_t hash : { Crc32("Clear_RemainsWind"), Crc32("Clear_RemainsWater"), Crc32("Clear_RemainsFire"), Crc32("Clear_RemainsElectric") })
+                add(hash);
+            return count;
+        }
+
         std::uint32_t s_TowersWaitingForMap = 0;
 
         bool UnlockSharedTower(std::uint32_t hash, bool deferTravelPoint) {
@@ -677,6 +723,10 @@ namespace coop::flags {
 
         /* Verhaal rond dit Beest hier rond (zie RelicSteps) : bevrijd, of de quest is klaar. */
         bool RelicWhole(const PtrArray& bools, int beast) {
+#ifdef COOP_TEST_KIT
+            if (g_TestRelicOpen.load(std::memory_order_relaxed))
+                return false;
+#endif
             return BoolIs(bools, BeastGates[beast].m_Clear, 1) || BoolIs(bools, RelicFinished[beast], 1);
         }
 
@@ -694,6 +744,20 @@ namespace coop::flags {
                             Logging.Log("[botw-coop] quest : Yunobo loopt niet meer mee, Rudania is bevrijd");
                 }
                 s_Whole[b] = whole;
+            }
+            /* Ruta door de partner bevrijd : ook de twee vlaggen van het gevecht die niet gedeeld worden. Anders blijft het
+               hier altijd regenen en staat Sidon er dubbel. */
+            static bool s_RainRefused = false;
+            if (!s_RainRefused && BoolIs(bools, BeastGates[1].m_Clear, 1) && BoolIs(bools, Crc32("Water_Relic_Step4"), 1)) {
+                for (const auto hash : { Crc32("Water_Relic_Step2"), Crc32("Water_Relic_RainStop") }) {
+                    std::uintptr_t flag = 0;
+                    if (!BoolIs(bools, hash, 0))
+                        continue;
+                    const int index = FindByHash(bools, hash, flag);
+                    const bool ok = index >= 0 && SetSavedBoolValue(index, flag);
+                    s_RainRefused |= !ok;
+                    Logging.Log("[botw-coop] quest : Ruta is bevrijd, vlag %08x %s", hash, ok ? "ook gezet" : "GEWEIGERD door het spel");
+                }
             }
         }
 
@@ -964,15 +1028,14 @@ namespace coop::flags {
         }
 
         /*
-         * Koroks binnen KorokReach van Link. Komt de vlag van de partner terwijl wij bij dezelfde Korok staan, dan kan ons eigen
+         * Koroks binnen korok_wait::FarReach van Link. Komt de vlag van de partner terwijl wij bij dezelfde Korok staan, dan kan ons eigen
          * gesprek net beginnen (het filmpje moet nog laden) : dan kwam er een zaadje van ons en een van het spel. Zolang wij er
          * staan blijft hij dus van ons ; lopen wij door zonder hem aan te spreken, dan komt het zaadje alsnog.
          */
-        constexpr float KorokReach = 6.0f;
-
         struct NearKoroks {
             float m_Pos[3];
             std::uint32_t m_Flags[8];
+            float m_Dist[8];
             int m_Count;
         };
 
@@ -981,9 +1044,12 @@ namespace coop::flags {
             if (info.m_HashId == 0 || info.m_Name == nullptr || std::strncmp(info.m_Name, "Npc_HiddenKorok", 15) != 0)
                 return false;
             const float dx = info.m_Pos[0] - near.m_Pos[0], dy = info.m_Pos[1] - near.m_Pos[1], dz = info.m_Pos[2] - near.m_Pos[2];
-            const int index = dx * dx + dy * dy + dz * dz <= KorokReach * KorokReach ? coop::game::GetActorRevivalFlagIndex(info.m_Actor) : -1;
-            if (index >= 0)
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const int index = dist <= coop::korok_wait::FarReach ? coop::game::GetActorRevivalFlagIndex(info.m_Actor) : -1;
+            if (index >= 0) {
+                near.m_Dist[near.m_Count] = dist;
                 near.m_Flags[near.m_Count++] = HashOfBoolIndex(index);
+            }
             return near.m_Count == static_cast<int>(std::size(near.m_Flags));
         }
 
@@ -996,10 +1062,12 @@ namespace coop::flags {
                     coop::game::ForEachListedActor(OnNearKorok, &near);
                 }
             }
+            float dist = -1.0f;
             for (int i = 0; i < near.m_Count; i++)
                 if (near.m_Flags[i] == hash)
-                    return true;
-            return false;
+                    dist = near.m_Dist[i];
+            static coop::korok_wait::Waits s_Waits;
+            return s_Waits.Hold(hash, dist, coop::clock::NowMs());
         }
 
         /*
@@ -1071,6 +1139,25 @@ namespace coop::flags {
             Logging.Log("[botw-coop] beloning : voortgang %08x van de partner -> %s %s (aantal %d -> %d, objecten %d -> %d)",
                 hash, item, ok ? "gegeven" : "GEWEIGERD door het spel", had, have, before, after);
             return ok;
+        }
+
+        relic_news::News s_RelicNews;
+
+        /* Zie relic_news.hpp. */
+        void PostRelicNews(std::uint64_t now) {
+            relic_news::Line line;
+            while (s_RelicNews.Next(now, line)) {
+                char text[96];
+                const auto name = coop::net_probe::ShortName(line.m_From, relic_news::NameChars);
+                std::snprintf(text, sizeof(text), "%s %s", name.c, coop::config::Tr(line.m_Step->m_Nl, line.m_Step->m_En));
+                coop::notify::Post(text);
+                if (line.m_Ahead) {
+                    std::snprintf(text, sizeof(text), "%s %s", name.c, coop::config::Tr("is verder in dit verhaal", "is further in this story"));
+                    coop::notify::Post(text);
+                }
+                Logging.Log("[botw-coop] quest : speler %d deed verhaalstap %s%s", line.m_From, line.m_Step->m_Name,
+                    line.m_Ahead ? ", wij lopen achter" : "");
+            }
         }
 
         /* Een melding voor alles van de laatste seconden samen ; de banner heeft plaats voor een korte regel. */
@@ -1159,6 +1246,57 @@ namespace coop::flags {
             static int s_Logs = 0;
             if (s_Logs++ < 40)
                 Logging.Log("[botw-coop] koroks : teller %d -> %d %s", number, found, ok ? "gezet" : "GEWEIGERD");
+        }
+
+        bool IsFountain(std::uint32_t hash) {
+            constexpr std::uint32_t Fountains[] = { Crc32("RevivalGreatFairy1"), Crc32("RevivalGreatFairy2"), Crc32("RevivalGreatFairy3"),
+                Crc32("RevivalGreatFairy4"), Crc32("RevivalGreatFairy5") };
+            for (const auto f : Fountains)
+                if (f == hash)
+                    return true;
+            return false;
+        }
+
+        /* Fonteinen die een ander betaalde (fountain_rules.hpp) : telling, volgende prijs en wat de feeen erover zeggen. */
+        void SyncFountains(const PtrArray& bools, bool quiet) {
+            namespace rules = coop::fountain_rules;
+            constexpr std::uint32_t Counted = Crc32("FairyRevivalNum"), Price = Crc32("AmountRupeeForNextRevivalFountain");
+            constexpr std::uint32_t Fairy[rules::Fairies] = { Crc32("RevivalGreatFairy1"), Crc32("RevivalGreatFairy2"),
+                Crc32("RevivalGreatFairy3"), Crc32("RevivalGreatFairy4") };
+            constexpr std::uint32_t Tell[rules::Fairies] = { Crc32("IsOtherFairyRevivalForGreatFairy1"), Crc32("IsOtherFairyRevivalForGreatFairy2"),
+                Crc32("IsOtherFairyRevivalForGreatFairy3"), Crc32("IsOtherFairyRevivalForGreatFairy4") };
+            static std::uint64_t s_Since = 0;
+            const auto now = coop::clock::NowMs();
+            int open = 0;
+            for (const auto f : Fairy)
+                open += BoolIs(bools, f, 1);
+            std::int32_t counted = -1, price = 0;
+            if (!quiet || coop::config::SyncFlagGroup(Fairy[0]) <= 0 || !ReadSavedS32(Counted, counted) || !ReadSavedS32(Price, price)
+                    || !rules::Behind(open, counted)) {
+                s_Since = 0;
+                return;
+            }
+            if (s_Since == 0)
+                s_Since = now;
+            if (now - s_Since < rules::WaitMs)
+                return;
+            s_Since = 0;
+            /* De prijs eerst : lukt de telling daarna niet, dan komt dit vanzelf nog een keer. */
+            bool ok = (price == rules::NextPrice(open) || WriteSavedS32(Price, price, rules::NextPrice(open)));
+            const auto set = [&](std::uint32_t hash) {
+                std::uintptr_t flag = 0;
+                const int idx = FindByHash(bools, hash, flag);
+                ok = idx >= 0 && SetSavedBoolValue(idx, flag) && ok;
+            };
+            for (const auto f : Tell)
+                set(f);
+            if (counted == 0 && open == 1 && BoolIs(bools, Fairy[2], 1))
+                set(Crc32("IsFirstFairyEqualsGreatFairy02"));
+            ok = ok && WriteSavedS32(Counted, counted, open);
+            static coop::log_budget::Budget s_Logs { 20 };
+            if (s_Logs.Allow())
+                Logging.Log("[botw-coop] fonteinen : %d open, telling was %d, volgende prijs %d -> %d %s", open, counted, price,
+                    rules::NextPrice(open), ok ? "gezet" : "GEWEIGERD");
         }
 
         /*
@@ -1906,6 +2044,9 @@ namespace coop::flags {
                 ready.store(0, std::memory_order_release);
         }
 
+        if (!coop::game::IsWorldReady())
+            s_ProgressFrames = 0;
+
         const auto base = exl::util::GetMainModuleInfo().m_Total.m_Start;
         std::uintptr_t mgr = 0;
         if (!Read(base + ManagerInstancePtr, mgr) || mgr == 0)
@@ -1927,6 +2068,7 @@ namespace coop::flags {
         if (!Read(s_Param + Param_BoolFlags, bools) || bools.m_Num <= 0 || bools.m_Num > MaxBools
             || !coop::game::CanReadMemory(bools.m_Buffer, 8ull * bools.m_Num)) {
             s_Param = 0; /* tampon remplace (chargement de sauvegarde) : on recherchera */
+            s_ProgressFrames = 0;
             s_HaveSnapshot = false;
             s_ScanPos = s_PassChanged = 0;
             return;
@@ -1995,6 +2137,15 @@ namespace coop::flags {
             s_WaitFull = false;
         }
         s_WasInGame = inGame;
+        if (inGame && s_ProgressFrames < ProgressAfter && ++s_ProgressFrames == ProgressAfter) {
+            /* Een keer alles tegelijk, vlak na het laadscherm : pas daarna mag er iets gedeeld worden. */
+            s_Progress = { CountReal(bools), 0 };
+            for (int i = 0; i < bools.m_Num; i++) {
+                std::uintptr_t flag = 0;
+                std::uint8_t value = 0;
+                s_Progress.m_Flags += Read(bools.m_Buffer + 8ull * i, flag) && ReadBoolValue(flag, value) && value == 1;
+            }
+        }
         if (!inGame && s_Frames % 5 == 0)
             RepairTerminalsLoading(bools);
 
@@ -2179,13 +2330,16 @@ namespace coop::flags {
                 IndexKoroks(bools);
                 ResetKoroks(bools, rewardQuiet);
                 ResetLeftovers(bools, questQuiet);
+                SyncFountains(bools, questQuiet);
+                if (questQuiet)
+                    PostRelicNews(quietNow);
                 if (rewardQuiet) {
                     PostRewards();
                     SyncKorokNumber();
                 }
             }
             int rewardTake = rewardQuiet ? s_RewardWaitCount : 0;
-            NearKoroks nearKoroks { {}, {}, -1 }; /* pas gezocht als er een Koroksvlag wacht */
+            NearKoroks nearKoroks { {}, {}, {}, -1 }; /* pas gezocht als er een Koroksvlag wacht */
             std::uint32_t later[std::size(nearKoroks.m_Flags)];
             int laterCount = 0;
             if (s_WaitFull && rewardQuiet && s_QuestWaitCount == 0 && s_RewardWaitCount == 0 && quietNow >= s_RewardRetryMs) {
@@ -2197,6 +2351,8 @@ namespace coop::flags {
                         : questTake > 0 ? (in = Change { s_QuestWait[--questTake], Change_Set }, s_QuestWaitCount--, true)
                         : rewardTake > 0 ? (in = Change { s_RewardWait[--rewardTake], Change_Set }, s_RewardWaitCount--, true)
                         : g_Incoming.Pop(in)); n++) {
+                if (in.m_From > 0 && in.m_Value == Change_Set)
+                    s_RelicNews.See(in.m_Hash, in.m_From, quietNow, [&](std::uint32_t hash) { return !BoolIs(bools, hash, 0); });
                 if (n >= replayCount && in.m_Value == Change_Set) {
                     const int b = ClearedBeastIndex(in.m_Hash);
                     if (b >= 0 && stageNow.m_Revision != 0 && std::strcmp(stageNow.m_Key, BeastMaps[b].m_Scene) == 0) {
@@ -2242,13 +2398,18 @@ namespace coop::flags {
                         Logging.Log("[botw-coop] vlag ontvangen : queststap %08x in de wacht gezet (geen zweefdoek)", in.m_Hash);
                     continue;
                 }
-                if (const int beast = quest && cur == 0 ? RelicStepBeast(in.m_Hash) : -1; beast >= 0 && !RelicWhole(bools, beast)) {
+#ifdef COOP_TEST_KIT
+                const bool relicTest = g_TestRelicOpen.load(std::memory_order_relaxed); /* in de testwereld staan ze al op 1 */
+#else
+                constexpr bool relicTest = false;
+#endif
+                if (const int beast = quest && (cur == 0 || relicTest) ? RelicStepBeast(in.m_Hash) : -1; beast >= 0 && !RelicWhole(bools, beast)) {
                     static coop::log_budget::Budget s_RelicLogs { 40 };
                     if (s_RelicLogs.Allow())
                         Logging.Log("[botw-coop] quest : tussenstap %08x van de partner niet overgenomen, dit deel doet ieder zelf", in.m_Hash);
                     continue; /* ReleaseRelicSteps haalt ze op zodra dit Beest hier bevrijd is */
                 }
-                if (quest && cur == 0 && !questQuiet) {
+                if ((quest || IsFountain(in.m_Hash)) && cur == 0 && !questQuiet) {
                     Hold(s_QuestWait, s_QuestWaitCount, in.m_Hash);
                     continue;
                 }
@@ -2269,7 +2430,7 @@ namespace coop::flags {
                     if (coop::config::SyncFlagGroup(in.m_Hash) == GroupKorok && KorokIsNear(in.m_Hash, nearKoroks)) {
                         static std::uint32_t s_Told = 0;
                         if (s_Told != in.m_Hash)
-                            Logging.Log("[botw-coop] beloning : Korok %08x van de partner staat naast ons, wacht tot wij hem zelf doen of weglopen", in.m_Hash);
+                            Logging.Log("[botw-coop] beloning : Korok %08x van de partner staat bij ons in de buurt, wacht even of wij hem zelf doen", in.m_Hash);
                         s_Told = in.m_Hash;
                         bool listed = false;
                         for (int i = 0; i < laterCount; i++)
@@ -2342,6 +2503,7 @@ namespace coop::flags {
                 }
                 if (s_ResyncCursor >= bools.m_Num) {
                     s_ResyncCursor = -1;
+                    g_ResyncDone.store(true, std::memory_order_release);
                     Logging.Log("[botw-coop] vlaggen : hersynchronisatie verzonden (totaal verzonden %lu, ontvangen toegepast %lu, verloren %lu)",
                         s_Sent, s_Applied, s_Dropped);
                 }
@@ -2360,12 +2522,16 @@ namespace coop::flags {
         const int from = s_ScanPos < bools.m_Num ? s_ScanPos : 0;
         const int to = from + chunk < bools.m_Num ? from + chunk : bools.m_Num;
         int& changed = s_PassChanged;
+        std::uintptr_t readable = 0, readableEnd = 0; /* honderden vlaggen per beeld, naast elkaar in het geheugen : niet elk apart navragen */
         for (int i = from; i < to; i++) {
             std::uintptr_t flag;
             std::memcpy(&flag, reinterpret_cast<const void*>(bools.m_Buffer + 8ull * i), 8);
-            std::uint8_t value = 0xff;
-            if (!ReadBoolValue(flag, value))
+            const std::uintptr_t at = flag + s_ValueOffset;
+            if ((at < readable || at >= readableEnd) && !coop::game::ReadableRange(at, 1, readable, readableEnd)) {
+                readable = readableEnd = 0;
                 continue;
+            }
+            const std::uint8_t value = *reinterpret_cast<const std::uint8_t*>(at) & 1;
             if (s_HaveSnapshot && inGame && i < s_NumBools && s_LastBool[i] != value) {
                 std::uint32_t hash = 0;
                 Read(flag + s_HashOffset, hash);
@@ -2433,6 +2599,17 @@ namespace coop::flags {
         s_NumBools = bools.m_Num;
         s_HaveSnapshot = true;
         s_PassChanged = 0;
+        if (s_ProgressFrames == ProgressAfter) {
+            int ones = 0;
+            for (int i = 0; i < bools.m_Num; i++)
+                ones += s_LastBool[i] == 1;
+            s_Progress = { CountReal(bools), ones };
+        }
+    }
+
+    bool ReadProgress(world_rules::Progress& out) {
+        out = s_Progress;
+        return s_ProgressFrames == ProgressAfter;
     }
 
     /* Startpakket (gear.cpp) : kampioenkrachten, paraglider, 30 harten, 3 staminawielen. Fil du jeu. */
@@ -2475,41 +2652,8 @@ namespace coop::flags {
             const bool ok = idx >= 0 && SetSavedS32Value(idx, flag, i.m_Value);
             Logging.Log("[botw-coop] startpakket : %s = %d %s (was %d)", i.m_Name, i.m_Value, ok ? "gezet" : "MISLUKT", before);
         }
-        /* Stamina (f32) : zelfde vorm als de s32-vlaggen (waarde +0x18, hash +0x1c) ; kopie in de andere buffer
-           (+0x8 wijst naar de vlag, +0x10 de waarde), zoals bij WM_BloodyMoonTimer gemeten. */
-        constexpr std::size_t F32 = 0x28;
-        PtrArray floats {}, others {};
-        if (Read(s_Param + F32, floats) && floats.m_Num > 0 && floats.m_Num <= 8192
-            && coop::game::CanReadMemory(floats.m_Buffer, 8ull * floats.m_Num)) {
-            const bool haveOthers = Read(s_ParamOther + F32, others) && others.m_Num > 0 && others.m_Num <= 8192
-                && coop::game::CanReadMemory(others.m_Buffer, 8ull * others.m_Num);
-            for (const char* n : { "StaminaMax", "StaminaCurrentMax" }) {
-                const std::uint32_t hash = Crc32(n);
-                const float value = 3000.0f;
-                bool done = false, proxy = false;
-                for (int i = 0; i < floats.m_Num && !done; i++) {
-                    std::uintptr_t flag = 0;
-                    std::uint32_t h = 0;
-                    if (!Read(floats.m_Buffer + 8ull * i, flag) || !coop::game::CanReadMemory(flag, 0x20) || !Read(flag + 0x1c, h)
-                        || h != hash)
-                        continue;
-                    float before = 0.0f;
-                    std::memcpy(&before, reinterpret_cast<const void*>(flag + 0x18), 4);
-                    Logging.Log("[botw-coop] startpakket : %s = 3000 (was %.0f)", n, static_cast<double>(before));
-                    std::memcpy(reinterpret_cast<void*>(flag + 0x18), &value, 4);
-                    done = true;
-                    for (int k = 0; haveOthers && k < others.m_Num && !proxy; k++) {
-                        std::uintptr_t obj = 0, target = 0;
-                        if (Read(others.m_Buffer + 8ull * k, obj) && Read(obj + 0x8, target) && target == flag
-                            && coop::game::CanReadMemory(obj, 0x18)) {
-                            std::memcpy(reinterpret_cast<void*>(obj + 0x10), &value, 4);
-                            proxy = true;
-                        }
-                    }
-                }
-                Logging.Log("[botw-coop] startpakket : %s = 3000 %s%s", n, done ? "gezet" : "NIET GEVONDEN", proxy ? " (+kopie)" : "");
-            }
-        }
+        /* Stamina niet hier : SetPlayerVitals zet hem even later zoals een Godinnenbeeld. Stond de waarde al in de vlag (zo ging het
+           tot 26-12-2026), dan zag het spel geen wijziging en bleef er in de save een wiel staan. */
         return true;
     }
 

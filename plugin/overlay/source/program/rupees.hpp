@@ -16,6 +16,15 @@
  *   plugin -> relay  RUP <delta> <volgnr>     eigen verandering sinds de laatst bekende stand.
  *   relay -> plugin  RUPT <totaal> <ack>      nieuw totaal, naar iedereen in de portemonnee (ook de afzender).
  *                                             ack = hoogste volgnr van DEZE ontvanger dat al in het totaal zit.
+ *   plugin -> relay  RUPW <teller|-> <volgnr> vlak voor RUPJ : de eigen teller van deze spelstand (- : niet bekend).
+ *   plugin -> relay  RUPK <geld> <volgnr>     vlak voor RUP : zoveel van die verandering is gevonden geld.
+ *   relay -> plugin  RUPN <teller> <ack>      na RUPJ, voor RUPT : de eigen teller zoals de relay hem kent.
+ *
+ * Save laden (Game Over, zelf laden, spel sluiten zonder opslaan) : elke opslag bewaart de eigen teller (saves::Money) : alles
+ * wat deze speler betaalde of met verkopen verdiende. De relay houdt hem ook bij en draait bij RUPJ het verschil terug. Van de
+ * anderen verandert er niets. Gevonden geld (kist, opgeraapt, beloning) telt niet mee en blijft dus : de kist is bij iedereen al
+ * open. Is niet zeker welke save het is, of is de relay of de mod ouder, dan gaat er niets terug.
+ *
  * Het volgnr is facultatief voor de relay (een nep-client mag "RUP 50" sturen), totaal 0..999999, |delta| <= 999999.
  *
  * Gelijktijdige veranderingen (speldraad, elke ~0,5 s) :

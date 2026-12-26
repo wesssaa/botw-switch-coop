@@ -28,7 +28,9 @@ namespace coop::weapons {
     constexpr int WornSlots = 6;
     constexpr int SlateSlot = WornSlots;  /* Sheikah Slate (Item_Conductor) : aan de riem of in de hand */
     constexpr int ArrowSlot = WornSlots + 1;  /* pijl op de gespannen boog (NormalArrow, FireArrow...) */
-    constexpr int Slots = WornSlots + 2;
+    constexpr int HeldSlot = WornSlots + 2;   /* spullen uit de tas in zijn armen (Item_*), hoogstens HeldSlots */
+    constexpr int HeldSlots = 5;
+    constexpr int Slots = HeldSlot + HeldSlots;
 
     struct Pose {
         std::uint32_t m_Crc = 0;   /* CRC32 du nom de l'acteur Weapon_*, 0 = emplacement vide */
@@ -74,9 +76,8 @@ namespace coop::weapons {
      */
     /* Wanneer (ms) het laatste bericht met vuur kwam : oud nieuws is uit. Netwerkdraad schrijft, speldraad leest. */
     inline std::atomic<std::uint64_t> g_RemoteFireAt[Slots] {};
-    /* Brandt een wapen van de partner binnen reach meter van dit punt ? 0 nee, 1 ja, 2 blauw. Speldraad. */
-    int RemoteFlameNear(const float pos[3], float reach);
-    float RemoteFlameDistance(const float pos[3]); /* m tot de dichtste vlam aan een wapen van de partner, heel groot als er geen is */
+    /* m tot de dichtste vlam aan een wapen van deze pop, heel groot als er geen is. Van alle spelers : pops.hpp, FlameDistance. Speldraad. */
+    float FlameAt(const float pos[3]);
     /* Brandt het eenhandige wapen van de partner (fakkel) ? Dan houdt de pop het omhoog. Speldraad. */
     bool RemoteWeaponBurns();
 
@@ -153,10 +154,15 @@ namespace coop::weapons {
 
     /* Naam van de pijl die Link nu op zijn boog heeft (acteurnaam) ; nullptr : geen. Speldraad. */
     const char* NockedArrow();
+    /* De boog die Link echt draagt, in de hand of op zijn rug. Even twee als hij wisselt ; geeft hoeveel. Speldraad. */
+    struct WornBow { const char* m_Name; std::uintptr_t m_Actor; };
+    int BowsOnLink(WornBow (&out)[2]);
 
     /* Schild onder de voeten van de partner (surfen) : zijn normaal in het referentiekader van de partner, y omhoog.
        Vals als er geen schild onder zijn voeten ligt. */
     bool RemoteBoardUp(float up[3]);
+    /* Plek van zijn boog t.o.v. hemzelf (x links, y omhoog, z voor) ; onwaar : geen boog gemeld. */
+    bool RemoteBowAt(float pos[3], float dir[3], bool& inHand); /* dir : waarheen hij schiet */
 
     /* Voorwerp dat hier net op de grond verscheen (houtbundel uit een stam, trees.cpp) : stil ? dan gedeeld als een
        weggelegd voorwerp, dus een keer op te pakken. false : partner weg of al gedeeld. Spelthread. */
@@ -169,5 +175,7 @@ namespace coop::weapons {
 
     /* Le pantin disparait (ou le partenaire part) : retire les objets crees. */
     void RemoveAll(bool deleteActors);
+    /* Alles van de pop zo ver oplossen (warp_look.hpp : 0 gewoon, 1 weg). Speldraad, elk beeld dat het verandert. */
+    void SetDissolve(float level);
 
 }

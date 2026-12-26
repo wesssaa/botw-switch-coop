@@ -7,13 +7,15 @@ namespace BotwCoopLauncher;
 /// Geldt voor alles wat de launcher op het scherm zet: logboek, statusregel, meldingen, kop en consolevenster.
 /// Het adres zelf (instellingen, botw-coop.txt) blijft ongewijzigd.
 /// </summary>
-static class Privacy
+static partial class Privacy
 {
-    static readonly Regex Ipv4 = new(@"(?<![\d.])(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?![\d.])", RegexOptions.Compiled);
+    // Bij het bouwen al uitgewerkt: met RegexOptions.Compiled kostte dit bij elke start 15 tot 30 ms.
+    [GeneratedRegex(@"(?<![\d.])(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?![\d.])")]
+    private static partial Regex Ipv4();
 
     /// <summary>Elk IPv4-adres in de tekst verkort tot de eerste twee getallen.</summary>
     public static string Mask(string text) =>
-        string.IsNullOrEmpty(text) ? text : Ipv4.Replace(text, "$1.$2.•••.•••");
+        string.IsNullOrEmpty(text) ? text : Ipv4().Replace(text, "$1.$2.•••.•••");
 
     static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 

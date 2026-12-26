@@ -1,5 +1,8 @@
 #include "game.hpp"
+#include "actor_table.hpp"
+#include "arrow_rules.hpp"
 #include "clock.hpp"
+#include "minigame_guard.hpp"
 #include "dynsym.hpp"
 #include "seqvalue.hpp"
 
@@ -264,6 +267,10 @@ namespace coop::game {
                 const auto start = m_Start.load(std::memory_order_relaxed), end = m_End.load(std::memory_order_relaxed);
                 return addr >= start && stop <= end && m_Check.load(std::memory_order_relaxed) == (start ^ (end << 1) ^ Mark);
             }
+            bool Get(std::uintptr_t& start, std::uintptr_t& end) const {
+                start = m_Start.load(std::memory_order_relaxed), end = m_End.load(std::memory_order_relaxed);
+                return m_Check.load(std::memory_order_relaxed) == (start ^ (end << 1) ^ Mark);
+            }
         };
         /* La derniere plage trouvee est essayee en premier. 64 plages n'evitaient pas les ~250
            appels systeme par image du releve des acteurs (mesure du 2026-11-14, regle autrement :
@@ -323,6 +330,7 @@ namespace coop::game {
         std::uint64_t s_Frame = 0; /* images vues par OnFrameStart (releve des acteurs, plus bas) */
         FrameStartCost s_StartCost; /* meting van het laatste beeld ; alleen de speldraad */
         bool ComputeWorldReadyNow(PlayerState& player);
+        void WatchLoading(bool ready, const PlayerState& player);
 
         struct StageKey {
             char m_Value[64] = {};
@@ -420,6 +428,7 @@ namespace coop::game {
         s_StartCost.m_Queries = static_cast<std::uint32_t>(s_Queries - queriesBefore);
         const bool ready = s_ReadyFrames >= 30;
         UpdateStagePose(ready, player);
+        WatchLoading(ready, player);
         if (ready != s_WorldReady.load(std::memory_order_relaxed)) {
             s_WorldReady.store(ready, std::memory_order_release);
             Logging.Log("[botw-coop] wereld : %s", ready ? "klaar (speleractor actief)" : "niet meer klaar (laden of titelscherm)");
@@ -462,6 +471,16 @@ namespace coop::game {
 
     bool CanReadMemory(std::uintptr_t addr, std::size_t size) {
         return CanRead(addr, size);
+    }
+
+    bool ReadableRange(std::uintptr_t addr, std::size_t size, std::uintptr_t& start, std::uintptr_t& end) {
+        if (!CanRead(addr, size))
+            return false;
+        if (!s_Ranges[s_LastHit.load(std::memory_order_relaxed)].Get(start, end) || addr < start || addr + size > end) {
+            start = addr;
+            end = addr + size;
+        }
+        return true;
     }
 
     std::uint64_t RefusedReads() {
@@ -726,6 +745,28 @@ namespace coop::game {
         reinterpret_cast<void (*)(std::uintptr_t)>(MainBase() + SaveClimateWeathers)(mgr);
     }
 
+    float ClearHaze(const WorldState& world) {
+        /* 1.9.0 : een van de beheerders in mMgrs (vtable main+0x1d50d78, gemaakt in main+0x1424980) houdt op +0x38 het vocht bij, 0 tot 100.
+           In sneeuw en woestijn volgt dat de wind (main+0x1424ec0, elk beeld een klein stapje) en de omgeving maakt er mist van. Elk
+           beeld op 0 : geen mist. Laten we hem los, dan loopt hij vanzelf terug naar zijn gewone waarde. */
+        constexpr std::uintptr_t Vtable = 0x1d50d78;
+        constexpr std::size_t Moisture = 0x38;
+        const auto buffer = Peek<std::uintptr_t>(world.m_WorldMgr + World_MgrsBuffer);
+        if (!LooksLikeHeapPtr(buffer) || !CanRead(buffer, sizeof(std::uintptr_t) * static_cast<std::size_t>(world.m_NumMgrs)))
+            return -1.0f;
+        for (int i = 0; i < world.m_NumMgrs; i++) {
+            const auto mgr = Peek<std::uintptr_t>(buffer + sizeof(std::uintptr_t) * static_cast<std::size_t>(i));
+            if (!LooksLikeHeapPtr(mgr) || !CanRead(mgr, Moisture + 4) || Peek<std::uintptr_t>(mgr) != MainBase() + Vtable)
+                continue;
+            const float was = Peek<float>(mgr + Moisture);
+            if (!(was >= 0.0f && was <= 100.0f))
+                return -1.0f;
+            *reinterpret_cast<float*>(mgr + Moisture) = 0.0f;
+            return was;
+        }
+        return -1.0f;
+    }
+
     void SetSunShower(const WorldState& world, bool on) {
         if (const auto mgr = WeatherMgr(world); mgr != 0)
             *reinterpret_cast<std::uint8_t*>(mgr + Weather_SunShower) = on ? 1 : 0;
@@ -746,7 +787,7 @@ namespace coop::game {
     }
 
     namespace {
-        bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle, const EnemyGear* gear = nullptr);
+        bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle, const EnemyGear* gear = nullptr, bool first = false);
 
         /*
          * Releve de ActorCreator::mActorList (voir LogNearbyActors), fait une seule fois par image.
@@ -761,37 +802,19 @@ namespace coop::game {
         bool s_SnapshotComplete = false;
         std::uint64_t s_SnapshotFrame = ~0ull;
 
-        /* Releve precedent, trie : un acteur qui y figurait et qui est encore chaine dans la liste
+        /* Un acteur qui figurait dans le releve precedent et qui est encore chaine dans la liste
            est vivant (le jeu le retire de la liste avant de le liberer, et le releve se fait dans
            son fil, entre deux images) ; inutile de redemander si sa memoire est lisible. Mesure du
-           2026-11-14 : ~250 appels a svcQueryMemory par image sans cela, cache de plages ou non. */
-        std::uintptr_t s_Previous[MaxSnapshot];
-        int s_PreviousCount = 0;
-
-        bool WasListed(std::uintptr_t actor) {
-            int lo = 0, hi = s_PreviousCount;
-            while (lo < hi) {
-                const int mid = (lo + hi) / 2;
-                if (s_Previous[mid] < actor)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            return lo < s_PreviousCount && s_Previous[lo] == actor;
-        }
+           2026-11-14 : ~250 appels a svcQueryMemory par image sans cela, cache de plages ou non.
+           La table garde aussi les tests de nom deja faits (ForEachNamedActor). */
+        using Actors = coop::ActorTable<2048>;
+        Actors s_Actors;
+        std::uint16_t s_SnapshotSlot[MaxSnapshot]; /* plek in s_Actors van elke acteur uit s_Snapshot */
 
         void TakeSnapshot() {
-            /* Releve de l'image precedente garde (trie) ; un releve fait dans la meme image (mesure
-               COOP_PERF_OLDWALK) ne le remplace pas. */
             const std::uint64_t t0 = coop::clock::NowUs();
-            if (s_SnapshotFrame != s_Frame) {
-                std::memcpy(s_Previous, s_Snapshot, sizeof(std::uintptr_t) * s_SnapshotCount);
-                s_PreviousCount = s_SnapshotCount;
-                std::sort(s_Previous, s_Previous + s_PreviousCount);
-            }
+            s_Actors.Begin();
             s_SnapshotFrame = s_Frame;
-            const std::uint64_t t1 = coop::clock::NowUs();
-            s_StartCost.m_SortUs = static_cast<std::uint32_t>(t1 - t0);
             s_SnapshotCount = 0;
             s_SnapshotComplete = false;
             if (s_Offsets == nullptr)
@@ -809,7 +832,7 @@ namespace coop::game {
                 const auto actor = node - static_cast<std::uintptr_t>(nodeOffset);
                 /* Tout l'acteur jusqu'a son noeud de liste doit etre lisible (deja verifie s'il
                    etait dans le releve precedent). */
-                if (!WasListed(actor) && !CanRead(actor, static_cast<std::size_t>(nodeOffset) + 0x10)) {
+                if (!s_Actors.WasListed(actor) && !CanRead(actor, static_cast<std::size_t>(nodeOffset) + 0x10)) {
                     static int s_TruncLogs = 0;
                     if (s_TruncLogs < 5) {
                         s_TruncLogs++;
@@ -818,11 +841,13 @@ namespace coop::game {
                     }
                     return;
                 }
+                s_SnapshotSlot[s_SnapshotCount] = s_Actors.Add(actor, GetActorId(actor),
+                    s_ActorNameOffset != 0 ? reinterpret_cast<const char*>(actor + s_ActorNameOffset) : nullptr);
                 s_Snapshot[s_SnapshotCount++] = actor;
                 node = Peek<std::uintptr_t>(node + 0x8);
             }
             s_SnapshotComplete = s_SnapshotCount == count;
-            s_StartCost.m_WalkUs = static_cast<std::uint32_t>(coop::clock::NowUs() - t1);
+            s_StartCost.m_WalkUs = static_cast<std::uint32_t>(coop::clock::NowUs() - t0);
             s_StartCost.m_Actors = s_SnapshotCount;
         }
 
@@ -840,10 +865,31 @@ namespace coop::game {
                 if (fn(s_Snapshot[i]))
                     return;
         }
+
+        ActorInfo InfoOf(std::uintptr_t actor) {
+            ActorInfo info {};
+            info.m_Actor = actor;
+            info.m_HashId = Peek<std::uint32_t>(actor + 0x640);
+            info.m_Name = reinterpret_cast<const char*>(actor + s_ActorNameOffset);
+            GetActorPos(actor, info.m_Pos);
+            return info;
+        }
+
+        /* Vast nummer van een naamproef, -1 als er al 64 zijn (dan elke keer opnieuw vergelijken). */
+        int FilterBit(bool (*wanted)(const char*)) {
+            static bool (*s_Filters[64])(const char*) = {};
+            for (int i = 0; i < 64; i++) {
+                if (s_Filters[i] == nullptr)
+                    s_Filters[i] = wanted;
+                if (s_Filters[i] == wanted)
+                    return i;
+            }
+            return -1;
+        }
     }
 
-    bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle) {
-        return RequestCreateActorImpl(name, pos, &handle);
+    bool RequestCreateActor(const char* name, const float pos[3], ActorHandle& handle, bool first) {
+        return RequestCreateActorImpl(name, pos, &handle, nullptr, first);
     }
 
     bool RequestCreateEnemy(const char* name, const float pos[3], const EnemyGear& gear, ActorHandle& handle) {
@@ -897,13 +943,12 @@ namespace coop::game {
         ForEachActor([&](std::uintptr_t actor) {
             if (actor == exclude)
                 return false;
-            if (std::strncmp(reinterpret_cast<const char*>(actor + s_ActorNameOffset), name, 63) != 0)
-                return false;
+            /* Eerst de afstand : bijna alles is te ver weg, en namen vergelijken kost meer. */
             float p[3];
             GetActorPos(actor, p);
             const float dx = p[0] - pos[0], dy = p[1] - pos[1], dz = p[2] - pos[2];
             const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 <= best) {
+            if (d2 <= best && std::strncmp(reinterpret_cast<const char*>(actor + s_ActorNameOffset), name, 63) == 0) {
                 best = d2;
                 found = actor;
             }
@@ -937,15 +982,24 @@ namespace coop::game {
     void ForEachListedActor(bool (*fn)(const ActorInfo& info, void* user), void* user) {
         if (s_ActorNameOffset == 0)
             return;
-        ForEachActor([&](std::uintptr_t actor) {
-            ActorInfo info {};
-            info.m_Actor = actor;
-            info.m_HashId = Peek<std::uint32_t>(actor + 0x640);
-            info.m_Name = reinterpret_cast<const char*>(actor + s_ActorNameOffset);
-            GetActorPos(actor, info.m_Pos);
-            return fn(info, user);
-        });
+        ForEachActor([&](std::uintptr_t actor) { return fn(InfoOf(actor), user); });
     }
+
+    void ForEachNamedActor(bool (*wanted)(const char* name), bool (*fn)(const ActorInfo& info, void* user), void* user) {
+        if (s_ActorNameOffset == 0)
+            return;
+        if (s_SnapshotFrame != s_Frame)
+            TakeSnapshot();
+        const int bit = FilterBit(wanted);
+        for (int i = 0; i < s_SnapshotCount; i++) {
+            const auto actor = s_Snapshot[i];
+            if (s_Actors.Passes(s_SnapshotSlot[i], bit, wanted, reinterpret_cast<const char*>(actor + s_ActorNameOffset))
+                && fn(InfoOf(actor), user))
+                return;
+        }
+    }
+
+    bool IsEnemyName(const char* name) { return std::strncmp(name, "Enemy_", 6) == 0; }
 
     namespace {
     /* Kaartobject van de acteur ; 0 : geen, 1 : hoort niet bij deze acteur. */
@@ -1086,6 +1140,10 @@ namespace coop::game {
     }
 
     bool IsActorListed(std::uintptr_t actor) {
+        if (s_SnapshotFrame != s_Frame)
+            TakeSnapshot();
+        if (s_Actors.Sure())
+            return s_Actors.Listed(actor);
         bool listed = false;
         ForEachActor([&](std::uintptr_t a) {
             listed = (a == actor);
@@ -1106,6 +1164,61 @@ namespace coop::game {
                 return false;
             return Peek<std::uint8_t>(st.m_PlayerActor + 0x64) == 1;
         }
+
+        /*
+         * Een laadscherm na een wereld. Onze eigen modellen (Coop..., nooit van de kaart) moeten dan weg : met een pop die er
+         * nog stond bleef het laden na een Game Over hangen (proef mk1, NOTES 5.50). Elke module ruimt zijn eigen modellen op ;
+         * wat er na een paar beelden nog staat (vergeten kopie, of net klaar toen het laden begon) wissen we hier.
+         * Daarna af en toe een regel : waar wacht het spel op, en loopt het nog (traag of vast) ?
+         */
+        void WatchLoading(bool ready, const PlayerState& player) {
+            constexpr std::uint32_t FirstSweep = 4, SweepEvery = 60;
+            constexpr std::uint64_t LogMs = 15000;
+            constexpr int MaxLogs = 24; /* 6 minuten, daarna stil (ook op het titelscherm) */
+            constexpr int State_Calc = 1, State_Sleep = 2;
+            static bool s_Seen = false;
+            static std::uint32_t s_Frames = 0;
+            static std::uint64_t s_Since = 0, s_LogAt = 0;
+            static int s_Logs = 0;
+            if (ready) {
+                s_Seen = true;
+                s_Frames = 0;
+                return;
+            }
+            if (!s_Seen)
+                return; /* opstarten : er is nog niets van ons */
+            const std::uint64_t now = coop::clock::NowMs();
+            if (s_Frames++ == 0) {
+                s_Since = now;
+                s_LogAt = now + LogMs;
+                s_Logs = 0;
+            }
+            if (s_Frames % SweepEvery == FirstSweep)
+                ForEachActor([](std::uintptr_t actor) {
+                    const int state = GetActorState(actor);
+                    if ((state == State_Calc || state == State_Sleep) && std::strncmp(GetActorName(actor), "Coop", 4) == 0) {
+                        const bool ok = DeleteActor(actor);
+                        if (s_Logs < MaxLogs)
+                            Logging.Log("[botw-coop] laden : \"%.63s\" van ons stond er nog (beeld %u, stand %d), %s", GetActorName(actor), s_Frames,
+                                state, ok ? "weggehaald" : "weghalen geweigerd");
+                    }
+                    return false;
+                });
+            if (now < s_LogAt || s_Logs >= MaxLogs)
+                return;
+            s_LogAt = now + LogMs;
+            s_Logs++;
+            int actors = 0, ours = 0;
+            ForEachActor([&](std::uintptr_t actor) {
+                actors++;
+                ours += std::strncmp(GetActorName(actor), "Coop", 4) == 0;
+                return false;
+            });
+            Logging.Log("[botw-coop] laden : al %lu ms bezig, %u beelden, %d acteurs (%d van ons), Link %s, stand %d, op (%.1f, %.1f, %.1f), pauzeredenen %x",
+                now - s_Since, s_Frames, actors, ours, player.m_PlayerActor == 0 ? "is er niet" : IsActorListed(player.m_PlayerActor) ? "is er" : "staat niet in de lijst",
+                GetActorState(player.m_PlayerActor), static_cast<double>(player.m_Pos[0]), static_cast<double>(player.m_Pos[1]),
+                static_cast<double>(player.m_Pos[2]), PauseReasons());
+        }
     }
 
     std::uint32_t GetActorId(std::uintptr_t actor) {
@@ -1121,7 +1234,7 @@ namespace coop::game {
     }
 
     namespace {
-    bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle, const EnemyGear* gear) {
+    bool RequestCreateActorImpl(const char* name, const float pos[3], ActorHandle* handle, const EnemyGear* gear, bool first) {
         if (s_Offsets == nullptr)
             return false;
 
@@ -1150,9 +1263,9 @@ namespace coop::game {
                 PackAdd(pack, GearKeys[i], ParamType_String, gear->m_Items[i], std::strlen(gear->m_Items[i]) + 1);
 
         /* Memes arguments que la creation de FldObj_ShootingStar par le jeu :
-           pas d'objet de carte, file de taches 1. */
+           pas d'objet de carte, file de taches 1 (2 : voorrang, zie game.hpp). */
         return reinterpret_cast<RequestFn>(base + s_Offsets->m_ActorCreator_RequestCreateActor)(
-            creator, name, heap, handle, &pack, nullptr, 1);
+            creator, name, heap, handle, &pack, nullptr, first ? 2 : 1);
     }
     }
 
@@ -1703,6 +1816,54 @@ namespace coop::game {
             return false;
         SetChemicalFire(chemical, (Peek<std::uint32_t>(material + 0x1f0) >> 21) & 1u);
         return true;
+    }
+
+    /* Extinguish (main+0x10f1f44) zet alleen de gevraagde toestand +0xc1 op 0. De toestand nu (+0xc0) volgt pas als het spel
+       de vorm weer doorrekent (main+0x10f0a48), en in diezelfde stap mag alles in de buurt hem weer aansteken. Het spel
+       maakt een gedoofd wapen (main+0xb87afc) en een gedoofde brandstof (main+0xba6e9c) daarom meteen onbrandbaar :
+       main+0x10f1ffc, +0xbe bit 0, de bit waarop setFire weigert. Doorrekenen doet setFire zelf ook, met dezelfde argumenten. */
+    static void SetChemicalNoBurn(std::uintptr_t chemical, bool noBurn) {
+        constexpr std::uintptr_t SetNoBurn = 0x10f1ffc;
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(MainBase() + SetNoBurn)(chemical, noBurn);
+    }
+
+    bool DampWood(std::uintptr_t actor) {
+        constexpr std::uintptr_t Extinguish = 0x10f1f44, Calc = 0x10f0a48;
+        const auto chemical = GetActorChemical(actor);
+        if (chemical == 0)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t)>(MainBase() + Extinguish)(chemical);
+        SetChemicalNoBurn(chemical, true);
+        reinterpret_cast<void (*)(std::uintptr_t, bool)>(MainBase() + Calc)(chemical, false);
+        return true;
+    }
+
+    bool AllowBurn(std::uintptr_t actor) {
+        const auto chemical = GetActorChemical(actor);
+        if (chemical == 0)
+            return false;
+        SetChemicalNoBurn(chemical, false);
+        return true;
+    }
+
+    int GetBombArrowLook(std::uintptr_t actor) {
+        constexpr std::size_t Chemical_State = 0xc0, Chemical_Water = 0xd0, Chemical_WaterKind = 0xd4, Chemical_Rain = 0x18c,
+                              Chemical_Wet = 0x190;
+        const auto chemical = GetActorChemical(actor);
+        if (chemical == 0 || !CanReadMemory(chemical + Chemical_State, Chemical_Wet + sizeof(float) - Chemical_State))
+            return coop::arrow_rules::BombUnread;
+        return coop::arrow_rules::LookBomb({ Peek<std::uint8_t>(chemical + Chemical_State), Peek<std::uint8_t>(chemical + Chemical_State + 1),
+            Peek<float>(chemical + Chemical_Rain), Peek<float>(chemical + Chemical_Wet), Peek<float>(chemical + Chemical_Water),
+            Peek<std::uint8_t>(chemical + Chemical_WaterKind) });
+    }
+
+    int GetFireDetail(std::uintptr_t actor) {
+        constexpr std::size_t Chemical_NoBurn = 0xbe, Chemical_State = 0xc0;
+        const auto chemical = GetActorChemical(actor);
+        if (chemical == 0 || !CanReadMemory(chemical + Chemical_NoBurn, 4))
+            return -1;
+        return Peek<std::uint8_t>(chemical + Chemical_State) * 100 + Peek<std::uint8_t>(chemical + Chemical_State + 1) * 10
+            + (Peek<std::uint8_t>(chemical + Chemical_NoBurn) & 1);
     }
 
     /*
@@ -2323,6 +2484,22 @@ namespace coop::game {
         return maxLife > 0 && maxLife < 1000000 && life <= maxLife;
     }
 
+    bool GetWeaponActorBonus(std::uintptr_t actor, WeaponBonus& bonus) {
+        /* main+0x7b4ee0 geeft WeaponModifierInfo (acteur + 0xf98), of 0 als het geen wapen is : zo leest het spel hem bij het
+           oppakken (main+0xbe13d8) en geeft hem aan itemGet. Het leest van zijn argument alleen de acteur op +8. */
+        constexpr std::uintptr_t ModifierOf = 0x7b4ee0;
+        if (!IsSupported() || actor == 0 || !CanRead(actor, 0xfa0) || Peek<std::uint8_t>(actor + 0x64) != 1)
+            return false;
+        const std::uintptr_t accessor[3] = { 0, actor, 0 };
+        const auto info = reinterpret_cast<std::uintptr_t (*)(const std::uintptr_t*)>(
+            exl::util::GetMainModuleInfo().m_Total.m_Start + ModifierOf)(accessor);
+        if (info == 0 || Peek<std::uint32_t>(info) == 0)
+            return false;
+        bonus.m_Flags = Peek<std::uint32_t>(info);
+        bonus.m_Value = Peek<std::int32_t>(info + 4);
+        return true;
+    }
+
     bool GetActorLifeValue(std::uintptr_t actor, int& value) {
         /* Case 87 (getLife), comme GetEnemyLife, sans controle du nom. Pour une arme, d'apres
            botw-coop (reverse-engineering.md, « Trading » et paragraphe sur getLife) : sa durabilite
@@ -2655,7 +2832,7 @@ namespace coop::game {
          * ontploffen : geraakt door een acteur met het label CanBreakRemoteBomb (crc32 3d2fc55b in main+0xaae65c ; onder
          * andere een andere RemoteBomb en antieke wapens en stralen), aanvalsbit 0x1000 of een bit van de chemie. Dit is
          * de enige aanroep (main+0xa20974). De rune zelf loopt langs AI+0xc8 en komt hier niet voorbij.
-         * Nagebouwd in plaats van een trampoline : de reserve van exlaunch (40 plaatsen, plugin/build.sh) is bijna vol.
+         * Nagebouwd in plaats van een trampoline : de reserve van exlaunch is beperkt (plugin/build.sh telt de haken).
          */
         std::atomic<std::uintptr_t> s_ShieldedBombs[ShieldedBombs] {};
         std::atomic<std::uint32_t> s_ShieldedBombHits[ShieldedBombs] {};
@@ -2807,21 +2984,61 @@ namespace coop::game {
         return { writing || Peek<std::int32_t>(system + 0x3c) != 0, writing };
     }
 
-    bool RequestAutoSave() {
+    bool RequestLoad(int slot) {
+        /* main+0xc43dc0 (punt, waar) : zo laadt het venster Laden van het menu (main+0xdd05d4) een punt. main+0xc4e2f4 geeft het
+           aan de wereld door en weigert zelf als er al een wissel loopt (+0x2a8). De wereld laadt daarna met main+0xd4e888. */
+        constexpr std::uintptr_t LoadPoint = 0xc43dc0;
+        std::uintptr_t system = 0, mgr = 0;
+        if (slot < 0 || slot > 7 || !ReadSaveSystems(system, mgr) || ReadSaveActivity().m_Active)
+            return false;
+        Logging.Log("[botw-coop] laden : punt %d gevraagd aan het spel", slot);
+        reinterpret_cast<void (*)(int, bool)>(MainBase() + LoadPoint)(slot, true);
+        return true;
+    }
+
+    bool SaveSnapshotStuck() {
+        /* ksys::gdt::Manager op [main+0x1e3b188], vlaggen op +0xc18 : bit 1 = kopie gevraagd (main+0xd4d1a0), bit 20 = kopie
+           staat vast (gezet in main+0x112c704). De afhandeling na elke opslag (main+0xd4a664) wist bit 20 en zet in dezelfde
+           beurt de stand van het opslaan op 0. */
+        constexpr std::uintptr_t GdtManagerPtr = 0x1e3b188;
+        if (s_Offsets == nullptr)
+            return false;
+        const auto gdt = Peek<std::uintptr_t>(MainBase() + GdtManagerPtr);
+        return LooksLikeHeapPtr(gdt) && CanRead(gdt + 0xc18, 4) && (Peek<std::uint32_t>(gdt + 0xc18) & 0x100002) != 0;
+    }
+
+    bool IsSaveBlocked() {
+        std::uintptr_t system = 0, mgr = 0;
+        return ReadSaveSystems(system, mgr) && (reinterpret_cast<int (*)(std::uintptr_t, bool)>(MainBase() + 0xd4d09c)(system, true) & 1) != 0;
+    }
+
+    bool RequestAutoSave(bool soon) {
         /*
          * uking::SaveSystem::invokedAutoSave(this, bool later, bool gebeurtenis) = main+0xd4b2cc, dezelfde weg als de
          * opslagplekken in de wereld (main+0xd4e648). Weigert zelf : bezig, titelscherm, optie AutoSaveOnOff uit, isSaveBlocked
          * (main+0xd4d09c : voor Demo102_0, SaveProhibition, SaveProhibitionArea, camera in de hand), CurrentHart 0 en een
          * filmpje of gesprek. Punt : main+0xd4d658 (automatisch) neemt een leeg of het oudste automatische punt (+0x301), nooit
          * een handmatig. later = false : bij een weigering onthoudt het spel niets.
+         * Na het laden weigert het ook : main+0xd4a8e4 zet bit 2 van +0x1b68 en zet +0x1b38 op AutoSaveInterval (seconden x 30), en
+         * telt die af (main+0xd4b8d8). Dat is alleen tegen te vaak opslaan. Het spel haalt het bit ook zelf eerder weg
+         * (main+0x6299e0 en main+0xe5eab4) ; met soon doen wij dat, en bij een weigering om iets anders zetten we het terug.
          */
+        constexpr std::uint16_t AfterLoad = 4;
         constexpr std::uintptr_t InvokedAutoSave = 0xd4b2cc, IsSaveBlocked = 0xd4d09c;
         std::uintptr_t system = 0, mgr = 0;
         if (!ReadSaveSystems(system, mgr))
             return false;
+        const auto flags = reinterpret_cast<std::uint16_t*>(system + 0x1b68);
+        const bool lift = soon && (*flags & AfterLoad) != 0;
+        if (lift)
+            *flags = static_cast<std::uint16_t>(*flags & ~AfterLoad);
         const bool ok = (reinterpret_cast<int (*)(std::uintptr_t, bool, bool)>(MainBase() + InvokedAutoSave)(system, false, true) & 1) != 0;
+        if (lift && !ok)
+            *flags = static_cast<std::uint16_t>(*flags | AfterLoad);
+        if (lift && ok)
+            Logging.Log("[botw-coop] automatische opslag : het spel wilde na het laden nog %.0f s wachten, niet nodig", static_cast<double>(Peek<float>(system + 0x1b38) / 30.0f));
         static int s_Logs = 0;
-        if (ok || s_Logs++ < 20)
+        if (ok || s_Logs++ < 60)
             Logging.Log("[botw-coop] automatische opslag : %s (geblokkeerd %d, bezig %d/%d, vlaggen %x)", ok ? "gevraagd" : "het spel weigert",
                 reinterpret_cast<int (*)(std::uintptr_t, bool)>(MainBase() + IsSaveBlocked)(system, true) & 1,
                 Peek<std::int32_t>(system + 0x3c), Peek<std::int32_t>(mgr + 0x38), Peek<std::uint16_t>(system + 0x1b68));
@@ -3176,6 +3393,8 @@ namespace coop::game {
     }
 
     bool IsPouchTemporary() {
+        if (coop::minigame_guard::Isolated())
+            return true; /* ook die tas is straks weg */
         const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
         return mgr != 0 && CanRead(mgr + PouchForQuest, 1) && Peek<std::uint8_t>(mgr + PouchForQuest) != 0;
     }
@@ -3209,6 +3428,74 @@ namespace coop::game {
             return;
         *reinterpret_cast<std::int32_t*>(e.m_Item + 0x20) = value;
     }
+
+    bool EquipPouchItem(std::uintptr_t item) {
+        /*
+         * 1.9.0, zo doet het snelmenu het (main+0xe25b00) : eerst main+0xd9a4e0(tas, PouchItem*), die zet "uitgerust" (+0x24), haalt dat bij
+         * de rest van dezelfde soort weg en werkt de gegevens bij ; hij neemt zelf het slot van de tas. Daarna, behalve bij pijlen,
+         * main+0xe88fb0(PouchItem*, naam van het scherm) : die laat Link het ook echt dragen.
+         */
+        const auto mgr = s_Offsets != nullptr ? PauseMenuDataMgr() : 0;
+        const auto vtable = Peek<std::uintptr_t>(MainBase() + PouchStringVtable);
+        PouchEntry e;
+        if (mgr == 0 || vtable == 0 || item == 0 || !ReadPouchItem(item, e) || !e.m_InInventory || e.m_Type < 1 || e.m_Type > 3)
+            return false;
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t)>(MainBase() + 0xd9a4e0)(mgr, item);
+        if (e.m_Type != 2) {
+            const PouchString screen { vtable + 0x10, "MainShortCut_00Screen" };
+            reinterpret_cast<void (*)(std::uintptr_t, const PouchString&)>(MainBase() + 0xe88fb0)(item, screen);
+        }
+        return ReadPouchItem(item, e) && e.m_Equipped;
+    }
+
+    bool FinishEquip() {
+        /*
+         * 1.9.0. main+0xe88fb0 zet een verzoek in *(main+0x1e0c998) : per plek (zwaard 0, schild 1, boog 2) staat op +0x98 + plek * 0x68 +
+         * 0x50 een stand, 1 gevraagd, 2 gemaakt. main+0xb249d4 : is alles gemaakt ? Link haalt ze op in main+0xcdba80 (zijn vtable + 0xb58),
+         * maar alleen als bit 0x20 van Link + 0xc98 aan staat (main+0xcd084c). Wie de tas niet via een menu wisselt moet dat bit zelf
+         * zetten, onder het slot van Link + 0xc58 : zo doen de gebeurtenissen van het spel het (main+0x6227b4). Zonder dat bit zegt de tas de nieuwe
+         * boog en schiet Link door met de oude (gezien 26-12-2026 : drie pijlen per schot met een boog die er een schiet).
+         */
+        constexpr std::uintptr_t Creator = 0x1e0c998, AllMade = 0xb249d4, TakeThem = 0xcdba80, Lock = 0xeaff08, Unlock = 0xeaff18;
+        PlayerState st;
+        const std::uintptr_t base = MainBase();
+        const auto mgr = s_Offsets != nullptr ? Peek<std::uintptr_t>(base + Creator) : 0;
+        if (mgr == 0 || !CanRead(mgr, 0x300))
+            return true;
+        bool open = false;
+        for (std::uintptr_t slot = 0; slot < 3; slot++)
+            open |= Peek<std::int32_t>(mgr + 0x98 + slot * 0x68 + 0x50) != 0;
+        if (!open)
+            return true;
+        if (PauseReasons() != 0 || !ReadPlayer(st) || st.m_PlayerActor == 0 || !CanRead(st.m_PlayerActor, 0xca0)
+            || !reinterpret_cast<bool (*)(std::uintptr_t)>(base + AllMade)(mgr))
+            return false;
+        const auto vtable = Peek<std::uintptr_t>(st.m_PlayerActor);
+        if (vtable == 0 || !CanRead(vtable + 0xb58, 8) || Peek<std::uintptr_t>(vtable + 0xb58) != base + TakeThem) {
+            static bool s_Told = false;
+            if (!s_Told)
+                Logging.Log("[botw-coop] uitrusten : Link is hier een andere soort speler, het spel moet het zelf doen");
+            s_Told = true;
+            return false;
+        }
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + Lock)(st.m_PlayerActor + 0xc58);
+        *reinterpret_cast<std::uint32_t*>(st.m_PlayerActor + 0xc98) |= 0x20;
+        reinterpret_cast<void (*)(std::uintptr_t)>(base + Unlock)(st.m_PlayerActor + 0xc58);
+        return false;
+    }
+
+#ifdef COOP_TEST_KIT
+    bool EquipArrow(const char* name) {
+        static PouchEntry s_Entries[16];
+        const int n = ReadPouch(s_Entries, 16, 1u << 2);
+        bool found = false;
+        for (int i = 0; i < n; i++)
+            found |= std::strcmp(s_Entries[i].m_Name, name) == 0 && s_Entries[i].m_Value > 0;
+        for (int i = 0; i < n && found; i++)
+            *reinterpret_cast<std::uint8_t*>(s_Entries[i].m_Item + 0x24) = std::strcmp(s_Entries[i].m_Name, name) == 0;
+        return found;
+    }
+#endif
 
 #ifdef COOP_TEST_REMOVE_EQUIPPED
     /* Essai (NOTES 6.06) : retire l'arme equipee (type 0) par le meme chemin que le doublon d'un ramassage simultane. */
@@ -3393,13 +3680,25 @@ namespace coop::game {
         return true;
     }
 
+    bool ReadPlayerMaxima(Maxima& out) {
+        const std::uintptr_t base = MainBase();
+        const auto info = s_Offsets != nullptr ? PlayerInfo(base) : 0;
+        if (info == 0 || !CanRead(info + 0xa0, 0xc))
+            return false;
+        /* Dezelfde lezers als main+0xcc7124 en main+0xcc74b0, waarmee het spel de kopie na het laden vult. */
+        out.m_Hearts = reinterpret_cast<int (*)(bool)>(base + 0xd37ac0)(false);
+        out.m_Stamina = static_cast<int>(reinterpret_cast<float (*)(bool)>(base + 0xd38750)(false));
+        out.m_UsedHearts = static_cast<int>(Peek<float>(info + 0xa0));
+        out.m_UsedStamina = static_cast<int>(Peek<float>(info + 0xa8));
+        return out.m_Hearts > 0 && out.m_Stamina > 0;
+    }
+
     bool SetPlayerVitals(int maxHeartQuarters, float staminaMax) {
         /*
          * PlayerInfo (instance *(main+0x1e13ed0), Link a +0x60), gelezen op onze image 1.9.0 (20-12-2026) in de
          * functie van het Godinnenbeeld (main+0xbe16c0) : setMaxHearts(info, kwarten) main+0xcc70e4 (vlag
          * MaxHartValue + kopie +0xa0), setLife(info, n) main+0xcc7150, getActorMaxLife main+0xcc70cc ;
-         * setStaminaMax(info, f) main+0xcc7474 (vlag StaminaMax + kopie +0xa8 : een directe vlagwaarde werd bij het
-         * opslaan door die kopie overschreven), setStamina(info, f) main+0xcc74d8 (Link +0x186c),
+         * setStaminaMax(info, f) main+0xcc7474 (vlag StaminaMax + kopie +0xa8), setStamina(info, f) main+0xcc74d8 (Link +0x186c),
          * setStaminaCurrentMax(info, f) main+0xcc7410. Daarna ververst het spel de meters : *(main+0x1e39700)->+0xc0,
          * vtable +0x110.
          */
@@ -3407,6 +3706,8 @@ namespace coop::game {
         const auto info = PlayerInfo(base);
         if (info == 0)
             return false;
+        /* Wat er in de vlag stond (lezer main+0xd38750) : na opslaan en opnieuw laden hoort dat de hele waarde te zijn. */
+        const int was = static_cast<int>(reinterpret_cast<float (*)(bool)>(base + 0xd38750)(false));
         reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc70e4)(info, maxHeartQuarters);
         reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc7474)(info, staminaMax);
         RefreshMeters(base);
@@ -3416,8 +3717,80 @@ namespace coop::game {
         reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc74d8)(info, staminaMax);
         reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc7410)(info, staminaMax);
         RefreshMeters(base);
-        Logging.Log("[botw-coop] vitals : max %d kwarten (leven %d), stamina %d", maxHeartQuarters, maxLife,
-            static_cast<int>(staminaMax));
+        Logging.Log("[botw-coop] vitals : max %d kwarten (leven %d), stamina %d (in de save stond %d)", maxHeartQuarters, maxLife,
+            static_cast<int>(staminaMax), was);
+        return true;
+    }
+
+    namespace {
+        Vitals ReadVitalsAt(std::uintptr_t info) {
+            return { static_cast<int>(Peek<float>(info + 0xa0)), Peek<float>(info + 0xa8), Peek<float>(info + 0xa4) };
+        }
+    }
+
+    bool ReadVitals(Vitals& out) {
+        const auto info = s_Offsets != nullptr ? PlayerInfo(MainBase()) : 0;
+        if (info == 0)
+            return false;
+        out = ReadVitalsAt(info);
+        return true;
+    }
+
+    bool SetTemporaryVitals(int maxHeartQuarters, float staminaMax) {
+        const std::uintptr_t base = MainBase();
+        const auto info = s_Offsets != nullptr ? PlayerInfo(base) : 0;
+        if (info == 0)
+            return false;
+        *reinterpret_cast<float*>(info + 0xa0) = static_cast<float>(maxHeartQuarters);
+        *reinterpret_cast<float*>(info + 0xa4) = staminaMax;
+        *reinterpret_cast<float*>(info + 0xa8) = staminaMax;
+        reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc7150)(info, maxHeartQuarters);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc74d8)(info, staminaMax);
+        RefreshMeters(base);
+        return true;
+    }
+
+#ifdef COOP_REMOTE_PAD
+    void TestDie() {
+        const std::uintptr_t base = MainBase();
+        const auto info = s_Offsets != nullptr ? PlayerInfo(base) : 0;
+        if (info != 0)
+            reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc7150)(info, 0);
+        Logging.Log("[botw-coop] test : leven op nul");
+    }
+
+    void TestVitals(bool extra) {
+        const std::uintptr_t base = MainBase();
+        const auto info = s_Offsets != nullptr ? PlayerInfo(base) : 0;
+        if (info == 0)
+            return;
+        const Vitals now = ReadVitalsAt(info);
+        const int life = extra ? now.m_Hearts + 8 : now.m_Hearts / 2;
+        const float stamina = extra ? now.m_StaminaMax + 400.0f : now.m_StaminaMax;
+        reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc7150)(info, life);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc74d8)(info, stamina);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc7410)(info, stamina);
+        RefreshMeters(base);
+        Logging.Log("[botw-coop] test : leven %d van %d kwart, stamina %.0f van %.0f", life, now.m_Hearts, static_cast<double>(stamina),
+            static_cast<double>(now.m_StaminaMax));
+    }
+#endif
+
+    bool DropTemporaryVitals() {
+        const std::uintptr_t base = MainBase();
+        const auto info = s_Offsets != nullptr ? PlayerInfo(base) : 0;
+        if (info == 0)
+            return false;
+        /* Dezelfde drie functies waarmee het spel de kopieen bij het laden uit de vlaggen vult. */
+        for (const std::uintptr_t fromFlag : { 0xcc7124ul, 0xcc744cul, 0xcc74b0ul })
+            reinterpret_cast<void (*)(std::uintptr_t)>(base + fromFlag)(info);
+        const Vitals now = ReadVitalsAt(info);
+        int life = 0, maxLife = 0;
+        std::uintptr_t lifePtr = 0;
+        if (GetPlayerLife(life, maxLife, lifePtr) && life > now.m_Hearts && now.m_Hearts > 0)
+            reinterpret_cast<void (*)(std::uintptr_t, int)>(base + 0xcc7150)(info, now.m_Hearts);
+        reinterpret_cast<void (*)(std::uintptr_t, float)>(base + 0xcc74d8)(info, now.m_StaminaMax);
+        RefreshMeters(base);
         return true;
     }
 
@@ -3669,6 +4042,29 @@ namespace coop::game {
         const auto holder = LooksLikeHeapPtr(list) ? Peek<std::uintptr_t>(list) : 0;
         if (LooksLikeHeapPtr(holder))
             *reinterpret_cast<std::uint8_t*>(holder + 30) &= static_cast<std::uint8_t>(~0x20u);
+    }
+
+    std::uintptr_t ModelsOf(std::uintptr_t actor) {
+        const auto models = s_Offsets != nullptr && actor != 0 ? Peek<std::uintptr_t>(actor + 0x4e0) : 0;
+        const auto list = LooksLikeHeapPtr(models) ? Peek<std::uintptr_t>(models + 0x40) : 0;
+        const int n = LooksLikeHeapPtr(list) ? Peek<int>(models + 0x38) : 0;
+        if (n <= 0 || n > 64)
+            return 0;
+        for (int i = 0; i < n; i++) { /* ShowSkin leest van elk deel het bestand (+0xe0) zonder te kijken of het er is */
+            const auto holder = Peek<std::uintptr_t>(list + i * 8);
+            const auto unit = LooksLikeHeapPtr(holder) ? Peek<std::uintptr_t>(holder) : 0;
+            if (!LooksLikeHeapPtr(unit) || Peek<std::uintptr_t>(unit + 0xe0) == 0)
+                return 0;
+        }
+        return models;
+    }
+
+    void ShowSkin(std::uintptr_t body, std::uintptr_t piece, bool visible) {
+        /* main+0x126ba4c (beheer, niet gebruikt ; modellen van Link ; modellen van het stuk of 0 = alles ; tonen) : elk materiaal van
+           Link met een groep (HideMaterialGroup) die het stuk ook noemt, gaat aan of uit. Zo doet main+0x1175324 het bij Link zelf. */
+        constexpr std::uintptr_t SetGroups = 0x126ba4c;
+        if (body != 0)
+            reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, bool)>(MainBase() + SetGroups)(0, body, piece, visible);
     }
 
     bool ReadBone(std::uintptr_t actor, const char* name, Bone& bone, float rel[12]) {
@@ -3968,6 +4364,25 @@ namespace coop::game {
         const bool ok = reinterpret_cast<Call>(base + EvtCallEvent)(mgr, meta, 0, 0);
         reinterpret_cast<Dtor>(base + EvtMetadataDtor)(meta);
         return ok;
+    }
+
+    bool WallBetween(const float from[3], const float to[3]) {
+        /* bool (const Vec3* van, const Vec3* naar, Vec3* raakpunt, Vec3* normaal, void*, float omhoog) : lagen EntityGround (8..10),
+           EntityGroundObject (2) en EntityTree (12), met een eigen leesslot op de wereld van de natuurkunde (main+0x13055dc). */
+        using RayFn = bool (*)(const float*, const float*, float*, float*, void*, float);
+        return IsSupported() && reinterpret_cast<RayFn>(MainBase() + 0xbd78a0)(from, to, nullptr, nullptr, nullptr, 0.0f);
+    }
+
+    std::uint32_t LastRiddenHorseId() {
+        /* Paardenbeheerder (1.9.0) : wijzer op main+0x1e3c870, koppeling op +0x30 (volgnummer op +0x38, -1 = leeg). Het spel zet hem bij
+           het opstappen (main+0x11c24bc) en als het het paard uit de save neerzet (main+0x11be600). Alleen lezen. */
+        if (!IsSupported())
+            return 0;
+        const auto manager = Peek<std::uintptr_t>(MainBase() + 0x1e3c870);
+        if (!LooksLikeHeapPtr(manager) || !CanRead(manager, 0x40))
+            return 0;
+        const auto id = Peek<std::uint32_t>(manager + 0x38);
+        return id != 0xffffffffu ? id : 0;
     }
 
     bool ContentFileExists(const char* path) {
