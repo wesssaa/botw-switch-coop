@@ -64,6 +64,7 @@ sealed class ControlsModel(string exe, string dataDir, Settings settings, Action
     /// <summary>Vlak voor het spelen: staan de controllers van nu er nog goed bij?</summary>
     public void RefreshLaterPads()
     {
+        RenewMouse();
         if (Now()?.Entry is not { } entry || !RyujinxInput.HasMouse(entry) || Running(exe) || RyujinxInput.Assigned(dataDir, exe) is not { } assigned)
             return;
         var memory = new ControlsMemory();
@@ -98,12 +99,44 @@ sealed class ControlsModel(string exe, string dataDir, Settings settings, Action
             LaterPads();   // met toetsenbord en muis kan deze controller er tijdens het spelen bij komen
     }
 
+    /// <summary>
+    /// De knoppen van V1.3 erbij (<see cref="KeyMouse.Renew"/>), een keer. De toetsen in Ryujinx en die van de launcher gaan samen, dus niet
+    /// zolang Ryujinx open is. Wie nooit toetsenbord en muis had: niets.
+    /// </summary>
+    public void RenewMouse()
+    {
+        var memory = new ControlsMemory();
+        var current = Now()?.Entry is { } entry && RyujinxInput.HasMouse(entry) ? entry : null;
+        var layout = current ?? memory.LayoutFor(PadDevice.KeyboardMouse);
+        if (memory.Busy || memory.MouseSaved == null && layout == null || KeyMouse.From(memory.MouseSaved ?? []).Version >= KeyMouse.Newest || Running(exe))
+            return;
+        var (next, mouse) = KeyMouse.Renew(layout ?? KeyMouse.OldLayout(), memory.MouseSaved);
+        if (layout != null && !RyujinxInput.SameLayout(next, layout))
+        {
+            if (current == null)
+                memory.SetLayout(PadDevice.KeyboardMouse, next);
+            else if (!Apply(next, false, sameDevice: true))
+                return;
+        }
+        SaveMouse(mouse);
+    }
+
     /// <summary>De muis en de tweede toetsen bewaren. Dat staat los van Ryujinx en werkt dus meteen, ook tijdens het spelen.</summary>
     public void SaveMouse(KeyMouse mouse)
     {
         new ControlsMemory().SetMouse(mouse);
         MouseFeed.Reload();
     }
+
+    /// <summary>Het overzicht in het spel: aan of uit en waar. Werkt meteen, ook tijdens het spelen.</summary>
+    public void SaveMouseHud(KeyMouseHudPlace place)
+    {
+        new ControlsMemory().SetMouseHud(place);
+        MouseFeed.Reload();
+    }
+
+    /// <summary>De sneltoets van dat overzicht: een die Ryujinx zelf niet gebruikt.</summary>
+    public string MouseHudKey => KeyMouseHudKey.Pick(RyujinxControllers.Read(RyujinxControllers.Effective(dataDir, exe).Item1)).Name;
 
     public bool Waiting => new ControlsMemory().Waiting != null;
 
@@ -131,12 +164,15 @@ sealed class ControlsModel(string exe, string dataDir, Settings settings, Action
         if (!s_backedUp)
             SettingsBackup.Create(settings, dataDir, log);
         s_backedUp = true;
+        SettingsGuard.Chosen(now.File, "input_config", "player_input_assignments");   // dit is een keuze, geen gevolg van het bijwerken
         memory.Mark(now.Entry);
         memory.Before(now.Entry, entry, sameDevice);
         var swaps = RyujinxInput.Save(dataDir, exe, entry, layoutChanged, false, RyujinxInput.HasMouse(entry) ? LaterPads() : null, memory.SwapOurs);
         memory = new ControlsMemory();   // EntryFor kan intussen iets over een sensor hebben onthouden
         memory.After(entry);
         memory.SetSwapOurs(swaps);
+        if (RyujinxInput.HasMouse(entry) && memory.Mouse is { Version: >= KeyMouse.Newest } mouse && mouse.Settle(entry))
+            SaveMouse(mouse);
         return true;
     }
 

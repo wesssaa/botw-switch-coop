@@ -122,6 +122,17 @@ static class ControlNames
         }
     }
 
+    /// <summary>De plek van een toets op dit toetsenbord (scancode, extended is +256), of 0. Een oude Ryujinx bedoelt letters: dan de plek van die letter.</summary>
+    public static int PlaceOf(string name, bool physical)
+    {
+        if (!s_codes.TryGetValue(name, out var code))
+            return 0;
+        if (physical || !Typing(code))
+            return code;
+        var key = name.Length == 1 ? name[0] : name.StartsWith("Number", StringComparison.Ordinal) ? name[6] : s_logical.FirstOrDefault(x => x.Value == name).Key;
+        return key == 0 ? code : (int)MapVirtualKeyW((uint)key, 0);
+    }
+
     static string Key(string value, bool physical)
     {
         // Bij plekken: tonen wat er op dit toetsenbord op die plek staat (op AZERTY is « Q » dus A).

@@ -61,6 +61,8 @@ namespace coop::game {
      * apres un Game Over). Calcule par le fil du jeu, lisible de tout fil.
      */
     bool IsWorldReady();
+    /* Is er een Link ? Niet op het titelscherm, en niet tijdens het laden. Elke draad. */
+    bool HasPlayer();
 
     /* Waarom het spel stilstaat, een bit per reden (main+0x1e1611c) ; 0 als het loopt. 1 en 2 : menuschermen ;
        9 : de grond om Link is nog niet geladen (main+0xc43cbc vraagt dat aan main+0x10b7a40). Speldraad. */
@@ -565,6 +567,11 @@ namespace coop::game {
     /* Daarna elk beeld, tot het waar geeft : EquipPouchItem vraagt het spel alleen om de boog of het schild te maken, en Link pakt hem pas als
        hem dat gezegd wordt. Het spel doet dat zelf bij het sluiten van een menu. Speldraad. */
     bool FinishEquip();
+    /* De gekozen rune van de tablet : 0 ronde bom, 1 vierkante, 2 Magnesis, 3 Stasis, 4 Cryonis, 5 camera, 6 motor, 7 amiibo ; -1 geen. Op -1
+       opent het spel het runemenu nooit, ook niet als alle runen er zijn. -2 : niet te lezen. Speldraad. */
+    int SelectedRune();
+    /* Kies de eerste rune die deze speler heeft (geen amiibo), zoals het snelmenu dat doet. Geeft hem terug, -1 : hij heeft er geen. Speldraad. */
+    int SelectFirstRune();
     /* Het spel zelf zou dit nu niet kunnen oppakken (vak vol, stapel boven 999). */
     bool CannotGetItem(const char* name, int count);
     /* Tijdelijke tas (Proef van het Zwaard, Eventide) : het spel gooit die straks weg. */
@@ -606,6 +613,9 @@ namespace coop::game {
 
     /* Etat de l'ecran de carte. Peut rester actif quand la simulation a repris. */
     bool IsMapScreenActive();
+
+    /* Een scherm van het spel dat nu opengaat of open is (niet : dat nog op "gaat dicht" staat). Plek in de lijst main+0x1d4e3e8. */
+    bool IsScreenOpen(int index);
 
     /* Kaart echt open : het scherm staat aan en het spel staat stil voor een menu. Na een reis kan het scherm op
        "gaat dicht" blijven staan terwijl de speler gewoon speelt. */

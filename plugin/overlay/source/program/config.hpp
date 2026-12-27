@@ -204,6 +204,11 @@ namespace coop::config {
     inline std::atomic<std::uint16_t> g_DesktopHudPort { 0 };
     /* Toetsenbord en muis (mouse_input.hpp) : TCP-poort van de launcher op deze pc, 0 = geen muis. */
     inline std::atomic<std::uint16_t> g_MousePort { 0 };
+    inline std::atomic<std::uint16_t> g_IconPort { 0 };   /* knopplaatjes (key_icons.hpp) */
+#ifdef COOP_TEST_KIT
+    /* Proef met de gedeelde opdrachten van Ryujinx (net_probe.cpp, Turn) : socket_turns=0 zet het wachten op elkaar uit, socket_stress=1 leest zonder pauze. */
+    inline std::atomic<bool> g_SocketTurns { true }, g_SocketStress { false };
+#endif
     inline int g_ReviveDelayS = 120;
 
     /* Groupes de drapeaux actifs (bit n = groupe n). Par defaut 1 et 2. */

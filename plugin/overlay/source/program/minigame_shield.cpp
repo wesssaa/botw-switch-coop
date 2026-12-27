@@ -104,8 +104,8 @@ namespace coop::minigame_shield {
         }
         if (!s_Ok && guarded && !s_Told && !look.m_Menu && waited > SayMs) {
             s_Told = true;
-            coop::notify::Post(look.m_Have ? Tr("Open de tas (+): doe het Dageraadschild om", "Open the bag (+): put on the Radiant Shield")
-                                           : Tr("Open de tas (+): doe je schild om", "Open the bag (+): put on your shield"),
+            coop::notify::Post(look.m_Have ? Tr("Tas ({P}): doe het Dageraadschild om", "Bag ({P}): put on the Radiant Shield")
+                                           : Tr("Open de tas ({P}): doe je schild om", "Open the bag ({P}): put on your shield"),
                 coop::notify::TagMinigame);
         }
         return s_Ok;

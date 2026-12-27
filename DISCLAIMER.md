@@ -17,7 +17,7 @@ This explains in plain language what you are using. It does not replace the lice
   contain bugs or damage co-op progress.
 - **Back up your saves.** Do it before the first time and regularly after that. The
   [README](README.md#your-saves-and-backups) explains how.
-- **Play with people you trust.** Your friend's PC connects to yours. Read [PRIVACY.md](PRIVACY.md) to see what is
+- **Play with people you trust.** Your PCs connect to each other. Read [PRIVACY.md](PRIVACY.md) to see what is
   shared.
 - **Get it from the right place.** We only publish on the
   [Releases page](https://github.com/wesssaa/botw-switch-coop/releases) of this repository. We can't say anything about

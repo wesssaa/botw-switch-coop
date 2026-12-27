@@ -1,14 +1,18 @@
 #include "minigame_menu.hpp"
 
+#include "clip_text.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
 #include "game.hpp"
 #include "give_count.hpp"
 #include "host_wait.hpp"
+#include "key_icons.hpp"
+#include "key_tips.hpp"
 #include "minigame.hpp"
 #include "minigame_menu_rules.hpp"
 #include "minigame_track.hpp"
+#include "mouse_input.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "players.hpp"
@@ -636,7 +640,8 @@ namespace coop::minigame_menu {
                     Tr("spelers", "players"));
                 return;
             }
-            say(s_View == View::List ? Tr("A: kiezen \xc2\xb7 B: terug", "A: choose \xc2\xb7 B: back") : Tr("B: terug", "B: back"));
+            coop::key_icons::Fill(s_View == View::List ? Tr("{A}: kiezen \xc2\xb7 {B}: terug", "{A}: choose \xc2\xb7 {B}: back") : Tr("{B}: terug", "{B}: back"),
+                s_Help, sizeof(s_Help));
         }
 
 #ifdef COOP_REMOTE_PAD
@@ -769,6 +774,7 @@ namespace coop::minigame_menu {
             s_CalcMs = 0;
             s_ListMs.store(0, std::memory_order_relaxed);
             Call<void>(PageSetup, self, heap);
+            key_tips::SystemMade(self);
             if (coop::minigame::Count() == 0)
                 return;
             const bool made = Read<std::uintptr_t>(self + 0x160) == 0 && AddButton(self, heap);
@@ -781,10 +787,11 @@ namespace coop::minigame_menu {
 
         void Calc(std::uintptr_t self) {
             Call<void>(PageCalc, self);
+            key_tips::SystemFrame(self);
             if (s_Page != 0 && self == s_Page)
                 return UpdatePage(coop::clock::NowMs());
             static bool s_Said = false;
-            if (s_Page == 0 && !s_Said) {
+            if (s_Page == 0 && !s_Said && coop::minigame::Count() != 0) {
                 s_Said = true;
                 Logging.Log("[botw-coop] minigames in het menu : systeemmenu zonder onze knop (was het al opgezet voor wij begonnen ?)");
             }
@@ -806,7 +813,8 @@ namespace coop::minigame_menu {
                 static_cast<int>(coop::minigame::Now()));
         }
 
-        /* Alleen met minigames=1, en alleen als alle drie de vakken nog van het spel zijn. */
+        /* Ook zonder minigames : het overzicht van de knoppen staat op dezelfde bladzijde (key_tips). Alleen als alle drie de vakken nog van het
+           spel zijn. */
         void Install() {
             const auto table = Base() + PageVtable;
             const struct {
@@ -851,6 +859,8 @@ namespace coop::minigame_menu {
             std::snprintf(s_QuestionGame, sizeof(s_QuestionGame), "%s", game);
             std::snprintf(s_Question, sizeof(s_Question), Tr("%s: doe je mee met %s?", "%s: will you join %s?"),
                 coop::net_probe::ShortName(invite.m_From, 13).c, game);
+            if (coop::TextLength(s_Question) > coop::notify::BannerChars)
+                std::snprintf(s_Question, sizeof(s_Question), Tr("%s vraagt: %s?", "%s asks: %s?"), coop::net_probe::ShortName(invite.m_From, 13).c, game);
             coop::tpa::AskGame(true);
         }
 
@@ -887,13 +897,15 @@ namespace coop::minigame_menu {
     }
 
     void OnFrame() {
-        if (coop::minigame::Count() == 0 || !coop::game::IsSupported())
+        if (!coop::game::IsSupported())
             return;
         static bool s_Installed = false;
         if (!s_Installed) {
             s_Installed = true;
             Install();
         }
+        if (coop::minigame::Count() == 0)
+            return;
         const auto now = coop::clock::NowMs();
         FollowInvite();
         AnnounceResult(now);
@@ -957,7 +969,11 @@ namespace coop::minigame_menu {
 
     /* Na de uitslag stelt onze eigen minigame de vraag : dan speelt er al een, en kan er van een ander geen openstaan. */
     static bool Again() { return coop::minigame::Now() == coop::minigame::State::Finished; }
-    const char* Question() { return Again() ? Tr("Houd in: links = nog eens, rechts = terug", "Hold a stick in: left = again, right = back") : s_Question; }
+    const char* Question() {
+        static char s_Keys[96];   /* speldraad (tpa.cpp) */
+        return !Again() ? s_Question : coop::mouse_input::KeyText(s_Keys, sizeof(s_Keys), coop::notify::BannerChars, coop::mouse::Ask::Again) ? s_Keys
+            : Tr("Houd in: links = nog eens, rechts = terug", "Hold a stick in: left = again, right = back");
+    }
     const char* QuestionGame() { return Again() ? Tr("Nog eens", "Again") : s_QuestionGame; }
 
     /* Tijdens een spel om punten staat er bovenaan een regel met de stand. */

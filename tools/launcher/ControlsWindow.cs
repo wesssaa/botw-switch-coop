@@ -375,7 +375,7 @@ sealed class ControlsPanel : Panel
         // Wat de co-op-mod toevoegt, tussen de vraag en de vakken.
         _guide = new ControlsGuide.Picture(S) { BackColor = back };
         _helpFold = new FoldOut(this, _help, _guide, S, under: _note) { TabIndex = 0, Top = S(CardTop) };
-        _helpFold.Opening += () => _guide.Fit(S(Wide));
+        _helpFold.Opening += () => { _guide.Use(KeyNames()); _guide.Fit(S(Wide)); };
         _helpFold.Fit(S(Wide));   // de regel erboven is smaller
         _addHost = new Panel { BackColor = back, Height = 0 };
         _addFold = new FoldOut(this, _add, _addHost, S, under: _refresh) { TabIndex = 4 };
@@ -721,6 +721,7 @@ sealed class ControlsPanel : Panel
         _motion.Locked = none || now?.Entry == null;
         var keys = _model != null && current is { IsKeyboard: true };
         _mouse.Checked = current is { HasMouse: true };
+        _guide.Use(KeyNames());
         _mouse.Visible = _mouseNote.Visible = keys;
         _motion.Visible = _motionNote.Visible = _model != null && !keys;
         _tip.SetToolTip(_motion, !_motion.Locked ? "" : current is { IsKeyboard: false } ? L.T("Deze controller heeft geen bewegingssensor.", "This controller has no motion sensor.")
@@ -904,6 +905,17 @@ sealed class ControlsPanel : Panel
     internal FoldOut FoldForTest => _fold;
     internal ButtonsPanel LayoutForTest => _layout as ButtonsPanel;
     internal KeyMousePanel MouseLayoutForTest => _layout as KeyMousePanel;
+    /// <summary>Speel je met toetsenbord en muis, dan noemt de uitleg over de co-op-knoppen jouw eigen toetsen.</summary>
+    ControlsGuide.Picture.KeyNames KeyNames()
+    {
+        if (_model?.Now()?.Entry is not { } entry || !RyujinxInput.HasMouse(entry))
+            return null;
+        var mouse = new ControlsMemory().Mouse;
+        string Name(string slot) => GameActions.Both(mouse, entry, slot, SideButtons.Shown(mouse), _model.PhysicalKeys);
+        return new(Name("LeftClick"), Name("RightClick"), Name("Minus"), Name("A"));
+    }
+
+    internal ControlsGuide.Picture GuideForTest => _guide;
     internal bool MouseCheckedForTest => _mouse.Checked;
     internal string KeyboardTitleForTest => _keyboard.Title;
     internal void ToggleMouseForTest() => _mouse.ClickForTest();

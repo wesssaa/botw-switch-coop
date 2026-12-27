@@ -10,6 +10,7 @@
 #include "game.hpp"
 #include "gear.hpp"
 #include "ice.hpp"
+#include "key_tips.hpp"
 #include "rune_share.hpp"
 #include "input_inject.hpp"
 #include "net_probe.hpp"
@@ -90,6 +91,8 @@ extern "C" void exl_main(void* x0, void* x1) {
         coop::map_arrow::Install();
         /* Voorwerpen geven vanuit het inventarismenu. */
         coop::menu_give::Install();
+        /* Uitleg met een plaatje van de controller : de knop of toets van deze speler. */
+        coop::key_tips::Install();
         /* Treffer van de partner als echte klap van het spel (schrik/omvallen, leven, onkwetsbaarheidstijd). */
         coop::player_damage::Install();
         coop::enemy_life::Install();

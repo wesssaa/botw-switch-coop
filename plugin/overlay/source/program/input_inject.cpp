@@ -2,6 +2,8 @@
 #include <atomic>
 #include "anim_state.hpp"
 #include "arrows.hpp"
+#include "key_icons.hpp"
+#include "key_tips.hpp"
 #include "notify.hpp"
 #include "warp.hpp"
 #include "status.hpp"
@@ -49,6 +51,7 @@
 #include "map_share.hpp"
 #include "menu_give.hpp"
 #include "mouse_input.hpp"
+#include "mouse_moves.hpp"
 #include "minigame.hpp"
 #include "minigame_menu.hpp"
 #include "minigame_ramp.hpp"
@@ -283,17 +286,34 @@ namespace coop::input_inject {
             (void)style;
             s_Calls++;
             const std::uint32_t now = NowMs();
+            if (states != nullptr && count > 0 && (states[0].m_Attributes & 1) != 0 && states[0].m_Buttons != 0)
+                coop::key_icons::Pressed();
             /* Toetsenbord en muis : voor alles hieronder gewoon knoppen en een rechterstick van deze controller. */
             if (coop::mouse_input::Output mouse; states != nullptr && count > 0 && (states[0].m_Attributes & 1) != 0
                     && coop::mouse_input::Read(states[0].m_Buttons, mouse))
                 for (int i = 0; i < count; i++) {
+                    if (mouse.m_Own) {   /* eigen toetsen voor deze situatie, in plaats van die van Ryujinx */
+                        const auto pad = coop::situation::Instead({ states[i].m_Buttons, states[i].m_StickLX, states[i].m_StickLY, states[i].m_StickRX,
+                            states[i].m_StickRY }, mouse.m_Sticks);
+                        states[i].m_Buttons = pad.m_Buttons;
+                        states[i].m_StickLX = pad.m_LX;
+                        states[i].m_StickLY = pad.m_LY;
+                        states[i].m_StickRX = pad.m_RX;
+                        states[i].m_StickRY = pad.m_RY;
+                    }
                     if (mouse.m_Stick) {
                         constexpr std::uint64_t StickRMask = 0xfull << 20;
                         states[i].m_Buttons &= ~StickRMask;
                         states[i].m_StickRX = mouse.m_StickRX;
                         states[i].m_StickRY = mouse.m_StickRY;
                     }
-                    states[i].m_Buttons |= mouse.m_Buttons;
+                    states[i].m_Buttons = (states[i].m_Buttons | mouse.m_Buttons) & ~mouse.m_Dead;
+                    /* Muis in een menu ; wie zelf de stick gebruikt gaat voor. */
+                    if (constexpr int Still = 8000; (mouse.m_StickLX != 0 || mouse.m_StickLY != 0) && states[i].m_StickLX > -Still && states[i].m_StickLX < Still
+                            && states[i].m_StickLY > -Still && states[i].m_StickLY < Still) {
+                        states[i].m_StickLX = mouse.m_StickLX;
+                        states[i].m_StickLY = mouse.m_StickLY;
+                    }
                 }
             /* Min-knop (HidNpadButton_Minus, bit 11) : de kaart gaat open, map_marker.cpp zet de stempel dan
                meteen op de echte plek van de partner. */
@@ -459,6 +479,8 @@ namespace coop::input_inject {
                 coop::minigame::OnFrame();
                 coop::minigame_ramp::OnFrame();
                 coop::minigame_menu::OnFrame();
+                coop::key_tips::OnFrame();
+                coop::mouse_moves::OnFrame();
                 COOP_PART(Rest);
 #if defined(COOP_TEST_RUTA) && defined(COOP_REMOTE_PAD)
                 coop::ruta_telemetry::OnFrame();
@@ -933,6 +955,9 @@ namespace coop::input_inject {
             if (!connected && pad != nullptr)
                 pad->m_Buttons = 0;
             if (connected) {
+                if (const auto run = coop::mouse_moves::Whistle(states[0].m_Buttons, states[0].m_StickLX, states[0].m_StickLY); run.m_Active)
+                    for (int i = 0; i < count; i++)
+                        states[i].m_Buttons = (states[i].m_Buttons & ~run.m_Clear) | run.m_Add;
                 constexpr std::uint64_t StickL = 0x10;
                 const std::uint64_t direction = coop::StickDirection(states[0].m_StickLX, states[0].m_StickLY, pad != nullptr ? pad->m_Buttons : 0);
                 const std::uint64_t buttons = MergePads(pad, (states[0].m_Buttons & ~coop::StickLMask) | direction);

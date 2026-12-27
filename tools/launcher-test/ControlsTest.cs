@@ -50,6 +50,7 @@ static partial class ControlsTest
             Page();
             OtherLayout();
             KeyboardAndMouse();
+            ButtonPictures();
             Motion();
             Names();
             Lines();
@@ -301,15 +302,15 @@ static partial class ControlsTest
         s_check("andere kaart: de indeling van toetsenbord en muis klapt uit, je speelt nog met de controller", page.MouseLayoutForTest?.DeviceId == KeyMouse.Id && m.Now().Id == s_xbox.Id && page.PadChosenForTest && Untouched());
         s_check("andere kaart: er staat bij waar je nu mee speelt", page.UseForTest?.Contains(s_xbox.Title) == true);
         page.MouseLayoutForTest.Wait("X");
-        page.MouseLayoutForTest.Take("T");
-        s_check("andere kaart: toets veranderd en bewaard, de keuze en Ryujinx niet", KeyOf(m.LayoutOf(PadDevice.KeyboardMouse), "X") == "T" && page.MouseLayoutForTest.KeysForTest["T"] == L.T("Springen", "Jump") && !page.MouseLayoutForTest.KeysForTest.ContainsKey("Space") && Untouched() && m.Now().Id == s_xbox.Id);
+        page.MouseLayoutForTest.Take("H");
+        s_check("andere kaart: toets veranderd en bewaard, de keuze en Ryujinx niet", KeyOf(m.LayoutOf(PadDevice.KeyboardMouse), "X") == "H" && page.MouseLayoutForTest.KeysForTest["H"] == L.T("Springen", "Jump") && !page.MouseLayoutForTest.KeysForTest.ContainsKey("Space") && Untouched() && m.Now().Id == s_xbox.Id);
         page.Reload();
         s_check("andere kaart: de pagina ververst zich, de indeling blijft staan", page.EditingForTest == KeyMouse.Id);
         page.ClickEditForTest(false);
         s_check("andere kaart: dan de eigen controller, zonder die regel", page.EditingForTest == s_xbox.Id && page.UseForTest == null && page.MouseLayoutForTest == null);
         page.ClickEditForTest(true);
         page.ClickUseForTest();
-        s_check("hiermee spelen: nu wel gekozen, met de aangepaste toets", m.Now().Id == KeyMouse.Id && KeyOf(Player(Load(), "Player1"), "X") == "T" && page.KeyboardChosenForTest && page.UseForTest == null && page.EditingForTest == KeyMouse.Id);
+        s_check("hiermee spelen: nu wel gekozen, met de aangepaste toets", m.Now().Id == KeyMouse.Id && KeyOf(Player(Load(), "Player1"), "X") == "H" && page.KeyboardChosenForTest && page.UseForTest == null && page.EditingForTest == KeyMouse.Id);
 
         // Geen controller, en er is er nog nooit een geweest.
         m = Fresh();

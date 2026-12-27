@@ -108,9 +108,9 @@ namespace coop::status {
                 char msg[64];
                 /* Vie deja pleine : pas de « +0,00 cœurs » (essai ganon14), on le dit simplement. */
                 if (gain == 0)
-                    std::snprintf(msg, sizeof(msg), Tr("Eten van %s: hartjes al vol", "Meal from %s: hearts already full"), coop::net_probe::Name(g_MealFrom.load()).c);
+                    std::snprintf(msg, sizeof(msg), Tr("Eten van %s: hartjes al vol", "Meal from %s: hearts already full"), coop::net_probe::ShortName(g_MealFrom.load(), 15).c);
                 else
-                    std::snprintf(msg, sizeof(msg), Tr("Eten van %s: +%d,%02d hartjes", "Meal from %s: +%d.%02d hearts"), coop::net_probe::Name(g_MealFrom.load()).c,
+                    std::snprintf(msg, sizeof(msg), Tr("Eten van %s: +%d,%02d hartjes", "Meal from %s: +%d.%02d hearts"), coop::net_probe::ShortName(g_MealFrom.load(), 15).c,
                         gain / 4, (gain % 4) * 25);
                 coop::notify::Post(msg);
                 life = healed;

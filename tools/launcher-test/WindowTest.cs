@@ -80,6 +80,8 @@ static class WindowTest
             Settings.WorkDirOverride = Path.Combine(dir, "werk");
             Probe.TimingFile = Path.Combine(dir, "tijden.txt");   // geen vragen, niets online en geen controllers zoeken
             MainForm.StartBackup = Task.CompletedTask;
+            PointerTest.Hidden(Check);
+            KeyMouseHudTest.Hidden(Check);
             Rectangle normal = default;
             Form(dir, async form =>
             {

@@ -322,6 +322,8 @@ namespace coop::vehicle {
         return s_Last;
     }
 
+    bool OnBike() { return s_LocalKind == Bike; }
+
     void OnFrameLocal() {
 #ifdef COOP_REMOTE_PAD
         static int s_Spawned = 0;

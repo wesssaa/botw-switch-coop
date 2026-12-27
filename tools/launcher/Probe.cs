@@ -129,6 +129,14 @@ static class Probe
         Directory.CreateDirectory(Path.Combine(fake, "system"));
         File.WriteAllText(Path.Combine(fake, "system", "Profiles.json"), """{"profiles":[{"user_id":"00000000000000010000000000000000","name":"RyuPlayer"},{"user_id":"00000000000000020000000000000000","name":"Zelda co-op"}],"last_opened":"00000000000000010000000000000000"}""");
         File.WriteAllText(Path.Combine(fake, "Config.json"), """{"version":73,"res_scale":1,"max_anisotropy":-1,"graphics_backend":"Vulkan","anti_aliasing":"None","scaling_filter":"Bilinear","enable_vsync":true,"vsync_mode":"Switch","enable_shader_cache":true,"enable_ptc":true,"enable_low_power_ptc":false,"backend_threading":"Auto","memory_manager_mode":"HostMappedUnchecked","dram_size":"MemoryConfiguration4GiB","enable_texture_recompression":false,"enable_macro_hle":true,"input_config":[]}""");
+        // --alleen besturing : alleen de pagina Besturing en het overzicht in het spel.
+        if (Array.IndexOf(args, "--alleen") is >= 0 and var just && just + 1 < args.Length && args[just + 1] == "besturing")
+        {
+            Directory.Delete(fake, true);
+            var size = Array.IndexOf(args, "--scale") is >= 0 and var s && s + 1 < args.Length ? float.Parse(args[s + 1], System.Globalization.CultureInfo.InvariantCulture) : 1;
+            RenderControls(dir, suffix, v => (int)Math.Round(v * size));
+            return 0;
+        }
         // --alleen groot : alleen het venster op alle maten.
         if (Array.IndexOf(args, "--alleen") >= 0 && Settings.WorkDirOverride != null)
         {
@@ -474,7 +482,12 @@ static class Probe
                         Shot(host, "muis-open");
                     Save(panel.MouseLayoutForTest, Path.Combine(dir, $"besturing-muis-{(side ? "zijknoppen" : "gewoon")}{suffix}.png"));
                     if (side)
+                    {
+                        // Breed: toetsenbord, muis en controller naast elkaar.
+                        panel.MouseLayoutForTest.Place(1251);
+                        Save(panel.MouseLayoutForTest, Path.Combine(dir, $"besturing-muis-zijknoppen-breed{suffix}.png"));
                         continue;
+                    }
                     var layout = panel.MouseLayoutForTest;
                     layout.PointForTest("ZL");
                     Save(layout, Path.Combine(dir, $"besturing-muis-aangewezen{suffix}.png"));
@@ -484,6 +497,30 @@ static class Probe
                     panel.FoldForTest.Set(false, animate: false);
                 }
             }
+            using (var host = Host(out var panel))
+            {
+                panel.Found([]);
+                panel.FoldForTest.Set(true, animate: false);
+                foreach (var s in Situations.Own)
+                {
+                    panel.MouseLayoutForTest.Go(s);
+                    panel.MouseLayoutForTest.Place(1251);
+                    Save(panel.MouseLayoutForTest, Path.Combine(dir, $"besturing-situatie-{Situations.Saved(s)}{suffix}.png"));
+                    if (s == Situation.Motor)
+                    {
+                        panel.MouseLayoutForTest.Place(768);
+                        Save(panel.MouseLayoutForTest, Path.Combine(dir, $"besturing-situatie-{Situations.Saved(s)}-smal{suffix}.png"));
+                    }
+                    var (entry, mouse) = KeyMouse.Default().Under(KeyMouse.Layout(), s);
+                    foreach (var percent in new[] { 80, 100, 170 })
+                        using (var picture = new KeyMouseHudArt(mouse, entry, true, true, "F7", 1920, s, percent).Draw(loose: percent == 170))
+                            picture.Save(Path.Combine(dir, $"overzicht-{Situations.Saved(s)}-{percent}{suffix}.png"));
+                }
+            }
+            foreach (var wide in new[] { 1536, 1597, 1920 })
+                foreach (var side in new[] { true, false })
+                    using (var picture = new KeyMouseHudArt(KeyMouse.Default(), KeyMouse.Layout(), true, side, "F7", wide).Draw(loose: wide == 1597))
+                        picture.Save(Path.Combine(dir, $"overzicht-{wide}{(side ? "" : "-gewoon")}{suffix}.png"));
             using (var question = ControlsQuestion.Build(S, ControlsWatch.MouseTitle, ControlsWatch.MouseText, ControlsWatch.MouseAnswers, _ => { }))
                 Shot(question, "muis-vraag");
         }

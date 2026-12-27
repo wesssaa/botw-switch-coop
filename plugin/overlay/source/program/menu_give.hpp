@@ -7,10 +7,14 @@
  * aantal, "< 5 / 200 >" : links en rechts 1, omhoog en omlaag 10, A geeft, B gaat een stap terug.
  * Alles hier draait op de draad van het menu, behalve FilterPad ; de tas zelf verandert alleen in transfers.cpp.
  */
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
 namespace coop::menu_give {
+
+    /* Wanneer de tas voor het laatst open was zonder keuzemenu of ander venster erover (het wiel van de muis, mouse_input.cpp). */
+    inline std::atomic<std::uint64_t> g_BagMs { 0 };
 
     /* Hooks plaatsen (bij het starten, alleen 1.9.0). */
     void Install();

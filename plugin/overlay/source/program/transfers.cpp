@@ -1,4 +1,6 @@
 #include "transfers.hpp"
+#include "key_icons.hpp"
+#include "mouse_input.hpp"
 #include "trade_description.hpp"
 
 #include "clip_text.hpp"
@@ -132,6 +134,15 @@ namespace coop::transfers {
         void FitBanner(char* what, const char* format, const char* name = nullptr) {
             const int rest = coop::TextLength(format) - 2 + (name != nullptr ? coop::TextLength(name) - 2 : 0);
             coop::ClipText(what, 128, what, std::max(12, coop::notify::BannerChars - rest));
+        }
+
+        /* Hetzelfde, met onze knoppen erin. Lange namen (L1+R1+rondje) : dan de korte zin, anders valt de naam van het voorwerp of 'nee' weg. */
+        template <std::size_t N>
+        void FitKeys(char* what, char (&format)[N], const char* text, const char* brief) {
+            coop::key_icons::Fill(text, format, N);
+            if (coop::TextLength(format) - 2 + std::min(coop::TextLength(what), 16) > coop::notify::BannerChars)
+                coop::key_icons::Fill(brief, format, N);
+            FitBanner(what, format);
         }
 
         bool ValidName(const char* s) {
@@ -1394,7 +1405,9 @@ namespace coop::transfers {
                             char offer[288];
                             OfferText(q, offer, sizeof(offer));
                             coop::notify::Post(offer, coop::notify::TagGiveOffer);
-                            coop::notify::Post(Tr("Houd ingedrukt: links = ja, rechts = nee", "Hold a stick in: left = yes, right = no"),
+                            char keys[96];
+                            coop::notify::Post(coop::mouse_input::KeyText(keys, sizeof(keys), coop::notify::BannerChars, coop::mouse::Ask::YesNo) ? keys
+                                                   : Tr("Houd ingedrukt: links = ja, rechts = nee", "Hold a stick in: left = yes, right = no"),
                                                coop::notify::TagGiveOffer);
                         }
                         break;
@@ -1444,7 +1457,7 @@ namespace coop::transfers {
                 } else if (offer != nullptr && !coop::tpa::HasIncoming()) {
                     if (now / 2500 % 2 == 0)
                         OfferText(*offer, text, sizeof(text));
-                    else
+                    else if (!coop::mouse_input::KeyText(text, sizeof(text), 60, coop::mouse::Ask::YesNo))
                         std::snprintf(text, sizeof(text), "%s", Tr("Houd linker stick: ja · Houd rechter stick: nee", "Hold left stick: yes · Hold right stick: no"));
                 }
             }
@@ -1537,11 +1550,12 @@ namespace coop::transfers {
                     e->m_Step = Step::Done;
             } else if (std::sscanf(line, "TXN %39s %d", id, &giverPid) == 2) {
                 if (Entry* e = Find(id); e != nullptr && e->m_OwnDeposit && e->m_Step == Step::Offered) {
-                    char msg[192];
+                    char msg[288];
                     char what[128];
                     DescribeItem(what, sizeof(what), Label(*e), e->m_Count, e->m_Value, e->m_ModFlags, e->m_ModValue, coop::config::g_English);
-                    const char* format = Tr("%s geweigerd · L+R+X terugnemen", "%s declined · L+R+X to take back");
-                    FitBanner(what, format);
+                    char format[160];
+                    FitKeys(what, format, Tr("%s geweigerd · {L}+{R}+{X} terugnemen", "%s declined · {L}+{R}+{X} to take back"),
+                            Tr("%s: nee · {L}+{R}+{X} terug", "%s: no · {L}+{R}+{X} back"));
                     std::snprintf(msg, sizeof(msg), format, what);
                     coop::notify::Post(msg);
                 }
@@ -1742,11 +1756,12 @@ namespace coop::transfers {
         if (Entry* offer = ledger ? FirstOffer(false) : nullptr) {
             if (std::strcmp(presented, offer->m_Id) != 0) {
                 std::memcpy(presented, offer->m_Id, sizeof(presented));
-                char msg[192];
+                char msg[288];
                 char what[128];
                 DescribeItem(what, sizeof(what), Label(*offer), offer->m_Count, offer->m_Value, offer->m_ModFlags, offer->m_ModValue, coop::config::g_English);
-                const char* format = Tr("Aanbod: %s · L+R+A ja · L+R+B nee", "Offer: %s · L+R+A yes · L+R+B no");
-                FitBanner(what, format);
+                char format[160];
+                FitKeys(what, format, Tr("Aanbod: %s · {L}+{R}+{A} ja · {L}+{R}+{B} nee", "Offer: %s · {L}+{R}+{A} yes · {L}+{R}+{B} no"),
+                        Tr("%s · {L}+{R}+{A} ja / {B} nee", "%s · {L}+{R}+{A} yes / {B} no"));
                 std::snprintf(msg, sizeof(msg), format, what);
                 coop::notify::Post(msg);
             }

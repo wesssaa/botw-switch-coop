@@ -18,11 +18,18 @@ namespace coop::mouse {
 
     constexpr std::uint64_t ButtonZR = 1u << 9, CrossLeft = 1u << 12, CrossUp = 1u << 13, CrossRight = 1u << 14;
     constexpr std::uint64_t CrossBars = CrossLeft | CrossUp | CrossRight;
+    /* Van de launcher, geen knoppen van het spel (daar zijn dit richtingen van een stick) : nooit doorgeven. */
+    constexpr std::uint32_t BowKey = 0x10000, WhistleKey = 0x20000;
+    /* De muisknoppen zelf, naast de knop van het spel die erbij hoort (mouse_menu_rules.hpp) : links, rechts, midden, zijknop terug en vooruit. */
+    constexpr std::uint32_t MouseLeft = 0x40000, MouseRight = MouseLeft << 1, MouseMiddle = MouseLeft << 2, MouseBack = MouseLeft << 3,
+        MouseForward = MouseLeft << 4, MouseKeys = MouseLeft * 0x1f;
+    /* De launcher kent de indelingen per situatie (situation_rules.hpp) : staat er altijd in, ook als de muis los is. */
+    constexpr std::uint32_t Situations = 0x800000;
     constexpr std::uint64_t StickRLeft = 1u << 20, StickRUp = 1u << 21, StickRRight = 1u << 22, StickRDown = 1u << 23;
 
     struct Tuning {
         int m_Speed = 100;    /* procent */
-        int m_Aim = 50;       /* procent van de snelheid met de boog gericht */
+        int m_Aim = 65;       /* procent van de snelheid met de boog gericht */
         int m_Dead = 20;      /* procent van de stick waaronder het spel niets doet */
         int m_TailMs = 180;   /* hooguit zo lang draait de camera na op volle snelheid */
         bool m_Invert = false;
@@ -322,6 +329,7 @@ namespace coop::mouse {
             return r;
         }
 
+        constexpr bool BarOpen() const { return m_Bar.Open(); }
         constexpr void Reset() { *this = Player {}; }
 
     private:
@@ -335,12 +343,18 @@ namespace coop::mouse {
         return (x <= -0.5f ? StickRLeft : x >= 0.5f ? StickRRight : 0) | (y >= 0.5f ? StickRUp : y <= -0.5f ? StickRDown : 0);
     }
 
-    /* Een regel van de launcher : M <x> <y> <wiel> <knoppen hex> <vast> <snelheid> <boog> <dode zone> <nadraaien> <omkeren>.
-       x, y en wiel tellen door : een gemiste regel kost niets. */
+    /* Een regel van de launcher : M <x> <y> <wiel> <knoppen hex> <vast> <snelheid> <boog> <dode zone> <nadraaien> <omkeren> [<situatie> <sticks hex>].
+       x, y en wiel tellen door : een gemiste regel kost niets. Met de laatste twee zijn de knoppen alles wat er in die situatie ingedrukt is
+       (situation_rules.hpp) ; de launcher stuurt ze alleen naar een mod die zelf een situatie meldde. */
     struct Sample {
         std::uint32_t m_X = 0, m_Y = 0, m_Wheel = 0;
         std::uint32_t m_Buttons = 0;
         bool m_Grabbed = false;
+        std::uint32_t m_Mouse = 0;   /* MouseLeft en verder */
+        bool m_Bow = false, m_Whistle = false;   /* bogen kiezen en whistle sprinten, zolang de toets vast is */
+        bool m_Situations = false;
+        int m_Situation = 0;
+        std::uint32_t m_Sticks = 0;              /* linkerstick en rechterstick, elk links, omhoog, rechts, omlaag */
         Tuning m_Tuning;
         constexpr bool operator==(const Sample&) const = default;
     };
@@ -349,9 +363,10 @@ namespace coop::mouse {
         if (end - p < 2 || p[0] != 'M' || p[1] != ' ')
             return false;
         p += 2;
-        std::uint32_t v[10] = {};
-        for (int i = 0; i < 10; i++) {
-            const bool hex = i == 3;
+        std::uint32_t v[12] = {};
+        int fields = 0;
+        for (int i = 0; i < 12 && (i != 10 || p < end); i++) {
+            const bool hex = i == 3 || i == 11;
             const std::uint32_t base = hex ? 16 : 10;
             int digits = 0;
             for (; p < end && *p != ' '; p++, digits++) {
@@ -361,17 +376,24 @@ namespace coop::mouse {
                     return false;
                 v[i] = v[i] * base + static_cast<std::uint32_t>(d);
             }
-            if (digits == 0 || (i < 9 && p >= end))
+            if (digits == 0 || (i != 9 && i != 11 && p >= end))
                 return false;
-            if (i < 9)
-                p++;
+            fields = i + 1;
+            if (p < end && i < 11 && ++p == end)
+                return false;
         }
-        if (p != end || v[4] > 1 || v[5] < 5 || v[5] > 1000 || v[6] < 5 || v[6] > 200 || v[7] > 60 || v[8] > 1000 || v[9] > 1)
+        if (p != end || (fields != 10 && fields != 12) || v[10] > 15 || v[11] > 0xff || v[4] > 1 || v[5] < 5 || v[5] > 1000 || v[6] < 5 || v[6] > 200 || v[7] > 60 || v[8] > 1000 || v[9] > 1)
             return false;
         out.m_X = v[0];
         out.m_Y = v[1];
         out.m_Wheel = v[2];
         out.m_Buttons = v[3] & 0xffffu;   /* alleen de gewone knoppen */
+        out.m_Mouse = v[3] & MouseKeys;
+        out.m_Bow = (v[3] & BowKey) != 0;
+        out.m_Whistle = (v[3] & WhistleKey) != 0;
+        out.m_Situations = (v[3] & Situations) != 0;
+        out.m_Situation = static_cast<int>(v[10]);
+        out.m_Sticks = v[11];
         out.m_Grabbed = v[4] != 0;
         out.m_Tuning = { static_cast<int>(v[5]), static_cast<int>(v[6]), static_cast<int>(v[7]), static_cast<int>(v[8]), v[9] != 0 };
         return true;

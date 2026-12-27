@@ -9,7 +9,7 @@
 /*
  * Teksten van het bord en van de spelleider bij de minigames (minigame_signs.cpp). Los van het spel, zodat
  * tools/test_minigame_signs.cpp ze kan nalopen : hooguit 3 regels per bladzijde en 40 tekens per regel, zoals het spel zelf.
- * '\n' is een nieuwe regel, '\f' een nieuwe bladzijde.
+ * '\n' is een nieuwe regel, '\f' een nieuwe bladzijde, {X} de knop of toets van deze speler (icon_words.hpp, met FillPages).
  */
 namespace coop::minigame_signs {
 
@@ -41,43 +41,43 @@ namespace coop::minigame_signs {
             case Kind::Surf:
                 return english
                     ? "Shield surfing\nPass every gate and be first\nat the bottom.\f"
-                      "How to surf: hold ZL, jump with X,\nthen press A in the air.\f"
-                      "Steer with the left stick.\nX is a jump, B is getting off.\f"
+                      "How to surf: hold {ZL}, jump with {X},\nthen press {A} in the air.\f"
+                      "Steer with {LS}.\n{X} is a jump, {B} is getting off.\f"
                       "Missed a gate or fell? You go back to\nthe last gate. The clock keeps running." COOP_LOCKED_EN
                     : "Schildsurfen\nGa door alle poorten en wees\nals eerste beneden.\f"
-                      "Zo surf je: houd ZL vast, spring met X\nen druk in de lucht op A.\f"
-                      "Sturen doe je met de linkerstick.\nX is springen, B is afstappen.\f"
+                      "Zo surf je: houd {ZL} vast, spring met {X}\nen druk in de lucht op {A}.\f"
+                      "Sturen doe je met {LS}.\n{X} is springen, {B} is afstappen.\f"
                       "Poort gemist of gevallen? Dan ga je\nterug naar de laatste poort.\nDe klok loopt door." COOP_LOCKED_NL;
             case Kind::Glide:
                 return english
                     ? "Gliding race\nFly through all the gates.\nThe fastest player wins.\f"
-                      "Jump with X. Press X again in the air\nto open your paraglider.\f"
-                      "Steer with the left stick. B closes the\nparaglider, so you drop faster.\f"
+                      "Jump with {X}. Press {X} again in the air\nto open your paraglider.\f"
+                      "Steer with {LS}. {B} closes the\nparaglider, so you drop faster.\f"
                       "Everyone has three full stamina wheels.\nEvery gate fills them up again.\f"
                       "Only land on the platforms. Missed a\ngate or fell? You go back to the last\ngate." COOP_LOCKED_EN
                     : "Zweefrace\nVlieg door alle poorten.\nDe snelste wint.\f"
-                      "Spring met X. Druk in de lucht nog een\nkeer op X: je zweefdoek gaat open.\f"
-                      "Sturen doe je met de linkerstick.\nMet B gaat het doek dicht en val je\nsneller.\f"
+                      "Spring met {X}. Druk in de lucht nog een\nkeer op {X}: je zweefdoek gaat open.\f"
+                      "Sturen doe je met {LS}.\nMet {B} gaat het doek dicht en val je\nsneller.\f"
                       "Iedereen heeft drie volle wielen\nuithoudingsvermogen. Elke poort maakt\nze weer vol.\f"
                       "Land alleen op de platforms.\nPoort gemist of gevallen? Dan ga je\nterug naar de laatste poort." COOP_LOCKED_NL;
             case Kind::Climb:
                 return english
                     ? "Climbing race\nThe first one at the top wins.\f"
-                      "Walk into the wall to climb.\nPick your way with the left stick.\f"
-                      "X is a leap: faster, but it costs a\nlot of stamina. B is letting go.\f"
+                      "Walk into the wall to climb.\nPick your way with {LS}.\f"
+                      "{X} is a leap: faster, but it costs a\nlot of stamina. {B} is letting go.\f"
                       "Rest on the ledges. Each one counts as\na gate and fills up your stamina." COOP_LOCKED_EN
                     : "Klimrace\nWie het eerst boven is, wint.\f"
-                      "Loop tegen de wand om te klimmen.\nKies je weg met de linkerstick.\f"
-                      "X is een sprong: sneller, maar het kost\nveel kracht. Met B laat je los.\f"
+                      "Loop tegen de wand om te klimmen.\nKies je weg met {LS}.\f"
+                      "{X} is een sprong: sneller, maar het kost\nveel kracht. Met {B} laat je los.\f"
                       "Rust uit op de richels. Elke richel is\neen poort en maakt je\nuithoudingsvermogen weer vol." COOP_LOCKED_NL;
             case Kind::Bow:
                 return english
                     ? "Archery\nGet as many points as you can\nin two minutes.\f"
-                      "Hold ZR to draw your bow.\nAim with the right stick and let go\nto shoot.\f"
+                      "Hold {ZR} to draw your bow.\nAim with {RS} and let go\nto shoot.\f"
                       "Arrows drop over a distance,\nso aim a little higher when it is far.\f"
                       "Far and moving targets give more.\nWho hits a target first, gets it." COOP_LOCKED_EN
                     : "Boogschieten\nHaal in twee minuten zoveel mogelijk\npunten.\f"
-                      "Houd ZR vast om je boog te spannen.\nRicht met de rechterstick en laat los\nom te schieten.\f"
+                      "Houd {ZR} vast om je boog te spannen.\nRicht met {RS} en laat los\nom te schieten.\f"
                       "Een pijl zakt onderweg. Richt bij een\ndoel ver weg dus iets hoger.\f"
                       "Ver weg of in beweging: meer punten.\nWie een doel het eerst raakt,\nkrijgt het." COOP_LOCKED_NL;
         }
@@ -147,8 +147,8 @@ namespace coop::minigame_signs {
         const char* hello = "";
         switch (kind) {
             case Kind::Surf:
-                hello = english ? "A smooth wooden track, a shield...\nWhat more do you need?\fHold ZL, jump with X and press A.\nStay between the flags and look\nfor the next gate."
-                                : "Een gladde houten baan, een schild...\nWat wil je nog meer?\fHoud ZL vast, spring met X en druk\nop A. Blijf tussen de vlaggen en\nkijk uit naar de volgende poort.";
+                hello = english ? "A smooth wooden track, a shield...\nWhat more do you need?\fHold {ZL}, jump with {X} and press {A}.\nStay between the flags and look\nfor the next gate."
+                                : "Een gladde houten baan, een schild...\nWat wil je nog meer?\fHoud {ZL} vast, spring met {X} en druk\nop {A}. Blijf tussen de vlaggen en\nkijk uit naar de volgende poort.";
                 break;
             case Kind::Glide:
                 hello = english ? "Feel that wind? A fine day to fly.\fAlways look ahead to the next gate.\nThen you need to steer less."

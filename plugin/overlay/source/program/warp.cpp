@@ -1,4 +1,5 @@
 #include "warp.hpp"
+#include "mouse_input.hpp"
 #include "tpa.hpp"
 #include "transfers.hpp"
 #include "warp_rules.hpp"
@@ -29,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include "key_tips.hpp"
 #include "minigame.hpp"
 #include "minigame_ramp.hpp"
 #include "net_probe.hpp"
@@ -1679,7 +1681,9 @@ namespace coop::warp {
             std::snprintf(msg, sizeof(msg), b == &s_Shrine ? Tr("%s doet %s", "%s is doing %s") : Tr("%s is in %s", "%s is in %s"),
                 coop::net_probe::Name(info.m_Id).c, b->m_Name);
             coop::notify::Post(msg);
-            coop::notify::Post(Tr("Mee? Houd linker stick ingedrukt", "Join? Hold the left stick"));
+            char keys[96];
+            coop::notify::Post(coop::mouse_input::KeyText(keys, sizeof(keys), coop::notify::BannerChars, coop::mouse::Ask::Join) ? keys
+                : Tr("Mee? Houd linker stick ingedrukt", "Join? Hold the left stick"));
             Logging.Log("[botw-coop] J%d in %s : uitnodiging getoond", info.m_Id, b->m_Map);
         }
     }
@@ -1908,6 +1912,10 @@ namespace coop::warp {
             return;
         if (x >= 9520.0f && x < 9530.0f && coop::minigame_ramp::DebugCommand(static_cast<int>(x - 9520.0f)))
             return;
+#ifdef COOP_REMOTE_PAD
+        if (x >= 9600.0f && x < 9630.0f && coop::key_tips::DebugCommand(static_cast<int>(x - 9600.0f)))
+            return;
+#endif
 #ifdef COOP_TEST_KIT
         if (x >= 9500.0f && x < 9502.0f) {
             coop::test_switch::g_NoLuck.store(x < 9501.0f, std::memory_order_release);

@@ -1,6 +1,7 @@
 /* Teksten van het bord en de spelleider (minigame_sign_text.hpp), en wanneer het aftellen mag (minigame_sign_rules.hpp) : zig c++ -std=c++23 -O1 tools/test_minigame_signs.cpp */
 #include "../plugin/overlay/source/program/minigame_sign_rules.hpp"
 #include "../plugin/overlay/source/program/minigame_sign_text.hpp"
+#include "../plugin/overlay/source/program/icon_words.hpp"
 
 #include <initializer_list>
 
@@ -11,8 +12,10 @@ static int s_Fails = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FOUT regel %d : %s\n", __LINE__, #x); s_Fails++; } } while (0)
 
 /* Hooguit 40 tekens per regel en 3 regels per bladzijde, geen lege regel, en het past in het vak. */
-static void Fits(const char* text) {
+static void Fits(const char* marked) {
     static char16_t out[TextBytes];
+    static char text[TextBytes];
+    coop::icon_words::FillPages(marked, {}, false, LineChars, PageLines, text, sizeof(text));   /* {X} : de letter van de Switch */
     int chars = 0, lines = 1, pages = 1;
     bool ok = *text != 0;
     for (const char* p = text; ; p++) {

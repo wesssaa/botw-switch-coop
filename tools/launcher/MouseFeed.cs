@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace BotwCoopLauncher;
 
@@ -38,6 +39,35 @@ sealed class MouseHold
     public bool Buttons => Held && !_swallow;
 }
 
+/// <summary>
+/// De klik die het spelvenster naar voren haalt. De muis wordt pas gelezen als het spel vooraan staat, dus die klik komt daar nooit binnen;
+/// hier telt hij toch als « pak de muis ». Hij gaat nooit als knop naar het spel, dus Link slaat er niet door.
+/// Een klik op de titelbalk of op een ander venster telt niet. Zonder Windows erbij, zodat de test alles kan nalopen.
+/// </summary>
+sealed class FrontClick
+{
+    const int WaitMs = 1000;   // zolang mag het naar voren komen duren
+    bool _down, _front;
+    long? _at;
+
+    /// <param name="front">Het spelvenster staat vooraan.</param>
+    /// <param name="down">Er is een muisknop ingedrukt.</param>
+    /// <param name="onGame">Staat de muis op het spelbeeld, zonder ander venster ertussen? Alleen gevraagd bij een nieuwe klik.</param>
+    /// <returns>Waar = pak de muis nu.</returns>
+    public bool Step(bool front, bool playing, bool down, Func<bool> onGame, long now)
+    {
+        if (down && !_down && !(front && _front))   // ook als het venster al voor staat voor we keken
+            _at = onGame() ? now : null;
+        (_down, _front) = (down, front);
+        if (now - _at > WaitMs)
+            _at = null;
+        if (!playing || _at == null)
+            return false;
+        _at = null;
+        return true;
+    }
+}
+
 /// <summary>De tellers van de muis. Alles loopt door: een gemiste regel kost niets.</summary>
 sealed class MouseCounts
 {
@@ -64,7 +94,7 @@ sealed class MouseCounts
 /// <summary>
 /// Leest de muis voor « Toetsenbord en muis » en geeft hem door aan de mod, alleen op deze pc (127.0.0.1). Leest alleen terwijl het
 /// spelvenster vooraan staat: de muis met Raw Input, en van het toetsenbord alleen de paar tweede toetsen uit de indeling plus Alt
-/// en Esc. Geen haken, er wordt niets bewaard en er gaat niets naar de server. Eigen draad, want het hoofdvenster heeft het soms druk.
+/// en Esc (zie <see cref="ReleaseKeys"/>). Staat er iets anders voor, dan alleen of er op het spelbeeld geklikt wordt (zie <see cref="FrontClick"/>). Geen haken, er wordt niets bewaard en er gaat niets naar de server. Eigen draad, want het hoofdvenster heeft het soms druk.
 /// </summary>
 sealed class MouseFeed : IDisposable
 {
@@ -75,11 +105,14 @@ sealed class MouseFeed : IDisposable
     public static void Reload()
     {
         lock (s_gate)
-            if (s_current != null)
-                s_current._mouse = new ControlsMemory().Mouse;
+            if (s_current is { } feed)
+            {
+                var memory = new ControlsMemory();
+                (feed._mouse, feed._place) = (memory.Mouse, memory.MouseHud);
+            }
     }
 
-    /// <summary>Is er ooit een zijknop gezien, of zegt de muis dat hij ze heeft? Null = niet te zien.</summary>
+    /// <summary>Zegt een van de muizen dat hij vijf knoppen of meer heeft? Null = niet te zien. Alleen een aanwijzing, zie <see cref="BotwCoopLauncher.SideButtons"/>.</summary>
     public static bool? SideButtons()
     {
         try
@@ -116,24 +149,42 @@ sealed class MouseFeed : IDisposable
     /// <summary>Een vlugge klik duurt minstens zo lang: bij 30 beelden per seconde mist het spel hem anders soms.</summary>
     const int ShortestClickMs = 70;
     volatile KeyMouse _mouse;
+    readonly JsonObject _layout;   // de toetsen waarmee Ryujinx nu draait
+    readonly bool _physical;
+    string _holdLine;        // regel K: de knoppen voor ja en nee
+    string _holdSent;
+    readonly SituationReader _situation = new();   // wat de mod meldt
+    (KeyMouse From, Situation Situation, JsonObject Entry, KeyMouse Mouse) _under;
+    (KeyMouse, bool) _holdFor;
     Process _game;
     Thread _thread;
     Window _window;
-    Cover _cover;
+    HiddenPointer _pointer;
+    ReleaseKeys _keys;
+    readonly EscapeRule _rule = new();
+    bool _escape, _menu;   // Esc of Tab kwam als sneltoets binnen
+    KeyMouseHudHost _hud;   // op een eigen draad
+    bool _nudged;           // de sneltoets verplaatst het overzicht
+    readonly FrontClick _frontClick = new();
+    readonly KeyMouseHudKey _hudKey = new();
+    readonly (string Name, int Key) _hotkey;
+    volatile KeyMouseHudPlace _place;   // null = geen overzicht (proef)
     Socket _socket;
     System.Windows.Forms.Timer _timer;
     IntPtr _main;
-    bool _question, _picture, _registered, _clicked, _clipped, _told;
-    long _lookedAt, _sentAt;
+    bool _question, _picture, _registered, _clicked, _told;
+    long _lookedAt, _sentAt, _holdAt;
     string _last = "";
     Point _absolute = new(int.MinValue, 0);
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     /// <param name="port">0 = een vrije poort (gewoon gebruik). Vast alleen voor de proef in launcher-test (MouseTry).</param>
-    public MouseFeed(KeyMouse mouse, Action<string> log, int port = 0)
+    /// <param name="layout">De toetsen in Ryujinx; null = de standaard.</param>
+    public MouseFeed(KeyMouse mouse, Action<string> log, int port = 0, JsonObject layout = null, bool physical = true, KeyMouseHudPlace place = null, JsonObject config = null)
     {
-        (_mouse, _log) = (mouse, log);
+        (_mouse, _log, _layout, _physical) = (mouse, log, layout ?? KeyMouse.Layout(), physical);
+        (_place, _hotkey) = (place, KeyMouseHudKey.Pick(config));
         _listener = new TcpListener(IPAddress.Loopback, port);
         _listener.Start(1);
     }
@@ -154,7 +205,9 @@ sealed class MouseFeed : IDisposable
         try
         {
             _window = new Window(this);
-            _cover = new Cover();
+            _pointer = new HiddenPointer(_log);
+            _keys = new ReleaseKeys(_window.Handle, _log);
+            _hud = _place == null ? null : new KeyMouseHudHost(() => _place, at => Place(p => at with { On = p.On }), Keep);
             _timer = new System.Windows.Forms.Timer { Interval = 10 };
             _timer.Tick += (_, _) => Tick();
             _timer.Start();
@@ -168,7 +221,7 @@ sealed class MouseFeed : IDisposable
     }
 
     /// <summary>Nooit een muis achterlaten die niet meer weg kan.</summary>
-    void Free(object sender, EventArgs e) => Clip(false, default);
+    void Free(object sender, EventArgs e) => HiddenPointer.Release();
 
     public void Dispose()
     {
@@ -178,7 +231,9 @@ sealed class MouseFeed : IDisposable
         Clip(false, default);
         _timer?.Dispose();
         Register(false);
-        _cover?.Dispose();
+        _pointer?.Dispose();
+        _keys?.Dispose();
+        _hud?.Dispose();
         _window?.DestroyHandle();
         _socket?.Dispose();
         _listener.Stop();
@@ -197,22 +252,33 @@ sealed class MouseFeed : IDisposable
             return;
         }
         Accept();
+        Listen();
+        var current = Now();
         var now = Environment.TickCount64;
         var front = GetForegroundWindow();
         if (now - _lookedAt >= 250 || front != _main && _hold.Held)
         {
             _lookedAt = now;
-            // De eigen muisknop-stip hoort bij deze launcher, niet bij Ryujinx: die telt niet als vraag.
+            // De eigen stip (HiddenPointer) hoort bij deze launcher, niet bij Ryujinx: die telt niet als vraag.
             (_main, _question, _picture) = GameWindows.Look(_game.Id);
         }
         var before = _main != IntPtr.Zero && front == _main;
         Register(before && _socket != null);
         var area = before ? GameWindows.Content(_main) : Rectangle.Empty;
         var playing = before && _socket != null && _picture && !_question && !area.IsEmpty && !GameWindows.Hidden(_main);
-        var escape = before && (Down(0x12) || Down(0x1B));   // Alt, Esc
-        _hold.Step(playing, escape, _clicked && area.Contains(Cursor.Position), _down.Count > 0);
-        _clicked = false;
+        var (alt, esc) = (before && Down(0x12), before && (Down(0x1B) || _escape));
+        if (_rule.KeepMenuShut(alt))
+            ReleaseKeys.KeepMenuShut();
+        _clicked |= _frontClick.Step(before, playing, Down(1) || Down(2) || Down(4), () => OnGame(Cursor.Position), now);
+        // Een klik op het overzicht is om het te slepen, niet om de muis weer vast te pakken.
+        _hold.Step(playing, alt || esc, _menu || _clicked && area.Contains(Cursor.Position) && _hud?.Takes(Cursor.Position) != true, _down.Count > 0);
+        _clicked = _escape = _menu = false;
+        _keys.Take(_rule.Step(before, _hold.Held, esc, now));
+        // Ook met de muis los: Tab pakt hem dan weer vast en opent het menu. Anders deed Tab daar niets, en sprong Ryujinx naar zijn menubalk.
+        _keys.TakeTab(playing && current.Mouse.Extra.ContainsKey(KeyMouse.Tab));
+        _keys.TakeOverview(_hold.Held && _hud != null ? _hotkey.Key : 0);
         Clip(_hold.Held, area);
+        Overview(playing, area, now);
         if (_hold.Held && !_told)
         {
             _told = true;
@@ -220,6 +286,88 @@ sealed class MouseFeed : IDisposable
                 "Keyboard and mouse: the mouse now turns the camera. Alt or Esc releases it, a click in the game grabs it again."));
         }
         Send(now);
+    }
+
+    /// <summary>De indeling van dit moment: Normaal, of die van de situatie die de mod meldt.</summary>
+    (JsonObject Entry, KeyMouse Mouse) Now()
+    {
+        var mouse = _mouse;
+        if (_under.From != mouse || _under.Situation != _situation.Now)
+        {
+            var (entry, own) = mouse.Under(_layout, _situation.Now);
+            _under = (mouse, _situation.Now, entry, own);
+        }
+        return (_under.Entry, _under.Mouse);
+    }
+
+    /// <summary>Wat de mod terugzegt. Verbinding weg: dan weer Normaal.</summary>
+    void Listen()
+    {
+        if (_socket == null)
+        {
+            _situation.Fresh();
+            return;
+        }
+        try
+        {
+            while (_socket.Available > 0)
+            {
+                var bytes = new byte[256];
+                var got = _socket.Receive(bytes);
+                if (got <= 0)
+                    break;
+                _situation.Take(Encoding.ASCII.GetString(bytes, 0, got));
+            }
+        }
+        catch (SocketException) { }   // het sturen merkt vanzelf dat de verbinding weg is
+    }
+
+    /// <summary>Het overzicht van de knoppen: alleen als het spel vooraan staat en loopt.</summary>
+    void Overview(bool playing, Rectangle area, long now)
+    {
+        if (_hud == null || _place is not { } place)
+            return;
+        var did = _hudKey.Step(playing, playing && Down(_hotkey.Key), place.On && _hud.Visible, now);
+        if (_nudged && !_hudKey.Holds)
+        {
+            _nudged = false;
+            _hud.Release();
+        }
+        if (did == KeyMouseHudKey.Did.Toggle)
+        {
+            place = Place(p => p with { On = !p.On });
+            _hud.Save();
+        }
+        var (entry, mouse) = Now();
+        _hud.Show(playing && place.On ? new(mouse, entry, _physical, BotwCoopLauncher.SideButtons.Shown(mouse), _hotkey.Name, area, place, !_hold.Held && !_hudKey.Holds, _situation.Now) : null, now);
+    }
+
+    /// <summary>De plek veranderen. Dat kan van drie kanten: de sneltoets, het slepen (eigen draad) en de pagina Besturing.</summary>
+    KeyMouseHudPlace Place(Func<KeyMouseHudPlace, KeyMouseHudPlace> how)
+    {
+        lock (s_gate)
+            return _place = how(_place);
+    }
+
+    /// <summary>Bewaren. Is het bestand net bezet, dan blijft de plek in het geheugen en gaat hij de volgende keer mee.</summary>
+    static void Keep(KeyMouseHudPlace place)
+    {
+        try { new ControlsMemory().SetMouseHud(place); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Staat de muis hier echt op het spelbeeld, zonder ander venster ertussen?</summary>
+    bool OnGame(Point p) => _main != IntPtr.Zero && GetAncestor(WindowFromPoint(p), 2) == _main && GameWindows.Content(_main).Contains(p);
+
+    void Turned(int dx, int dy)
+    {
+        if (_hudKey.Holds)
+        {
+            _nudged = true;
+            _hud.Nudge(_hudKey.Move(dx, dy));
+        }
+        else if (_hold.Held)
+            _counts.Move(dx, dy);
     }
 
     void Accept()
@@ -234,17 +382,38 @@ sealed class MouseFeed : IDisposable
             _socket.NoDelay = true;
             _socket.Blocking = false;
             _socket.SendBufferSize = 4096;
-            _last = "";
+            (_last, _holdSent) = ("", null);
+            _situation.Fresh();
         }
         catch (SocketException) { }
     }
 
-    uint Buttons()
+    bool Pressing(string input)
     {
-        if (!_hold.Held)
-            return 0;
-        var mouse = _mouse;
-        return mouse.Bits(input => KeyMouse.IsMouse(input) ? _hold.Buttons && (_down.Contains(input) || _since.TryGetValue(input, out var at) && Environment.TickCount64 - at < ShortestClickMs) : ControlNames.VirtualKey(input) is > 0 and var key && Down(key));
+        bool Just(string input) => _since.TryGetValue(input, out var at) && Environment.TickCount64 - at < ShortestClickMs;
+        return KeyMouse.IsMouse(input) ? _hold.Buttons && (_down.Contains(input) || Just(input)) : Just(input) || ControlNames.VirtualKey(input) is > 0 and var key && Down(key);
+    }
+
+    /// <summary>
+    /// In een situatie stuurt de launcher alles wat ingedrukt is, met de situatie erbij; anders alleen de muis en de tweede toetsen, en doet Ryujinx de rest.
+    /// Met de muis los altijd dat laatste, zonder iets ingedrukt: er kan niets blijven hangen.
+    /// </summary>
+    string Line()
+    {
+        var (entry, mouse) = Now();
+        if (!_hold.Held || _situation.Now == Situation.Normal)
+            return mouse.Line(_counts.X, _counts.Y, _counts.Wheel, (_hold.Held ? mouse.Bits(Pressing) : 0) | KeyMouse.KnowsSituations, _hold.Held);
+        var (buttons, sticks) = mouse.Pressed(entry, Pressing);
+        return mouse.Line(_counts.X, _counts.Y, _counts.Wheel, buttons | KeyMouse.KnowsSituations, _situation.Now, sticks);
+    }
+
+    /// <summary>De knoppen voor ja en nee, van deze situatie en in deze taal.</summary>
+    string HoldLine()
+    {
+        var (entry, mouse) = Now();
+        if (_holdFor != (mouse, L.En))
+            (_holdFor, _holdLine) = ((mouse, L.En), mouse.HoldLine(entry, _physical));
+        return _holdLine;
     }
 
     /// <summary>Alleen als er iets veranderde, en anders elke 0,1 s: dan weet de mod dat we er nog zijn.</summary>
@@ -252,15 +421,18 @@ sealed class MouseFeed : IDisposable
     {
         if (_socket == null)
             return;
-        var line = _mouse.Line(_counts.X, _counts.Y, _counts.Wheel, Buttons(), _hold.Held);
-        if (line == _last && now - _sentAt < 100)
+        var (line, hold) = (Line(), HoldLine());
+        var tell = hold != _holdSent || now - _holdAt >= 1000;   // elke seconde opnieuw: onder Ryujinx kan de mod een keer iets missen
+        if (line == _last && now - _sentAt < 100 && !tell)
             return;
-        var bytes = Encoding.ASCII.GetBytes(line);
+        var bytes = Encoding.ASCII.GetBytes(tell ? hold + line : line);
         try
         {
             if (_socket.Send(bytes) != bytes.Length)
                 throw new SocketException();   // een halve regel: opnieuw verbinden
-            (_last, _sentAt) = (line, now);
+            (_last, _sentAt, _holdSent) = (line, now, hold);
+            if (tell)
+                _holdAt = now;
         }
         catch (SocketException e) when (e.SocketErrorCode == SocketError.WouldBlock) { }   // straks: de tellers lopen door
         catch (SocketException)
@@ -298,12 +470,12 @@ sealed class MouseFeed : IDisposable
             // Extern bureaublad en tekentabletten geven een plek (0 tot 65535) in plaats van een stap.
             var screen = SystemInformation.VirtualScreen;
             var at = new Point((int)(m.LastX * (long)screen.Width / 65535), (int)(m.LastY * (long)screen.Height / 65535));
-            if (_hold.Held && _absolute.X != int.MinValue)
-                _counts.Move(at.X - _absolute.X, at.Y - _absolute.Y);
+            if (_absolute.X != int.MinValue)
+                Turned(at.X - _absolute.X, at.Y - _absolute.Y);
             _absolute = at;
         }
-        else if (_hold.Held)
-            _counts.Move(m.LastX, m.LastY);
+        else
+            Turned(m.LastX, m.LastY);
         if (_hold.Held && (m.ButtonFlags & WheelBit) != 0)
             _counts.Turn((short)m.ButtonData);
 
@@ -321,6 +493,8 @@ sealed class MouseFeed : IDisposable
     {
         if ((flags & down) != 0)
         {
+            if (KeyMouse.IsSide(name))
+                BotwCoopLauncher.SideButtons.Press();
             _down.Add(name);
             if (_hold.Buttons)
                 _since[name] = Environment.TickCount64;
@@ -330,32 +504,13 @@ sealed class MouseFeed : IDisposable
             _down.Remove(name);
     }
 
-    /// <summary>
-    /// Vast: de muis blijft op een punt in het midden van het beeld, op een stip van ons zelf. Die stip verbergt de muis en vangt de
-    /// klikken op, zodat een dubbelklik niet het volledige scherm van Ryujinx omzet en niets het aanraakscherm raakt.
-    /// </summary>
+    /// <summary>Vast: de muis blijft op een punt in het midden van het beeld, zonder aanwijzer. Los: alles terug.</summary>
     void Clip(bool on, Rectangle area)
     {
-        if (!on)
-        {
-            if (_clipped)
-                ClipCursor(IntPtr.Zero);
-            _clipped = false;
-            if (_cover is { Visible: true })
-                _cover.Hide();
-            return;
-        }
-        var middle = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
-        var spot = new Rectangle(middle.X - 2, middle.Y - 2, 5, 5);
-        if (_cover.Bounds != spot)
-            _cover.Bounds = spot;
-        if (!_cover.Visible)
-            _cover.Show();
-        var clip = new RECT { Left = middle.X, Top = middle.Y, Right = middle.X + 1, Bottom = middle.Y + 1 };
-        // Windows laat de muis bij elke wissel van venster weer vrij: dan opnieuw.
-        if (!_clipped || !GetClipCursor(out var now) || now.Left != clip.Left || now.Top != clip.Top || now.Right != clip.Right || now.Bottom != clip.Bottom)
-            ClipCursor(ref clip);
-        _clipped = true;
+        if (on)
+            _pointer.Hide(new Point(area.X + area.Width / 2, area.Y + area.Height / 2), Environment.TickCount64);
+        else if (_pointer != null)
+            _pointer.Show();
     }
 
     /// <summary>Een onzichtbaar venster dat alleen de meldingen van de muis krijgt.</summary>
@@ -372,59 +527,19 @@ sealed class MouseFeed : IDisposable
         {
             if (m.Msg == 0xFF)
                 _feed.OnInput(m.LParam);
+            if (m.Msg == ReleaseKeys.HotkeyMessage)
+            {
+                if (ReleaseKeys.IsTab(m.WParam))
+                    (_feed._since[KeyMouse.Tab], _feed._menu) = (Environment.TickCount64, true);
+                else if (ReleaseKeys.IsEscape(m.WParam))
+                    _feed._escape = true;
+            }
             base.WndProc(ref m);   // ook bij WM_INPUT: Windows ruimt daar op
-        }
-    }
-
-    /// <summary>De stip onder de vastgezette muis: bijna doorzichtig, neemt nooit de toetsen over.</summary>
-    sealed class Cover : Form
-    {
-        static readonly Cursor s_none = Blank();
-
-        public Cover()
-        {
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = false;
-            TopMost = true;
-            BackColor = Color.Black;
-            Opacity = 0.01;
-            Cursor = s_none;
-            MinimumSize = MaximumSize = new Size(5, 5);
-        }
-
-        static Cursor Blank()
-        {
-            using var empty = new Bitmap(32, 32);
-            return new Cursor(empty.GetHicon());
-        }
-
-        protected override bool ShowWithoutActivation => true;
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var p = base.CreateParams;
-                p.ExStyle |= 0x08000000 | 0x80;   // neemt de focus niet, niet in Alt+Tab
-                return p;
-            }
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == 0x21)
-            {
-                m.Result = 3;   // WM_MOUSEACTIVATE: niet activeren
-                return;
-            }
-            base.WndProc(ref m);
         }
     }
 
     // ---- Windows ----
 
-    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct RAWINPUTDEVICE { public ushort UsagePage, Usage; public uint Flags; public IntPtr Target; }
     [StructLayout(LayoutKind.Sequential)] struct RAWINPUTHEADER { public uint Type, Size; public IntPtr Device, WParam; }
     [StructLayout(LayoutKind.Sequential)] struct RAWMOUSE
@@ -446,7 +561,6 @@ sealed class MouseFeed : IDisposable
     [DllImport("user32.dll")] static extern uint GetRawInputDeviceInfoW(IntPtr device, uint command, ref RID_DEVICE_INFO data, ref uint size);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT rect);
-    [DllImport("user32.dll")] static extern bool ClipCursor(IntPtr none);
-    [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT rect);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, int what);
 }

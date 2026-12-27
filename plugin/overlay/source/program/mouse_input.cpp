@@ -1,9 +1,18 @@
 #include "mouse_input.hpp"
 
+#include "anim_state.hpp"
 #include "clock.hpp"
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "game.hpp"
+#include "horse.hpp"
+#include "menu_give.hpp"
+#include "minigame_signs.hpp"
+#include "mouse_menu_rules.hpp"
+#include "notify.hpp"
+#include "rune_share.hpp"
 #include "seqvalue.hpp"
+#include "vehicle.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -50,9 +59,16 @@ namespace coop::mouse_input {
             std::uint64_t m_Ms = 0;       /* 0 : geen verbinding */
         };
         coop::SeqValue<Latest> s_Latest;
+        coop::SeqValue<coop::mouse::Keys> s_Keys;
+        std::atomic<int> s_BowPlaces { 0 };
+        std::atomic<bool> s_Whistle { false };
 
         /* De launcher meldt zich elke 0,1 s, ook als er niets beweegt. Blijft hij langer weg, dan alles los. */
         constexpr std::uint64_t StaleMs = 500;
+
+        coop::situation::Layout s_Layout;              /* alleen de speldraad */
+        std::atomic<coop::situation::Kind> s_Situation { coop::situation::Kind::Normal }, s_Under { coop::situation::Kind::Normal };
+        std::atomic<bool> s_Asked { false };
 
         /* Is er iets te kiezen op deze balk ? Zonder kan het spel hem niet openen en zou de tik de camera draaien. */
         bool Filled(std::uint64_t cross, bool aim) {
@@ -64,6 +80,112 @@ namespace coop::mouse_input {
             const std::uint32_t type = cross == coop::mouse::CrossLeft ? (aim ? 2u : 3u) : (aim ? 1u : 0u);
             coop::game::PouchEntry item;
             return coop::game::ReadPouch(&item, 1, 1u << type) != 0;   /* onleesbaar (-1) : het spel laten beslissen */
+        }
+
+        /* ---- Menu's (mouse_menu_rules.hpp) ---- */
+
+        coop::mouse::ScreenWatch s_Watch;
+        coop::mouse::Clicks s_Clicks;
+        coop::mouse::Slide s_Slide;
+        std::atomic<coop::mouse::Screen> s_InView { coop::mouse::Screen::None };
+        coop::mouse::Category s_Category;
+        std::atomic<std::uint64_t> s_PanAskedMs { 0 };             /* wanneer het spel voor het laatst de kaart wilde schuiven */
+        std::atomic<std::int32_t> s_PanX { 0 }, s_PanY { 0 };      /* nog te schuiven, in 1/1000 punt ; y omhoog */
+        constexpr float PanUnits = 1000.0f;
+
+        void ClearPan() {
+            s_PanX.store(0, std::memory_order_relaxed);
+            s_PanY.store(0, std::memory_order_relaxed);
+        }
+        void AddPan(int dx, int dy, int speed) {
+            const float scale = coop::mouse::PanPerCount * static_cast<float>(speed) / 100.0f * PanUnits;
+            const auto units = [scale](int v) { return static_cast<std::int32_t>(coop::mouse::Clamp(static_cast<float>(v) * scale, -2000.0f * PanUnits, 2000.0f * PanUnits)); };
+            s_PanX.fetch_add(units(dx), std::memory_order_relaxed);
+            s_PanY.fetch_add(units(-dy), std::memory_order_relaxed);
+        }
+
+        /* Kaart : het scherm staat aan en het is niet de minimap (het scherm kan na het sluiten op "gaat dicht" blijven staan). */
+        bool LargeMap() {
+            coop::game::MinimapView view;
+            return coop::game::IsMapScreenActive() && coop::game::ReadMinimapView(view) && view.m_Large;
+        }
+
+        /* Een gesprek met keuzes, een winkel of ons eigen bord. Alleen het tekstvenster telt, want een gebeurtenis kan ook gewoon spelen zijn. */
+        bool Talking() {
+            return coop::game::IsWorldReady() && (coop::cutscene::IsEventActive() || coop::minigame_signs::HoldPads()) && coop::notify::IsDialogueOpen();
+        }
+
+        /* Titelscherm, winkel, opties, vensters met Ja en Nee. */
+        bool Choosing() {
+            const bool free = coop::game::IsWorldReady() && !coop::cutscene::IsEventActive() && coop::game::PauseReasons() == 0;
+            const char* name = coop::mouse::ChoiceOpen(coop::game::HasPlayer(), free, [](int index) { return coop::game::IsScreenOpen(index); });
+            static const char* s_Name = nullptr;
+            static int s_Logs = 0;
+            if (name != s_Name && name != nullptr && s_Logs++ < 100)
+                Logging.Log("[botw-coop] muis : kiezen in %s", name);
+            s_Name = name;
+            return name != nullptr;
+        }
+
+        /* Steeds twee dingen van het spel die allebei moeten kloppen, anders de gewone toetsen. */
+        coop::situation::Kind Look() {
+            using coop::situation::Kind;
+            if (!coop::game::IsWorldReady())
+                return Kind::Normal;
+            const auto stand = coop::anim_state::Local();
+            if (stand == coop::anim_state::Bike || stand == coop::anim_state::Wheelie)
+                return coop::vehicle::OnBike() ? Kind::Motor : Kind::Normal;
+            if (stand == coop::anim_state::Horse)
+                return coop::horse::OnHorse() ? Kind::Horse : Kind::Normal;
+            return coop::rune_share::HoldsMetal() ? Kind::Magnesis : Kind::Normal;
+        }
+
+        /* playing : geen menu, gesprek of keuze in beeld. */
+        coop::situation::Kind LookAgain(bool known, bool playing) {
+            using coop::situation::Kind;
+            const Kind under = known ? Look() : Kind::Normal, now = playing && !coop::cutscene::IsEventActive() ? under : Kind::Normal;
+            static int s_Logs = 0;
+            if (now != s_Situation.load(std::memory_order_relaxed) && s_Logs++ < 300)
+                Logging.Log("[botw-coop] muis : situatie %s%s", coop::situation::Names[static_cast<int>(now)], under != now ? " (menu of gesprek)" : "");
+            s_Under.store(under, std::memory_order_relaxed);
+            s_Situation.store(now, std::memory_order_relaxed);
+            return now;
+        }
+
+        void ResetMenu() {
+            s_Watch = {};
+            s_Clicks = {};
+            s_Slide = {};
+            s_Category.Reset();
+            ClearPan();
+        }
+
+        void TellMenu(coop::mouse::Screen screen, const coop::mouse::Slide::Out& slide) {
+            using coop::mouse::Clicks;
+            using coop::mouse::Screen;
+            static Screen s_Was = Screen::None;
+            static Clicks::Role s_Left = Clicks::Role::Up, s_Right = Clicks::Role::Up;
+            static int s_Logs = 0;
+            constexpr const char* Names[] = { "spelen", "gesprek of keuze", "menu", "kaart" };
+            const auto tell = [&](const char* button, Clicks::Role& was, Clicks::Role now, const char* gives) {
+                if (now != was && (now == Clicks::Role::Menu || now == Clicks::Role::Dead) && s_Logs++ < 400)
+                    Logging.Log("[botw-coop] muis : klik %s %s", button, now == Clicks::Role::Menu ? gives : "telt niet, het menu is net dicht");
+                was = now;
+            };
+            tell("links", s_Left, s_Clicks.Left(), "is A");
+            tell("rechts", s_Right, s_Clicks.Right(), "is B");
+            if (screen != s_Was && s_Logs++ < 400)
+                Logging.Log("[botw-coop] muis : in beeld %s -> %s", Names[static_cast<int>(s_Was)], Names[static_cast<int>(screen)]);
+            s_Was = screen;
+#ifdef COOP_TEST_KIT
+            static int s_X = 0, s_Y = 0, s_Count = 0;
+            if ((slide.m_X != 0 || slide.m_Y != 0) && (slide.m_X != s_X || slide.m_Y != s_Y))
+                Logging.Log("[botw-coop] muis : keuze %s (%d)", slide.m_X > 0 ? "rechts" : slide.m_X < 0 ? "links" : slide.m_Y > 0 ? "omhoog" : "omlaag", ++s_Count);
+            s_X = slide.m_X;
+            s_Y = slide.m_Y;
+#else
+            (void)slide;
+#endif
         }
 
         /* Van het lezen van de controller naar de camera, misschien op een andere draad : nog te draaien, in 1/100000 graad. */
@@ -252,6 +374,66 @@ namespace coop::mouse_input {
             return s_Sensor;
         }
 
+        /*
+         * De kaart (scherm AppMap, 1.9.0). 0xdf9f9c schuift hem elk beeld met de linkerstick (+0x369c, +0x36a0, net daarvoor gelezen in 0xdf9a9c) en
+         * let zelf op de randen. Blijft de stick daarna nul, dan zet 0xdfa0a0 het midden op het icoon onder de aanwijzer.
+         */
+        constexpr std::uintptr_t MapPan = 0xdf9f9c, MapPanSpeed = 0xd8c3ac, MapFrame = 0x59c788, MapFrameSlot = 0x1d66318, MapManager = 0x1e17ef8;
+        constexpr std::uintptr_t Map_Stick = 0x369c;
+
+#ifdef COOP_TEST_KIT
+        void TellMap(std::uint64_t now);
+#endif
+
+        HOOK_DEFINE_TRAMPOLINE(MapPanHook) {
+            static void Callback(std::uintptr_t self) {
+                using namespace coop::mouse;
+                const std::uint64_t now = coop::clock::NowMs();
+                s_PanAskedMs.store(now, std::memory_order_relaxed);
+                if (s_Mouse.load(std::memory_order_relaxed)) {
+                    static std::uint64_t s_MovedMs = 0;
+                    const float x = static_cast<float>(s_PanX.exchange(0, std::memory_order_relaxed)) / PanUnits;
+                    const float y = static_cast<float>(s_PanY.exchange(0, std::memory_order_relaxed)) / PanUnits;
+                    auto* const stick = reinterpret_cast<float*>(self + Map_Stick);
+                    const auto manager = *reinterpret_cast<const std::uintptr_t*>(s_Base + MapManager);
+                    const auto slot = *reinterpret_cast<const std::uintptr_t*>(s_Base + MapFrameSlot);
+                    const auto timer = slot != 0 ? *reinterpret_cast<const std::uintptr_t*>(slot) : 0;
+                    if ((x != 0.0f || y != 0.0f) && manager != 0 && timer != 0) {
+                        const float step = reinterpret_cast<float (*)(std::uintptr_t)>(s_Base + MapPanSpeed)(manager)
+                            * reinterpret_cast<float (*)(std::uintptr_t)>(s_Base + MapFrame)(timer);
+                        stick[0] += PanStick(x, step);   /* erbij : de toetsen of een echte stick blijven werken */
+                        stick[1] += PanStick(y, step);
+                        s_MovedMs = now;
+                    }
+                    if (stick[0] == 0.0f && stick[1] == 0.0f && now - s_MovedMs < PanRestMs)
+                        stick[0] = RestPan;
+                }
+                Orig(self);
+#ifdef COOP_TEST_KIT
+                TellMap(now);
+#endif
+            }
+        };
+
+#ifdef COOP_TEST_KIT
+        /* Voor de proef : het midden van de kaart (+0x3868) en de zoom (+0x878), zodra ze even stilstaan. */
+        void TellMap(std::uint64_t now) {
+            const auto manager = *reinterpret_cast<const std::uintptr_t*>(s_Base + MapManager);
+            if (manager == 0)
+                return;
+            static float s_Was[3] = {}, s_ToldAt[3] = {};
+            static std::uint64_t s_Since = 0;
+            const float is[3] = { At(manager, 0x3868), At(manager, 0x386c), At(manager, 0x878) };
+            if (std::memcmp(is, s_Was, sizeof(is)) != 0) {
+                std::memcpy(s_Was, is, sizeof(is));
+                s_Since = now;
+            } else if (now - s_Since > 200 && std::memcmp(is, s_ToldAt, sizeof(is)) != 0) {
+                std::memcpy(s_ToldAt, is, sizeof(is));
+                Logging.Log("[botw-coop] muis (test) : kaart op %.0f %.0f zoom %.3f", static_cast<double>(is[0]), static_cast<double>(is[1]), static_cast<double>(is[2]));
+            }
+        }
+#endif
+
         void InstallSensor() {
             const auto distance = static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&coop_mouse_sensor)) - static_cast<std::int64_t>(s_Base + SensorSite);
             if (*reinterpret_cast<const std::uint32_t*>(s_Base + SensorSite) != BranchLink(static_cast<std::int64_t>(Sensor) - static_cast<std::int64_t>(SensorSite))
@@ -269,6 +451,7 @@ namespace coop::mouse_input {
     void Install() {
         s_Base = exl::util::GetMainModuleInfo().m_Total.m_Start;
         InstallSensor();
+        MapPanHook::InstallAtOffset(MapPan);
         const auto to = reinterpret_cast<std::uintptr_t>(&coop_mouse_camera);
         /* Alles of niets : zonder draait de muis via de nagedane stick, zoals eerst. */
         for (const auto& c : Cameras) {
@@ -290,17 +473,62 @@ namespace coop::mouse_input {
     void* SensorFor(std::uintptr_t action) { return OnSensor(action); }
     void CameraStickFor(float* stick, std::uintptr_t x19, std::uintptr_t x20, std::uintptr_t back) { OnCameraStick(stick, x19, x20, back); }
 
-    void Store(const coop::mouse::Sample& sample) { s_Latest.Store({ sample, coop::clock::NowMs() }); }
-    void Lost() { s_Latest.Store({}); }
+    void Store(const coop::mouse::Sample& sample) {
+        s_Asked.store(sample.m_Situations, std::memory_order_relaxed);
+        s_Latest.Store({ sample, coop::clock::NowMs() });
+    }
+    coop::situation::Kind Situation() { return s_Situation.load(std::memory_order_relaxed); }
+    coop::situation::Kind Under() { return s_Under.load(std::memory_order_relaxed); }
+    int SituationToTell(bool first) {
+        static coop::situation::Tell s_Tell;
+        if (first)
+            s_Tell.Fresh();
+        return s_Tell.Step(s_Asked.load(std::memory_order_relaxed), Situation());
+    }
+    void Lost() {
+        s_Latest.Store({});
+        s_Keys.Store({});
+        s_Asked.store(false, std::memory_order_relaxed);
+    }
+    void StoreKeys(const coop::mouse::Keys& keys) {
+        static coop::mouse::Keys s_Said;   /* de launcher herhaalt het elke seconde ; alleen iets nieuws in het logboek */
+        s_Keys.Store(keys);
+        if (std::strcmp(s_Said.m_Yes, keys.m_Yes) == 0 && std::strcmp(s_Said.m_No, keys.m_No) == 0)
+            return;
+        s_Said = keys;
+        Logging.Log("[botw-coop] muis : toetsen bij vasthouden, ja \"%s\", nee \"%s\"", keys.m_Yes, keys.m_No);
+    }
+
+    int TakeBowPlaces() { return s_BowPlaces.exchange(0, std::memory_order_relaxed); }
+    bool WhistleHeld() { return s_Whistle.load(std::memory_order_relaxed); }
+
+    coop::mouse::Screen InView() { return s_InView.load(std::memory_order_relaxed); }
+
+    bool ReadKeys(coop::mouse::Keys& out) {
+        if (coop::config::g_MousePort.load(std::memory_order_relaxed) == 0)
+            return false;
+        while (!s_Keys.TryLoad(out)) {}   /* hij wordt bijna nooit geschreven */
+        return out.m_Yes[0] != '\0' || out.m_No[0] != '\0';
+    }
+    bool KeyText(char* out, std::size_t cap, int max, coop::mouse::Ask ask) {
+        coop::mouse::Keys keys;
+        return ReadKeys(keys) && coop::mouse::KeyText(out, cap, max, ask, keys, coop::config::g_English);
+    }
+    bool KeyQuestion(char* out, std::size_t cap, int max, const char* question, coop::mouse::Ask ask) {
+        coop::mouse::Keys keys;
+        return ReadKeys(keys) && coop::mouse::KeyQuestion(out, cap, max, question, ask, keys, coop::config::g_English);
+    }
 
     bool Read(std::uint64_t buttons, Output& out) {
         static coop::mouse::Player s_Player;
+        static coop::mouse::BowPick s_Pick;
         static coop::mouse::Sample s_Seen;
         static bool s_Active = false;
         static std::uint64_t s_LastUs = 0;
         static Output s_Out;
         if (coop::config::g_MousePort.load(std::memory_order_relaxed) == 0) {
             s_Mouse.store(false, std::memory_order_relaxed);
+            s_Whistle.store(false, std::memory_order_relaxed);
             return false;
         }
         const std::uint64_t nowUs = coop::clock::NowUs(), now = nowUs / 1000;
@@ -320,10 +548,20 @@ namespace coop::mouse_input {
                 Logging.Log("[botw-coop] muis : los");
             s_Active = false;
             s_Mouse.store(false, std::memory_order_relaxed);
+            s_Whistle.store(false, std::memory_order_relaxed);
+            s_BowPlaces.store(0, std::memory_order_relaxed);
+            s_Pick = {};
             ClearTurn();
             s_Player.Reset();
+            ResetMenu();
+            s_InView.store(coop::mouse::Screen::None, std::memory_order_relaxed);
             s_Out = {};
-            return false;
+            /* Muis los (Alt) : de launcher stuurt geen toetsen, dus de gewone van Ryujinx. De situatie zelf blijft gemeld, voor het overzicht. */
+            LookAgain(latest.m_Ms != 0 && now <= latest.m_Ms + StaleMs && s.m_Situations, coop::game::PauseReasons() == 0 && !Talking());
+            s_Layout.Step(coop::situation::Kind::Normal, buttons);
+            s_Out.m_Dead = s_Layout.Dead();
+            out = s_Out;
+            return s_Out.m_Dead != 0;
         }
         if (!s_Active) {
             Logging.Log("[botw-coop] muis : bestuurt de camera (snelheid %d, boog %d, dode zone %d, nadraaien %d ms, omgekeerd %d)",
@@ -349,18 +587,86 @@ namespace coop::mouse_input {
             dx = dy = wheel = 0;
         }
 
-        const std::uint64_t all = buttons | s.m_Buttons;
         const bool menu = (coop::game::PauseReasons() & coop::game::PauseMenu) != 0;
+        static auto s_Screen = coop::mouse::Screen::None;
+        static std::uint64_t s_ScreenMs = 0;
+        const auto screen = s_Watch.Step(now, menu, menu && LargeMap(), !menu && (Talking() || Choosing()), s_Player.BarOpen());
+        std::uint64_t given = s_Clicks.Step(now, screen, s.m_Buttons, s.m_Mouse);
+        const auto situation = LookAgain(s.m_Situations, screen == coop::mouse::Screen::None);
+        const bool own = situation != coop::situation::Kind::Normal && s.m_Situation == static_cast<int>(situation);
+        if (own)
+            buttons &= ~(coop::situation::Buttons | coop::situation::StickL | coop::situation::StickR);
+        else if (s.m_Situation != 0)
+            given = 0;   /* nog de knoppen van de vorige situatie : heel even alleen Ryujinx */
+        s_Layout.Step(own ? situation : coop::situation::Kind::Normal, buttons | given);
+        given &= ~s_Layout.Dead();
+        buttons &= ~s_Layout.Dead();
+        coop::mouse::Slide::Out slide;
+        s_Out.m_StickLX = s_Out.m_StickLY = 0;
+        if (screen != s_Screen) {
+            s_Slide.Open(now);
+            s_Category.Reset();
+            ClearPan();
+            s_ScreenMs = now;
+        }
+        s_Screen = screen;
+        s_InView.store(screen, std::memory_order_relaxed);
+        int category = 0;
+        if (screen == coop::mouse::Screen::Map && coop::mouse::MapSlides(now, s_ScreenMs, s_PanAskedMs.load(std::memory_order_relaxed))) {
+            /* De kaart schuift hij zelf (MapPanHook) ; het wiel blijft zoomen (Player::Step). */
+            if (now >= s_ScreenMs + coop::mouse::Slide::CalmMs)
+                AddPan(dx, dy, s.m_Tuning.m_Speed);
+            dx = dy = 0;
+        } else if (screen != coop::mouse::Screen::None) {
+            constexpr std::uint64_t BagMs = 250;   /* het spel tekent de tas elk beeld */
+            const bool bag = screen == coop::mouse::Screen::Menu && now < coop::menu_give::g_BagMs.load(std::memory_order_relaxed) + BagMs;
+            if (bag) {
+                category = s_Category.Step(now, wheel);
+                wheel = 0;
+            } else {
+                s_Category.Reset();
+            }
+            ClearPan();
+            slide = s_Slide.Step(now, dx, dy, wheel, s.m_Tuning.m_Speed);
+            s_Out.m_StickLX = slide.m_X * 32767;
+            s_Out.m_StickLY = slide.m_Y * 32767;
+            dx = dy = wheel = 0;
+        }
+        TellMenu(screen, slide);
+
+        std::uint64_t all = buttons | given;
+        s_Whistle.store(s.m_Whistle, std::memory_order_relaxed);
+        if (const int places = s_Pick.Step(s.m_Bow && !menu, wheel, dx); places != 0)
+            s_BowPlaces.fetch_add(places, std::memory_order_relaxed);
+        if (s.m_Bow && !menu) {   /* de muis is van de bogen (mouse_moves.cpp) : geen camera, en geen balk van het spel */
+            all &= ~coop::mouse::CrossBars;
+            dx = dy = wheel = 0;
+        }
+        static coop::situation::Reach s_Reach;
+        if (situation == coop::situation::Kind::Magnesis) {   /* het kruis en het wiel zijn hier verder weg en dichterbij, geen keuzebalk */
+            given |= s_Reach.Step(now, wheel);
+            all &= ~coop::mouse::CrossBars;
+            wheel = 0;
+        } else {
+            s_Reach.Reset();
+        }
         const std::uint64_t wanted = s_Player.Wanted(all, wheel, menu);
-        const auto r = s_Player.Step(now, dt, all, dx, dy, wheel, menu, wanted == 0 || Filled(wanted, (all & coop::mouse::ButtonZR) != 0), s.m_Tuning);
+        auto r = s_Player.Step(now, dt, all, dx, dy, wheel, menu, wanted == 0 || Filled(wanted, (all & coop::mouse::ButtonZR) != 0), s.m_Tuning);
+        if (category != 0) {
+            r.m_X = static_cast<float>(category);
+            r.m_Stick = true;
+        }
         if (r.m_Camera)
             AddTurn(now, r.m_Turn);
         else
             ClearTurn();
         if (r.m_Stick)
             s_OursMs.store(now, std::memory_order_relaxed);
-        s_Out.m_Buttons = s.m_Buttons | r.m_Buttons | (r.m_Stick ? coop::mouse::StickBits(r.m_X, r.m_Y) : 0);
+        s_Out.m_Buttons = given | r.m_Buttons | (r.m_Stick ? coop::mouse::StickBits(r.m_X, r.m_Y) : 0);
         s_Out.m_Stick = r.m_Stick;
+        s_Out.m_Own = own;
+        s_Out.m_Sticks = s.m_Sticks;
+        s_Out.m_Dead = s_Layout.Dead();
         s_Out.m_StickRX = static_cast<int>(coop::mouse::Clamp(r.m_X, -1.0f, 1.0f) * 32767.0f);
         s_Out.m_StickRY = static_cast<int>(coop::mouse::Clamp(r.m_Y, -1.0f, 1.0f) * 32767.0f);
         out = s_Out;

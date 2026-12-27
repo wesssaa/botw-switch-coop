@@ -1,6 +1,7 @@
 #include "minigame.hpp"
 
 #include "anim_state.hpp"
+#include "clip_text.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
@@ -12,6 +13,7 @@
 #include "minigame_glide.hpp"
 #include "minigame_guard.hpp"
 #include "minigame_lock.hpp"
+#include "minigame_menu.hpp"
 #include "minigame_ramp.hpp"
 #include "minigame_rules.hpp"
 #include "minigame_screen.hpp"
@@ -348,7 +350,7 @@ namespace coop::minigame {
                 s_Ok &= !s_Armor[i].m_Equipped || !together::FasterClimb(s_Armor[i].m_Name);
             if (!s_Ok && !s_Shown && Guarded()) {
                 s_Shown = true;
-                Say(Tr("Klimkleding telt niet mee: doe die uit (+)", "No climbing gear here: take it off (+)"));
+                Say(Tr("Geen klimkleding: doe die uit ({P})", "No climbing gear: take it off ({P})"));
             }
             return s_Ok;
         }
@@ -1028,7 +1030,9 @@ namespace coop::minigame {
             if (b.m_Ms != 0) {
                 char time[24];
                 ValueText(b.m_Ms, b.m_Gates, time, sizeof(time));
-                std::snprintf(line.m_Text, sizeof(line.m_Text), "Record: %s   %s", b.m_Name, time);
+                char name[sizeof(b.m_Name)];   /* te lang : de naam korter, nooit de tijd */
+                coop::ClipText(name, sizeof(name), b.m_Name, minigame_menu::HudChars - coop::TextLength("Record:    ") - coop::TextLength(time));
+                std::snprintf(line.m_Text, sizeof(line.m_Text), "Record: %s   %s", name, time);
             } else if (Shooting() ? s_BestPoints[index] > 0 : s_Best[index] != 0) {
                 char time[24];
                 ValueText(s_Best[index], s_BestPoints[index], time, sizeof(time));

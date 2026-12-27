@@ -195,8 +195,8 @@ namespace coop::minigame_bow {
         }
         if (!s_Ok && guarded && !s_Told && !look.m_Menu && waited > SayMs) {
             s_Told = true;
-            coop::notify::Post(look.m_Have ? Tr("Open de tas (+): Sheikah-boog, gewone pijlen", "Open the bag (+): Royal Guard's Bow and arrows")
-                                           : Tr("Maak een plek vrij in je bogentas (+)", "Free up a bow slot in the bag (+)"),
+            coop::notify::Post(look.m_Have ? Tr("Kies ({P}): Sheikah-boog, gewone pijlen", "Equip ({P}): Royal Guard's Bow, arrows")
+                                           : Tr("Maak een plek vrij in je bogentas ({P})", "Free up a bow slot in the bag ({P})"),
                 coop::notify::TagMinigame);
         }
         return s_Ok;

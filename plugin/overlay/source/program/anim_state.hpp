@@ -108,6 +108,8 @@ namespace coop::anim_state {
     constexpr std::uint8_t HoldCode = 240;
     static_assert(HoldCode + HoldCount <= 255);
     std::uint8_t LocalHold();
+    /* Link is los van de grond, ook tijdens een sprong (Local() zegt dan nog Ground). Speldraad, elk beeld. */
+    inline std::atomic<bool> g_LocalAir { false };
     /* Soort van het uitgeruste wapen (pvp.cpp leest de tas) : HoldSword, HoldLsword, HoldSpear of HoldNone. */
     inline std::atomic<std::uint8_t> g_LocalMelee { HoldNone };
     /* Alles hieronder wat Remote heet, bestaat ook per pop van een derde en vierde speler : pop_copy.hpp. */

@@ -7,6 +7,7 @@
 #include "flags.hpp"
 #include "game.hpp"
 #include "host_wait.hpp"
+#include "key_icons.hpp"
 #include "log_budget.hpp"
 #include "tpa.hpp"
 #ifdef COOP_DIALOGUE_TRACE
@@ -604,7 +605,11 @@ namespace coop::notify {
                 return;
             s_LastNoPartner.store(now, std::memory_order_relaxed);
         }
-        char copy[sizeof(Slot::m_Text)];
+        char copy[sizeof(Slot::m_Text)], filled[256];
+        if (std::strchr(text, '{') != nullptr) {   /* "({P})" : de knop of toets van deze speler */
+            coop::key_icons::Fill(text, filled, sizeof(filled));
+            text = filled;
+        }
         ClipText(copy, sizeof(copy), text, MaxChars);
         bool duplicate = false, added = false;
         Lock();

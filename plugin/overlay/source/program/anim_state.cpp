@@ -283,7 +283,7 @@ namespace coop::anim_state {
 
         void UpdateShown(std::uintptr_t player, std::uintptr_t list, const coop::game::PlayerState& st) {
             std::uint8_t c = Ground;
-            bool inAir = false, rolls = false, onZora = false;
+            bool inAir = false, leaps = false, rolls = false, onZora = false;
             std::uint8_t ride = HoldNone;
             for (int slot = 0; slot < AllSlots && list != 0; slot++)
                 for (int bank = 0; bank < 4; bank++) {
@@ -296,6 +296,7 @@ namespace coop::anim_state {
                     if (slot == 0 && (std::strcmp(name, "Jump") == 0 || std::strcmp(name, "Fall") == 0 || std::strcmp(name, "SurfingAir") == 0
                                       || std::strcmp(name, "SurfingJump") == 0))
                         inAir = true;
+                    leaps |= slot == 0 && (std::strcmp(name, "BackJump") == 0 || StartsWith(name, "CutJump"));
                     rolls |= slot == 0 && std::strcmp(name, "SlippingDown") == 0;
                     onZora |= std::strcmp(name, "RunZoraRide") == 0;
                     if (const std::uint8_t does = RideDoes(name); does != HoldNone && ride != HoldRideCharge)
@@ -304,6 +305,7 @@ namespace coop::anim_state {
                     if (const std::uint8_t found = ShownFor(name); found != Ground && (found != Lock || c == Ground))
                         c = found;
                 }
+            g_LocalAir.store(inAir || leaps, std::memory_order_relaxed);
             if (c == Cold && s_FeelsHot.load(std::memory_order_relaxed))
                 c = Hot;
             /* Fluiten tijdens het rennen : bij elke tik op B kan de reeks een paar beelden weg zijn. */

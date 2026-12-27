@@ -326,6 +326,7 @@ namespace coop::game {
 
     namespace {
         std::atomic<bool> s_WorldReady { false };
+        std::atomic<bool> s_HasPlayer { false };
         std::uint32_t s_ReadyFrames = 0;
         std::uint64_t s_Frame = 0; /* images vues par OnFrameStart (releve des acteurs, plus bas) */
         FrameStartCost s_StartCost; /* meting van het laatste beeld ; alleen de speldraad */
@@ -427,6 +428,7 @@ namespace coop::game {
         s_ReadyFrames = ComputeWorldReadyNow(player) ? s_ReadyFrames + 1 : 0;
         s_StartCost.m_Queries = static_cast<std::uint32_t>(s_Queries - queriesBefore);
         const bool ready = s_ReadyFrames >= 30;
+        s_HasPlayer.store(player.m_PlayerActor != 0, std::memory_order_relaxed);
         UpdateStagePose(ready, player);
         WatchLoading(ready, player);
         if (ready != s_WorldReady.load(std::memory_order_relaxed)) {
@@ -436,6 +438,8 @@ namespace coop::game {
     }
 
     const FrameStartCost& LastFrameStartCost() { return s_StartCost; }
+
+    bool HasPlayer() { return s_HasPlayer.load(std::memory_order_relaxed); }
 
     bool IsWorldReady() {
         return s_WorldReady.load(std::memory_order_acquire);
@@ -2921,27 +2925,38 @@ namespace coop::game {
         return true;
     }
 
-    bool IsMapScreenActive() {
+    /* Scherm uit de lijst van het schermbeheer ; 0 : er is geen. */
+    static std::uintptr_t ScreenAt(int index) {
         if (s_Offsets == nullptr)
-            return false;
-        /* Ecran 0x2a consulte par MapMgr (main+0xd88108) et etat de transition
-           teste a main+0xf6dbfc. Cet etat peut persister apres la fermeture. */
+            return 0;
         constexpr std::uintptr_t ScreenManagerSlot = 0x1d66d58;
-        constexpr int MapScreenIndex = 0x2a;
         const auto slot = Peek<std::uintptr_t>(MainBase() + ScreenManagerSlot);
         if (slot == 0 || !CanRead(slot, sizeof(std::uintptr_t)))
-            return false;
+            return 0;
         const auto mgr = Peek<std::uintptr_t>(slot);
-        if (mgr == 0 || !CanRead(mgr, 0x38) || Peek<int>(mgr + 0x28) <= MapScreenIndex)
-            return false;
+        if (mgr == 0 || !CanRead(mgr, 0x38) || Peek<int>(mgr + 0x28) <= index)
+            return 0;
         const auto screens = Peek<std::uintptr_t>(mgr + 0x30);
-        const auto entry = screens + sizeof(std::uintptr_t) * MapScreenIndex;
+        const auto entry = screens + sizeof(std::uintptr_t) * static_cast<std::uintptr_t>(index);
         if (screens == 0 || !CanRead(entry, sizeof(std::uintptr_t)))
-            return false;
-        const auto map = Peek<std::uintptr_t>(entry);
-        if (map == 0 || !CanRead(map, 0xff))
-            return false;
-        return Peek<std::uint8_t>(map + 0xfe) != 0 || Peek<std::int8_t>(map + 0xfd) >= 1;
+            return 0;
+        const auto screen = Peek<std::uintptr_t>(entry);
+        return screen != 0 && CanRead(screen, 0xff) ? screen : 0;
+    }
+
+    bool IsScreenOpen(int index) {
+        /* +0xfe : 0 dicht, 1 gaat open, 2 open (0xf6f0c0), 3 gaat dicht (0xf6f1ac) ; +0xfd is wat er gevraagd is. */
+        const auto screen = ScreenAt(index);
+        const int state = screen == 0 ? 0 : Peek<std::uint8_t>(screen + 0xfe);
+        return state == 1 || state == 2;
+    }
+
+    bool IsMapScreenActive() {
+        /* Ecran 0x2a consulte par MapMgr (main+0xd88108) et etat de transition
+           teste a main+0xf6dbfc. Cet etat peut persister apres la fermeture. */
+        constexpr int MapScreenIndex = 0x2a;
+        const auto map = ScreenAt(MapScreenIndex);
+        return map != 0 && (Peek<std::uint8_t>(map + 0xfe) != 0 || Peek<std::int8_t>(map + 0xfd) >= 1);
     }
 
     std::uint32_t PauseReasons() {
@@ -3446,6 +3461,26 @@ namespace coop::game {
             reinterpret_cast<void (*)(std::uintptr_t, const PouchString&)>(MainBase() + 0xe88fb0)(item, screen);
         }
         return ReadPouchItem(item, e) && e.m_Equipped;
+    }
+
+    /*
+     * 1.9.0. RuneMgr = *(main+0x1e0cd40), gekozen rune s32 op +0x240 (main+0xb33da8), bewaard in de vlag PlayerEquipItemType (begint op -1).
+     * main+0xe25c74 : het snelmenu voor runes gaat bij -1 niet open. main+0xe7ffc0(rune, 0) : heeft de speler hem ? main+0xb33d6c : kiezen.
+     */
+    int SelectedRune() {
+        const auto mgr = s_Offsets != nullptr ? Peek<std::uintptr_t>(MainBase() + 0x1e0cd40) : 0;
+        return mgr == 0 || !CanRead(mgr, 0x250) ? -2 : Peek<std::int32_t>(mgr + 0x240);
+    }
+
+    int SelectFirstRune() {
+        if (SelectedRune() == -2)
+            return -1;
+        for (int rune = 0; rune <= 6; rune++)
+            if (reinterpret_cast<bool (*)(int, int)>(MainBase() + 0xe7ffc0)(rune, 0)) {
+                reinterpret_cast<void (*)(std::uintptr_t, int)>(MainBase() + 0xb33d6c)(Peek<std::uintptr_t>(MainBase() + 0x1e0cd40), rune);
+                return rune;
+            }
+        return -1;
     }
 
     bool FinishEquip() {

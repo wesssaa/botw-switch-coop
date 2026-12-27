@@ -23,6 +23,18 @@ static class ControlsGuide
             Ink = Color.FromArgb(0x1B, 0x14, 0x09), Soft = Color.FromArgb(0xB3, 0xC0, 0xB5);
         static readonly Color Left = Theme.Sheikah, Right = Theme.Accent;
         readonly Func<int, int> S;
+
+        /// <summary>De toetsen van iemand die met toetsenbord en muis speelt: hoe die heten voor ja, nee, de kaart en A. Null = een controller.</summary>
+        public sealed record KeyNames(string Yes, string No, string Map, string Use);
+        KeyNames _keys;
+        public void Use(KeyNames keys)
+        {
+            if (_keys == keys)
+                return;
+            _keys = keys;
+            Describe();
+            Invalidate();
+        }
         // Schaal en verschuiving: volgen de breedte, met de tekening in het midden.
         float _k = 1, _left, _top;
 
@@ -30,7 +42,14 @@ static class ControlsGuide
         {
             S = scale;
             AccessibleRole = AccessibleRole.Graphic;
-            AccessibleName = L.T("Linker stick 1,5 seconde indrukken: vraag of je naar je vriend mag, of antwoord Ja. Rechter stick 1,5 seconde indrukken: vraag je vriend te komen, of antwoord Nee. A op iets in je tas: kies Aan je vriend geven. Min: de kaart, met je vriend en gedeelde pins.",
+            Describe();
+        }
+
+        void Describe()
+        {
+            AccessibleName = _keys != null ? L.T($"{_keys.Yes} 1,5 seconde indrukken: vraag of je naar je vriend mag, of antwoord Ja. {_keys.No} 1,5 seconde indrukken: vraag je vriend te komen, of antwoord Nee. {_keys.Use} op iets in je tas: kies Aan je vriend geven. {_keys.Map}: de kaart, met je vriend en de gedeelde pins.",
+                $"Hold {_keys.Yes} for 1.5 seconds: ask to go to your friend, or answer Yes. Hold {_keys.No} for 1.5 seconds: ask your friend to come, or answer No. {_keys.Use} on an item in your bag: choose Give to your friend. {_keys.Map}: the map, with your friend and the shared pins.")
+                : L.T("Linker stick 1,5 seconde indrukken: vraag of je naar je vriend mag, of antwoord Ja. Rechter stick 1,5 seconde indrukken: vraag je vriend te komen, of antwoord Nee. A op iets in je tas: kies Aan je vriend geven. Min: de kaart, met je vriend en gedeelde pins.",
                 "Hold the left stick for 1.5 seconds: ask to go to your friend, or answer Yes. Hold the right stick for 1.5 seconds: ask your friend to come, or answer No. A on an item in your bag: choose Give to your friend. Minus: the map, with your friend and shared pins.");
         }
 
@@ -163,19 +182,19 @@ static class ControlsGuide
             using Font head = Display(30), headSmall = Display(25), number = Display(38), key = Display(20), body = Plain(20), small = Plain(17.5f);
             Color text = Theme.Text, soft = Theme.Muted;
 
-            Say(g, L.T("Kaart", "Map"), head, text, 562, 50, 0);
+            Say(g, _keys == null ? L.T("Kaart", "Map") : L.T($"Kaart: {_keys.Map}", $"Map: {_keys.Map}"), head, text, 562, 50, 0);
             Say(g, L.T("Toont je vriend en gedeelde pins", "Shows your friend and shared pins"), body, soft, 562, 77, 0);
 
             var hold = L.T("1,5 s indrukken", "hold 1.5 s");
-            Say(g, L.T("Linker stick", "Left stick"), head, text, 306, 184, 1);
+            Say(g, Named(g, head, _keys?.Yes, L.T("linker stick", "left stick"), L.T("Linker stick", "Left stick"), 270), head, text, 306, 184, 1);
             Chip(g, hold, small, Left, 306, 198, true);
             Say(g, L.T("Vraag of je naar je vriend mag", "Ask to go to your friend"), body, text, 306, 264, 1);
             Say(g, L.T("of antwoord Ja", "or answer Yes"), body, soft, 306, 292, 1);
 
-            Say(g, L.T("A op iets in je tas", "A on an item in your bag"), headSmall, text, 894, 200, -1);
+            Say(g, _keys == null ? L.T("A op iets in je tas", "A on an item in your bag") : L.T($"{_keys.Use} op iets in je tas", $"{_keys.Use} on an item in your bag"), headSmall, text, 894, 200, -1);
             Say(g, L.T("Kies « Aan je vriend geven »", "Choose « Give to your friend »"), body, text, 894, 228, -1);
 
-            Say(g, L.T("Rechter stick", "Right stick"), head, text, 894, 306, -1);
+            Say(g, Named(g, head, _keys?.No, L.T("rechter stick", "right stick"), L.T("Rechter stick", "Right stick"), 270), head, text, 894, 306, -1);
             Chip(g, hold, small, Right, 894, 320, false);
             Say(g, L.T("Vraag je vriend te komen", "Ask your friend to come"), body, text, 894, 386, -1);
             Say(g, L.T("of antwoord Nee", "or answer No"), body, soft, 894, 414, -1);
@@ -190,10 +209,11 @@ static class ControlsGuide
                 Say(g, first, body, text, x + 32, 553, -1);
                 Say(g, second, body, text, x + 32, 579, -1);
             }
-            Step("1", 268, L.T("Open je tas,", "Open your bag,"), L.T("druk A op een voorwerp", "press A on an item"));
+            Step("1", 268, L.T("Open je tas,", "Open your bag,"), _keys == null ? L.T("druk A op een voorwerp", "press A on an item") : L.T($"druk {_keys.Use} op een voorwerp", $"press {_keys.Use} on an item"));
             Step("2", 540, L.T("Kies hoeveel: links en", "Choose how many:"), L.T("rechts 1, omhoog en omlaag 10", "left and right 1, up and down 10"));
-            Step("3", 884, L.T("A geeft het, B gaat terug.", "A gives it, B goes back."), L.T("Je vriend zegt eerst Ja.", "Your friend says Yes first."));
-            Say(g, L.T("Kort drukken op een stick werkt gewoon zoals in het spel.", "A short press on a stick still does what it does in the normal game."), small, soft, 48, 646, -1);
+            Step("3", 884, _keys == null ? L.T("A geeft het, B gaat terug.", "A gives it, B goes back.") : L.T($"{_keys.Use} geeft het.", $"{_keys.Use} gives it."), L.T("Je vriend zegt eerst Ja.", "Your friend says Yes first."));
+            Say(g, _keys == null ? L.T("Kort drukken op een stick werkt gewoon zoals in het spel.", "A short press on a stick still does what it does in the normal game.")
+                : L.T("Kort drukken op die toetsen werkt gewoon zoals in het spel.", "A short press on those keys still does what it does in the normal game."), small, soft, 48, 646, -1);
         }
 
         // Letters in punten: die volgen de schaal van Windows al, dus alleen de verkleining van het plaatje telt mee.
@@ -202,6 +222,10 @@ static class ControlsGuide
         Font Plain(float px) => Theme.Font(Points(px));
 
         const TextFormatFlags Flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+
+        /// <summary>« C (linker stick) »; past dat niet, dan alleen de toets. Zonder toets de stick zelf.</summary>
+        string Named(Graphics g, Font font, string key, string stick, string plain, int room) => key == null ? plain
+            : TextRenderer.MeasureText(g, $"{key} ({stick})", font, Size.Empty, Flags).Width <= room * _k ? $"{key} ({stick})" : key;
 
         /// <summary>Tekst met de voet van de letters op y. Kant: -1 begint bij x, 0 staat in het midden, 1 eindigt bij x.</summary>
         void Say(Graphics g, string text, Font font, Color color, float x, float y, int side)

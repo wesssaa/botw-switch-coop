@@ -980,6 +980,8 @@ namespace coop::rune_share {
         StartArrowHook::InstallAtOffset(StartArrow);
     }
 
+    bool HoldsMetal() { return coop::game::IsSupported() && GrabbedActor() != 0; }
+
     bool Owns(std::uint32_t hashId) {
         return hashId != 0 && (FindLocal(hashId) != nullptr || Follows(hashId));
     }

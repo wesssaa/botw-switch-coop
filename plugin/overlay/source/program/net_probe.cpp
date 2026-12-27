@@ -62,7 +62,10 @@
 #include "game.hpp"
 #include "session.hpp"
 #include "shock.hpp"
+#include "key_command.hpp"
+#include "key_icons.hpp"
 #include "mouse_input.hpp"
+#include "mouse_moves.hpp"
 #include "protocol.hpp"
 #include "ruta_telemetry.hpp"
 #include "saves.hpp"
@@ -137,6 +140,67 @@ namespace coop::net_probe {
         };
 
         Api s_Api {};
+
+        /*
+         * Om de beurt. Ryujinx (gezien in 1.4.18, Sdk/Sf/CommandHandler.cs) heeft per soort opdracht een HipcCommandProcessor die alle
+         * draden delen, met daarin de adressen van de buffers. Doen twee draden tegelijk een RecvFrom, dan krijgt de ene het adres van de
+         * andere : gegevens raken weg, en is dat adres net vrijgegeven, dan valt heel Ryujinx om (NullReferenceException in Client.RecvFrom,
+         * drie keer op 27-12-2026 met de muis en de knopplaatjes naast de relay). Dus elke soort hooguit een keer tegelijk. Per soort een
+         * eigen slot : een Connect naar een dichte poort duurt 2 s en mag het lezen niet ophouden. GetLastErrno blijft van de eigen draad.
+         */
+        class Turn {
+        public:
+            explicit Turn(std::atomic_flag& busy) : m_Busy(busy) {
+#ifdef COOP_TEST_KIT
+                if (!coop::config::g_SocketTurns.load(std::memory_order_relaxed))
+                    return;
+#endif
+                for (unsigned tries = 0; m_Busy.test_and_set(std::memory_order_acquire); tries++)
+                    if (tries >= 16)
+                        s_Api.m_SleepThread(100000);   /* 0,1 ms */
+                m_Held = true;
+            }
+            ~Turn() {
+                if (m_Held)
+                    m_Busy.clear(std::memory_order_release);
+            }
+            Turn(const Turn&) = delete;
+            Turn& operator=(const Turn&) = delete;
+
+        private:
+            std::atomic_flag& m_Busy;
+            bool m_Held = false;
+        };
+
+        /* De opdracht van het spel zelf, met een beurt eromheen. */
+        template<auto Member, typename Fn> struct InTurn;
+        template<auto Member, typename R, typename... A>
+        struct InTurn<Member, R (*)(A...)> {
+            static inline R (*s_Real)(A...) = nullptr;
+            static inline std::atomic_flag s_Busy {};
+            static R Call(A... args) {
+                const Turn turn(s_Busy);
+                return s_Real(args...);
+            }
+            static void Wrap() {
+                if (s_Api.*Member == nullptr || s_Api.*Member == &Call)
+                    return;
+                s_Real = s_Api.*Member;
+                s_Api.*Member = &Call;
+            }
+        };
+
+        void TakeTurns() {
+            InTurn<&Api::m_Socket, SocketFn>::Wrap();
+            InTurn<&Api::m_Connect, ConnectFn>::Wrap();
+            InTurn<&Api::m_SetSockOpt, SetSockOptFn>::Wrap();
+            InTurn<&Api::m_Send, SendFn>::Wrap();
+            InTurn<&Api::m_Recv, RecvFn>::Wrap();
+            InTurn<&Api::m_RecvFrom, RecvFromFn>::Wrap();
+            InTurn<&Api::m_Close, CloseFn>::Wrap();
+            InTurn<&Api::m_Poll, PollFn>::Wrap();
+        }
+
         template<typename T>
         bool Resolve(T& out, const char* name) {
             const auto addr = coop::dynsym::Find(name);
@@ -167,6 +231,8 @@ namespace coop::net_probe {
             ok &= Resolve(s_Api.m_CreateThread,        "_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi");
             ok &= Resolve(s_Api.m_StartThread,         "_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE");
             ok &= Resolve(s_Api.m_SleepThread,         "_ZN2nn2os11SleepThreadENS_8TimeSpanE");
+            if (ok)
+                TakeTurns();
             return ok;
         }
 
@@ -206,6 +272,15 @@ namespace coop::net_probe {
         void SleepMs(std::int64_t ms) {
             /* nn::TimeSpan = nanosecondes sur 64 bits, par valeur (verifie : NOTES 1 quater). */
             s_Api.m_SleepThread(ms * 1000000LL);
+        }
+
+        /* Hoe vaak de muis en de knopplaatjes lezen. De proef kan het veel vaker laten doen (Turn). */
+        std::int64_t ReadEvery(std::int64_t ms) {
+#ifdef COOP_TEST_KIT
+            if (coop::config::g_SocketStress.load(std::memory_order_relaxed))
+                return 0;
+#endif
+            return ms;
         }
 
         int ConnectDesktop(unsigned port, int type) {
@@ -2031,7 +2106,8 @@ namespace coop::net_probe {
 
         void MouseMain(void*) {
             constexpr std::uint64_t SilentMs = 2000;   /* de launcher meldt zich elke 0,1 s */
-            static char data[4096];
+            constexpr std::size_t Least = 4096;        /* altijd om minstens zoveel vragen, zie IconMain */
+            static char data[2 * Least];
             for (;; SleepMs(1000)) {
                 const int fd = ConnectDesktop(coop::config::g_MousePort.load(std::memory_order_relaxed), SockStream);
                 if (fd < 0)
@@ -2039,7 +2115,15 @@ namespace coop::net_probe {
                 Logging.Log("[botw-coop] muis : verbonden met de launcher");
                 std::size_t length = 0;
                 std::uint64_t heard = coop::clock::NowMs();
+                bool first = true;
                 while (coop::clock::NowMs() - heard < SilentMs) {
+                    /* Het enige dat terug gaat : de situatie, een paar tekens en alleen bij verandering. */
+                    if (const int situation = coop::mouse_input::SituationToTell(first); situation >= 0) {
+                        const char line[] = { 'B', ' ', static_cast<char>('0' + situation), '\n' };
+                        if (s_Api.m_Send(fd, line, sizeof(line), 0) != sizeof(line))
+                            break;
+                    }
+                    first = false;
                     alignas(8) std::uint8_t from[32] = {};
                     std::uint32_t fromLen = sizeof(SockAddrIn);
                     const long got = s_Api.m_RecvFrom(fd, data + length, sizeof(data) - length, 0x80 /* niet wachten */, from, &fromLen);
@@ -2053,18 +2137,28 @@ namespace coop::net_probe {
                         bool fresh = false;
                         for (std::size_t i = 0; i < length; i++)
                             if (data[i] == '\n') {
-                                fresh |= coop::mouse::ParseLine(data + start, data + i, sample);
+                                /* Een regel die we niet kennen slaan we over : een nieuwere launcher mag er meer sturen. */
+                                if (coop::mouse::Keys keys; coop::mouse::ParseKeys(data + start, data + i, keys))
+                                    coop::mouse_input::StoreKeys(keys);
+#ifdef COOP_TEST_KIT
+                                else if (coop::mouse::Rhythm rhythm; coop::mouse::ParseRhythm(data + start, data + i, rhythm))
+                                    coop::mouse_moves::SetRhythm(rhythm);
+                                else if (i - start == 1 && data[start] == 'G')
+                                    coop::mouse_moves::AskTestBows();
+#endif
+                                else
+                                    fresh |= coop::mouse::ParseLine(data + start, data + i, sample);
                                 start = i + 1;
                             }
                         if (fresh)
                             coop::mouse_input::Store(sample);   /* de tellers lopen door : alleen de laatste telt */
                         length -= start;
-                        if (length >= sizeof(data) / 2)
+                        if (length > sizeof(data) - Least)
                             length = 0;
                         else if (start != 0)
                             std::memmove(data, data + start, length);
                     }
-                    SleepMs(5);
+                    SleepMs(ReadEvery(5));
                 }
                 coop::mouse_input::Lost();
                 s_Api.m_Close(fd);
@@ -2081,6 +2175,72 @@ namespace coop::net_probe {
                 return;
             }
             s_Api.m_StartThread(s_MouseThread);
+        }
+
+        /* Knopplaatjes : regels van de launcher (icon_rules.hpp), net als de muis op een eigen draad en zonder wachten lezen. Zonder
+           launcher blijven de plaatjes zoals ze zijn. */
+        alignas(0x1000) std::uint8_t s_IconStack[0x4000];
+        alignas(0x10)   std::uint8_t s_IconThread[0x400];
+
+        void IconMain(void*) {
+            constexpr std::uint64_t SilentMs = 5000;   /* de launcher meldt zich elke seconde */
+            /* Altijd om minstens 4096 bytes vragen, net als de muis. Met 2048 mislukte in Ryujinx ongeveer elke tiende keer (KernelSvc
+               OutOfResource, 188 keer in een minuut) en was de regel die er lag weg : zo bleef A staan voor wie met het toetsenbord speelt
+               (speltest 27-12-2026). De muis en de relay vroegen meer en hadden het niet een keer. */
+            constexpr std::size_t Least = 4096;
+            static char data[2 * Least];
+            int failed = 0;
+            for (;; SleepMs(1000)) {
+                coop::key_icons::Tick();
+                const int fd = ConnectDesktop(coop::config::g_IconPort.load(std::memory_order_relaxed), SockStream);
+                if (fd < 0)
+                    continue;
+                Logging.Log("[botw-coop] knopplaatjes : verbonden met de launcher");
+                std::size_t length = 0;
+                std::uint64_t heard = coop::clock::NowMs();
+                while (coop::clock::NowMs() - heard < SilentMs) {
+                    alignas(8) std::uint8_t from[32] = {};
+                    std::uint32_t fromLen = sizeof(SockAddrIn);
+                    const long got = s_Api.m_RecvFrom(fd, data + length, sizeof(data) - length, 0x80 /* niet wachten */, from, &fromLen);
+                    if (got == 0)
+                        break;
+                    if (got < 0)
+                        if (const int err = s_Api.m_GetLastErrno(); !WouldBlock(err) && ++failed % 100 == 1)
+                            Logging.Log("[botw-coop] knopplaatjes : lezen mislukt (errno %d, %d keer)", err, failed);
+                    if (got > 0) {
+                        heard = coop::clock::NowMs();
+                        length += static_cast<std::size_t>(got);
+                        std::size_t start = 0;
+                        for (std::size_t i = 0; i < length; i++)
+                            if (data[i] == '\n') {
+                                coop::key_icons::Line(data + start, data + i);
+                                start = i + 1;
+                            }
+                        length -= start;
+                        if (length > sizeof(data) - Least)
+                            length = 0;   /* een regel die nooit eindigt */
+                        else if (start != 0)
+                            std::memmove(data, data + start, length);
+                    }
+                    coop::key_icons::Tick();
+                    SleepMs(ReadEvery(20));
+                }
+                coop::key_icons::Lost();
+                s_Api.m_Close(fd);
+                Logging.Log("[botw-coop] knopplaatjes : verbinding met de launcher weg");
+            }
+        }
+
+        void StartIcons() {
+            if (coop::config::g_IconPort.load(std::memory_order_relaxed) == 0 || s_Api.m_RecvFrom == nullptr)
+                return;
+            coop::key_command::Install();
+            const std::uint32_t rc = s_Api.m_CreateThread(s_IconThread, IconMain, nullptr, s_IconStack, sizeof(s_IconStack), 24);
+            if (rc != 0) {
+                Logging.Log("[botw-coop] knopplaatjes : CreateThread -> 0x%x", rc);
+                return;
+            }
+            s_Api.m_StartThread(s_IconThread);
         }
 
         void ThreadMain(void*) {
@@ -2101,6 +2261,7 @@ namespace coop::net_probe {
                on demande le reseau sans conditionner la suite au resultat. */
             s_Api.m_NifmSubmitAndWait();
             StartMouse();
+            StartIcons();
 
             std::uint32_t sinceConnectMs = ReconnectEveryMs;
 

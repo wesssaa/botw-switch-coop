@@ -117,6 +117,14 @@ namespace coop::config {
                 g_DesktopHudPort.store(static_cast<std::uint16_t>(flag));
             if (std::sscanf(line, "mouse_port=%u", &flag) == 1 && flag <= 65535)
                 g_MousePort.store(static_cast<std::uint16_t>(flag));
+            if (std::sscanf(line, "icon_port=%u", &flag) == 1 && flag <= 65535)
+                g_IconPort.store(static_cast<std::uint16_t>(flag));
+#ifdef COOP_TEST_KIT
+            if (std::sscanf(line, "socket_turns=%u", &flag) == 1)
+                g_SocketTurns.store(flag != 0);
+            if (std::sscanf(line, "socket_stress=%u", &flag) == 1)
+                g_SocketStress.store(flag != 0);
+#endif
             if (std::sscanf(line, "revive_delay=%u", &flag) == 1 && flag <= 3600)
                 g_ReviveDelayS = static_cast<int>(flag);
             if (std::strncmp(line, "share_groups=", 13) == 0) {

@@ -94,6 +94,8 @@ namespace coop::rune_share {
     void OnFramePuppet(const float puppetMtx[12]);
     /* Hetzelfde voor elke pop : pop 0 is de maat, from zijn verbindingsnummer, slate de stand van zijn Slate (nullptr : onbekend). */
     void ShowBeam(int pop, int from, const float puppetMtx[12], const float* slate);
+    /* Wij houden nu iets vast met Magnesis. Speldraad. */
+    bool HoldsMetal();
     /* Hoe steil de partner zijn Magnesis-voorwerp omhoog houdt (sinus, omlaag negatief) ; 0 als hij niets vasthoudt. Speldraad. */
     float RemoteHeldRise(int pop = 0);
 

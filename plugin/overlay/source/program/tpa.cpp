@@ -1,9 +1,11 @@
 #include "tpa.hpp"
 
+#include "clip_text.hpp"
 #include "clock.hpp"
 #include "config.hpp"
 #include "minigame.hpp"
 #include "minigame_menu.hpp"
+#include "mouse_input.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "players.hpp"
@@ -67,7 +69,9 @@ namespace coop::tpa {
 
         void Say(const char* format, int peer, int tag = coop::notify::TagNone) {
             char msg[96];
-            std::snprintf(msg, sizeof(msg), format, coop::net_probe::Name(peer).c);
+            auto name = coop::net_probe::Name(peer);   /* te lang : de naam korter, nooit wat hij wil */
+            coop::ClipText(name.c, sizeof(name.c), name.c, coop::notify::BannerChars - (coop::TextLength(format) - 2));
+            std::snprintf(msg, sizeof(msg), format, name.c);
             coop::notify::Post(msg, tag);
         }
 
@@ -166,7 +170,9 @@ namespace coop::tpa {
             if (s_In.m_Kind == Game && coop::minigame::Now() == coop::minigame::State::Finished)
                 return;
             /* Deze tweede blijft staan (notify.cpp, HoldOpen). */
-            coop::notify::Post(Tr("Houd ingedrukt: links = ja, rechts = nee", "Hold a stick in: left = yes, right = no"),
+            char keys[96];
+            coop::notify::Post(coop::mouse_input::KeyText(keys, sizeof(keys), coop::notify::BannerChars, coop::mouse::Ask::YesNo) ? keys
+                : Tr("Houd ingedrukt: links = ja, rechts = nee", "Hold a stick in: left = yes, right = no"),
                 coop::notify::TagTpaIn);
         }
 

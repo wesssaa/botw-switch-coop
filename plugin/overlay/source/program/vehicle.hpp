@@ -63,6 +63,8 @@ namespace coop::vehicle {
 
     /* Spelthread, elk beeld (lokale speler). */
     void OnFrameLocal();
+    /* Spelthread : Link zit op zijn motor en die staat ook echt bij hem. */
+    bool OnBike();
 
     /* Spelthread, elk beeld dat de pop bestaat en geplaatst is. */
     void OnFramePuppet(const float puppetMtx[12]);

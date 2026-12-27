@@ -664,7 +664,18 @@ sealed class ControlsMemory
         return entry;
     }
 
-    public KeyMouse Mouse => KeyMouse.From(_root["muis"] as JsonObject);
+    /// <summary>Nooit iets bewaard: de standaard, en zolang de toetsen in Ryujinx nog die van V1.2 zijn ook hier die van V1.2.</summary>
+    public KeyMouse Mouse => MouseSaved is { } saved ? KeyMouse.From(saved)
+        : LayoutFor(PadDevice.KeyboardMouse) is { } layout && !RyujinxInput.SameLayout(layout, KeyMouse.Layout()) ? KeyMouse.Old() : KeyMouse.Default();
+    public JsonObject MouseSaved => _root["muis"] as JsonObject;
+    /// <summary>Het overzicht van toetsenbord en muis in het spel.</summary>
+    public KeyMouseHudPlace MouseHud => KeyMouseHudPlace.From(_root["overzicht"] as JsonObject);
+    public void SetMouseHud(KeyMouseHudPlace place) { _root["overzicht"] = place.ToJson(); Save(); }
+    /// <summary>Er is ooit een zijknop ingedrukt (<see cref="SideButtons"/>). Geen keuze van de speler, alleen iets wat we zagen.</summary>
+    public bool SideSeen => RyujinxControllers.IsTrue(_root["zijknop-gezien"]);
+    public void SetSideSeen() { _root["zijknop-gezien"] = true; Save(); }
+    /// <summary>Het bestand was niet te lezen: dan ook niets vernieuwen.</summary>
+    public bool Busy => _busy;
 
     public void SetMouse(KeyMouse mouse)
     {

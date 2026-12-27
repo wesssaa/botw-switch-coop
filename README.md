@@ -61,7 +61,9 @@ This mod is young and changes quickly. Expect bugs.
 **Still shaky:**
 
 - Three or four players: we tested this with simulated players, not yet with four real people.
-- Minigames and playing with a keyboard and mouse are new in V1.2. We haven't played the minigames online together yet.
+- Minigames: we haven't played them online together yet.
+- Controls: the button pictures, the mouse in menus and the keys for riding are new in V1.3. We haven't tested every
+  controller, not a real DualShock 4, and not switching between two real controllers while you play.
 - Newer parts have had little testing in real play: giving several items at once, arrows shot by your friend, objects
   moved with runes, trees and broken objects after loading, enemies that appear at night, long-distance teleports, and
   shared fire, weather and Blood Moons.
@@ -81,7 +83,7 @@ Each player needs all of this on their own PC:
 | [Ryujinx](https://git.ryujinx.app/) | Already set up with your own keys (`prod.keys`) and firmware. |
 | Breath of the Wild | Your own legal dump of the Switch version, as an `.nsp` or `.xci` file. |
 | The 1.9.0 update | Your own dump, as an `.nsp` file. Other game versions do not work. |
-| A controller or keyboard | You choose it in the launcher, under **Settings > Controls**. |
+| A controller, or a keyboard and mouse | You choose it in the launcher, under **Settings > Controls**. |
 | Internet | Needed for the first installation and for updates. |
 | A private VPN | Only if you are not in the same home. We use [Radmin VPN](https://www.radmin-vpn.com/). See [the other options](#ways-to-connect). |
 
@@ -242,8 +244,8 @@ you see who is playing: **P1** (blue) is always the host, then **P2** (red), **P
 
 A single item or a cooked meal is offered straight away, without choosing a number.
 
-Your friend gets a question: hold the **left stick** in for 1.5 seconds for yes, or the **right stick** for no. If their
-bag is full they can make room first. Without an answer the offer ends after 5 minutes.
+Your friend gets a question: hold the **left stick** in for 1.5 seconds for yes, or the **right stick** for no. On a
+keyboard that is **C** for yes and **V** for no. If their bag is full they can make room first. Without an answer the offer ends after 5 minutes.
 
 You can give weapons, bows, shields, clothing, arrows, materials and food. Special items such as the Master Sword
 cannot be given. You can give a weapon, bow or shield while you have it equipped, but clothing you are wearing has to
@@ -251,8 +253,8 @@ come off first. Of the arrow type you have equipped, you always keep one.
 
 ### Teleporting
 
-- **Go to your friend:** hold the **left stick** in for 1.5 seconds.
-- **Ask your friend to come to you:** hold the **right stick** in for 1.5 seconds.
+- **Go to your friend:** hold the **left stick** in for 1.5 seconds, or **C** on a keyboard.
+- **Ask your friend to come to you:** hold the **right stick** in for 1.5 seconds, or **V** on a keyboard.
 
 Your friend has to agree first. You can turn that question off with **Teleport only with permission** in the
 launcher's **Co-op options**. You arrive next to your friend, with a loading screen if they are far away. If your friend is
@@ -282,7 +284,7 @@ Play. When it is on, you can block your friend's hits from the front by holding 
 
 ### Minigames
 
-New in V1.2. Open the system menu, where Save and Load are, and choose **Minigames**. Play alone against the clock, or
+Open the system menu, where Save and Load are, and choose **Minigames**. Play alone against the clock, or
 invite the others: they get a question and can say no.
 
 | Minigame | What you do |
@@ -328,19 +330,56 @@ You see your friend ride and glide. Everyone has their own horses and motorcycle
 
 ## Controls
 
-![A game controller. Left stick, hold 1.5 seconds: ask to go to your friend or answer yes. Right stick, hold 1.5 seconds: ask your friend to come or answer no. A on an item in your bag: give it to your friend, who says yes first. Minus: map with your friend and shared pins.](docs/images/controls.png)
+![A game controller. Left stick, hold 1.5 seconds: ask to go to your friend or answer yes. Right stick, hold 1.5 seconds: ask your friend to come or answer no. A on an item in your bag: give it to your friend, who says yes first. Minus: map with your friend and shared pins. With a keyboard, C is the left stick, V the right stick, E is A and M is the map.](docs/images/controls.png)
 
-| Button | What it does |
+### Co-op
+
+| Controller | Keyboard | What it does |
+| --- | --- | --- |
+| Hold the left stick in for 1.5 s | Hold **C** | Ask to go to your friend, or say **yes** |
+| Hold the right stick in for 1.5 s | Hold **V** | Ask your friend to come, or say **no** |
+| **A** on an item in your bag, then **Give to** | **E** | Give something to your friend. They say **yes** first |
+| **ZL** with a shield | **Q** | Block hits, including your friend's if friendly fire is on |
+
+A short press on a stick still does what it does in the normal game. These are the names on a Switch controller. The
+game shows the buttons you really use: your own keys, or Xbox, PlayStation or Switch buttons.
+
+### Keyboard and mouse
+
+Choose **Keyboard and mouse** in the launcher, under **Settings > Controls**. These are the default keys. You can change
+them there, except F7, Alt and Esc.
+
+| Key | What it does |
 | --- | --- |
-| Hold the left stick in for 1.5 s | Ask to go to your friend, or say **yes** |
-| Hold the right stick in for 1.5 s | Ask your friend to come, or say **no** |
-| **A** on an item in your bag, then **Give to** | Give something to your friend. They say **yes** first |
-| **ZL** with a shield | Block hits, including your friend's if friendly fire is on |
+| **W A S D**, and move the mouse | Walk, and look around |
+| **Shift**, **Space**, **C** | Run, jump, crouch |
+| **T** | Hold to sprint while whistling |
+| Left mouse button | Attack |
+| Right mouse button | Bow: hold to aim, let go to shoot. **Shift** cancels the shot |
+| **Q** or the front side button | Shield, and aim at an enemy |
+| **F** or the back side button | Use your rune |
+| **R** | Throw your weapon |
+| **1**, **2**, **3**, **4** | Shields, runes, bows, weapons. Hold the key, scroll to what you want and let go |
+| Scroll | Next weapon. While aiming: next arrow |
+| **E** | Use, talk, pick up |
+| **Tab**, **M** | Menu, map |
+| **G** | Whistle |
+| **V** or press the wheel | Scope |
+| **F7** | Show or hide an overview of your keys |
+| **Alt** or **Esc** | Get the mouse pointer back. Click in the game to go on |
 
-A short press on a stick still does what it does in the normal game. **Settings > Controls** in the launcher
-shows an overview. There you also choose your controller or keyboard and set the buttons. With **Keyboard and mouse**, the mouse moves the
-camera. Keep the launcher open while you play, or the mouse stops working. A new controller is picked by
-itself, and you can switch your usual controller on after the game has started.
+- **In menus:** move the mouse or scroll to choose, click left to select and click right to go back. On the map you drag
+  with the mouse and zoom with the wheel.
+- **On a motorcycle or horse, and with Magnesis,** some keys do something else. The mod switches by itself. The launcher
+  shows these keys too, and [the website lists them](https://wesssaa.github.io/botw-switch-coop/setup-guide.html#controls).
+- **The overview** can be moved: press Alt and drag it. Pull a corner to make it larger or smaller.
+- **Keep the launcher open** while you play, or the mouse stops working.
+- **Your own keys stay.** An update only changes keys if you never changed them yourself.
+
+### Controllers
+
+A new controller is picked by itself, and you can switch your usual controller on after the game has started. You choose
+it and set its buttons under **Settings > Controls**.
 
 ## Launcher settings
 
@@ -473,6 +512,11 @@ Turn on **Ignore Missing Services** in the launcher's Settings.
 
 Choose your controller in the launcher under **Settings > Controls**. Set up only **Player 1** in Ryujinx. Each PC has one player, so Player 2 and higher have to be off. The launcher warns
 you about this.
+
+### The mouse doesn't work, or the pointer is gone
+
+Keep the launcher open while you play and click in the game. The pointer is hidden on purpose: press **Alt** or **Esc** to
+get it back. Press **F7** to see what each key does.
 
 ### It runs slowly
 

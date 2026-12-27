@@ -88,6 +88,8 @@ namespace coop::horse {
 
     /* Spelthread, elk beeld (lokale speler). */
     void OnFrameLocal();
+    /* Speldraad : Link rijdt en het paard is ook echt onder hem gevonden. */
+    bool OnHorse();
 
     /* Spelthread, elk beeld dat de pop geplaatst is. riderSequence : reeks van de ruiter ; restart : die begon dit beeld
        (opnieuw). true : er kwam een onderdeel bij, laat ruiter en paard samen opnieuw beginnen. */

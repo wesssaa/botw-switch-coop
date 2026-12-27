@@ -442,7 +442,8 @@ namespace coop::gear {
             s_RuneStep = s_RuneIndex < RuneCount ? RuneStep::Waiting : RuneStep::Done;
             if (s_RuneStep == RuneStep::Done) {
                 Logging.Log("[botw-coop] runes : klaar, %d van de %d scenes gespeeld", s_RuneGiven, RuneCount);
-                coop::notify::Post(coop::config::Tr("Runen gedownload.", "Runes downloaded."));
+                if (s_RuneGiven > 0)
+                    coop::notify::Post(coop::config::Tr("Runen gedownload.", "Runes downloaded."));
             }
         }
 
@@ -604,6 +605,26 @@ namespace coop::gear {
                 Logging.Log("[botw-coop] startpakket : leven %d/%d", life, maxLife);
         }
 
+        /*
+         * Runen zonder gekozen rune : het startpakket zet alleen de vlaggen "heeft hem", en dan opent het runemenu nooit (27-12-2026). In het
+         * gewone spel kiest de download-scene er een. Ook goed voor een save die al zo is : drie seconden rust, dan de eerste kiezen.
+         */
+        int s_NoRuneFrames = 0;
+
+        void RuneChoiceTick() {
+            if (!coop::game::IsSupported() || !coop::game::IsWorldReady() || coop::cutscene::IsEventActive() || coop::minigame_guard::Isolated()
+                || coop::game::PauseReasons() != 0 || coop::game::SelectedRune() != -1) {
+                s_NoRuneFrames = 0;
+                return;
+            }
+            if (++s_NoRuneFrames < 90)
+                return;
+            s_NoRuneFrames = 0;
+            const int rune = coop::game::SelectFirstRune();
+            if (rune >= 0)
+                Logging.Log("[botw-coop] runes : er was geen rune gekozen, nu nr.%d (anders gaat het menu niet open)", rune);
+        }
+
         void GiveStarterKit() {
 #ifdef COOP_TEST_KIT
             constexpr bool Enabled = true, OncePerSave = false;
@@ -688,6 +709,7 @@ namespace coop::gear {
         GiveTestItems();
 #endif
         GiveStarterKit();
+        RuneChoiceTick();
 #ifdef COOP_TEST_KIT
         RuneTick();
 #endif

@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "give_count.hpp"
+#include "key_icons.hpp"
 #include "net_probe.hpp"
 #include "players.hpp"
 #include "session.hpp"
@@ -88,10 +89,10 @@ namespace coop::menu_give {
 
         /* ---- Inventarisscherm ---- */
 
-        /* Het scherm wacht op een knop en er schuift niets : dan sorteert het spel zelf ook. */
-        bool IsIdle(std::uintptr_t self) {
+        /* Het scherm wacht op een knop : geen keuzemenu open. Er mag nog een bladzijde schuiven. */
+        bool IsWaiting(std::uintptr_t self) {
             using IndexFn = int (*)(const std::uintptr_t*);
-            if (Read<std::uint8_t>(self + 0x365a) != 0 || Read<std::int32_t>(self + 0x368c) != 0)
+            if (Read<std::uint8_t>(self + 0x365a) != 0)
                 return false;
             const auto* current = reinterpret_cast<const std::uintptr_t* (*)(std::uintptr_t)>(Base() + CurrentState)(self + 0x178);
             const auto* idle = reinterpret_cast<const std::uintptr_t*>(Base() + StateIdle);
@@ -99,6 +100,11 @@ namespace coop::menu_give {
                 return false;
             return reinterpret_cast<IndexFn>(Read<std::uintptr_t>(*current + 0x10))(current)
                    == reinterpret_cast<IndexFn>(Read<std::uintptr_t>(*idle + 0x10))(idle);
+        }
+
+        /* En er schuift niets : dan sorteert het spel zelf ook. */
+        bool IsIdle(std::uintptr_t self) {
+            return Read<std::int32_t>(self + 0x368c) == 0 && IsWaiting(self);
         }
 
         void RefreshPages(std::uintptr_t self) {
@@ -124,6 +130,17 @@ namespace coop::menu_give {
                 if (!HasVtable(self, ScreenVtable, "het inventarisscherm", s_ScreenWarned))
                     return;
                 coop::transfers::g_InventoryMs.store(coop::clock::NowMs(), std::memory_order_relaxed);
+                if (!IsWaiting(self))
+                    return;
+                const std::uint64_t now = coop::clock::NowMs();
+                [[maybe_unused]] const bool opened = now - g_BagMs.exchange(now, std::memory_order_relaxed) > 500;
+#ifdef COOP_TEST_KIT
+                static int s_Page = -1;
+                if (const int page = Read<std::int32_t>(self + 0x365c); opened || page != s_Page) {
+                    s_Page = page;
+                    Logging.Log("[botw-coop] tas (test) : bladzijde %d van %d", page, Read<std::int32_t>(self + 0x363c));
+                }
+#endif
                 if (!IsIdle(self))
                     return;
                 if (coop::transfers::g_InventoryChanged.exchange(false, std::memory_order_acquire))
@@ -452,10 +469,10 @@ namespace coop::menu_give {
     bool HelpText(char* out, std::size_t cap) {
         if (!Counting(coop::clock::NowMs()))
             return false;
-        std::snprintf(out, cap, "%s", s_Choosing.load(std::memory_order_relaxed)
-            ? Tr("Links/rechts: aan wie \xc2\xb7 A: kiezen \xc2\xb7 B: terug", "Left/right: to whom \xc2\xb7 A: choose \xc2\xb7 B: back")
-            : Tr("Links/rechts: 1 \xc2\xb7 Omhoog/omlaag: 10 \xc2\xb7 A: geven \xc2\xb7 B: terug",
-                                         "Left/right: 1 \xc2\xb7 Up/down: 10 \xc2\xb7 A: give \xc2\xb7 B: back"));
+        coop::key_icons::Fill(s_Choosing.load(std::memory_order_relaxed)
+            ? Tr("Links/rechts: aan wie \xc2\xb7 {A}: kiezen \xc2\xb7 {B}: terug", "Left/right: to whom \xc2\xb7 {A}: choose \xc2\xb7 {B}: back")
+            : Tr("Links/rechts 1 \xc2\xb7 Omhoog/omlaag 10 \xc2\xb7 {A} geven \xc2\xb7 {B} terug",
+                                         "Left/right: 1 \xc2\xb7 Up/down: 10 \xc2\xb7 {A}: give \xc2\xb7 {B}: back"), out, cap);
         return true;
     }
 

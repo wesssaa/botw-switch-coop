@@ -1673,6 +1673,7 @@ public sealed class Setup
         var lines = old.Where(line =>
             !line.StartsWith("desktop_hud_port=", StringComparison.Ordinal)
             && !line.StartsWith("mouse_port=", StringComparison.Ordinal)
+            && !line.StartsWith("icon_port=", StringComparison.Ordinal)
             && !line.StartsWith("nickname_hex=", StringComparison.Ordinal)
             && !line.StartsWith("dialogue=", StringComparison.Ordinal)
             && !line.StartsWith("pvp=", StringComparison.Ordinal)
@@ -1715,6 +1716,7 @@ public sealed class Setup
     {
         UdpClient receiver = null;
         MouseFeed mouse = null;
+        IconFeed icons = null;
         var nickname = (settings.PlayerNickname)?.Trim();
         bool enableHud = settings.EdenPartnerHud && System.Windows.Forms.Application.MessageLoop;
         bool sendName = nickname?.Length is > 0 and <= 24 && !nickname.Any(char.IsControl);
@@ -1732,8 +1734,15 @@ public sealed class Setup
                 }
                 if ((who is null || who == Player1) && PlaysWithMouse(settings, dataDir))
                 {
-                    mouse = new MouseFeed(new ControlsMemory().Mouse, _log);
+                    mouse = new MouseFeed(new ControlsMemory().Mouse, _log, layout: RyujinxInput.Read(dataDir, settings.RyujinxExe)?.Entry,
+                        physical: ControlNames.PhysicalKeys(RyujinxLocator.VersionOf(settings.RyujinxExe)),
+                        place: new ControlsMemory().MouseHud, config: RyujinxControllers.Read(RyujinxControllers.Effective(dataDir, settings.RyujinxExe).Item1));
                     lines.Add($"mouse_port={mouse.Port}");
+                }
+                if ((who is null || who == Player1) && !Eden.IsEdenExe(settings.RyujinxExe))
+                {
+                    icons = IconFeed.For(dataDir, settings.RyujinxExe);
+                    lines.Add($"icon_port={icons.Port}");
                 }
                 if (sendName)
                     lines.Add("nickname_hex=" + Convert.ToHexString(Encoding.UTF8.GetBytes(nickname)));
@@ -1748,13 +1757,17 @@ public sealed class Setup
                 receiver = null;
                 mouse?.Dispose();
                 mouse = null;
+                icons?.Dispose();
+                icons = null;
                 _log(L.T("Partnerpaneel: ", "Partner panel: ") + e.Message);
             }
         }
         try { emulator.Start(); }
-        catch { receiver?.Dispose(); mouse?.Dispose(); throw; }
+        catch { receiver?.Dispose(); mouse?.Dispose(); icons?.Dispose(); throw; }
         try { mouse?.Start(emulator); }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException) { mouse.Dispose(); }   // Ryujinx is alweer dicht
+        try { icons?.Start(emulator); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { icons.Dispose(); }
         if (receiver == null)
             return;
         try

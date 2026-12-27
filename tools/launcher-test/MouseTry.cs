@@ -44,7 +44,7 @@ static class MouseTry
         var work = Path.Combine(Path.GetTempPath(), "botwcoop-muis-" + Guid.NewGuid().ToString("N"));
         Settings.WorkDirOverride = work;   // de instellingen van de echte launcher blijven buiten beeld
         MouseFeed feed;
-        try { feed = new MouseFeed(KeyMouse.Default(), Say, Port); }   // eerst de poort: zo loopt er nooit een tweede proef doorheen
+        try { feed = new MouseFeed(KeyMouse.Default(), Say, Port, KeyMouse.Layout(), place: new KeyMouseHudPlace()); }   // eerst de poort: zo loopt er nooit een tweede proef doorheen
         catch (SocketException)
         {
             Say($"STOP: poort {Port} is al bezet. Loopt er nog een proef? Er is niets veranderd.");
@@ -60,11 +60,14 @@ static class MouseTry
         Console.CancelKeyPress += (_, _) => Restore();
         try
         {
+            Remember();
             foreach (var file in Configs())
                 File.Copy(file, file + Mark);
             RyujinxInput.Save(s_data, Path.Combine(s_data, "Ryujinx.exe"), KeyMouse.Layout(), true, running: false);
             var mouse = KeyMouse.Default();
             Say($"KLAAR: toetsen staan in het testspel, de muis wacht op poort {feed.Port} (snelheid {mouse.Speed}, dode zone {mouse.DeadZone}). Start nu het testspel.");
+            var side = SideButtons.Known();
+            using var icons = new IconFeed(() => ButtonIcons.Read(s_data, Path.Combine(s_data, "Ryujinx.exe"), side), 47978);
             var until = Environment.TickCount64 + 20 * 60_000;
             while ((s_game = Find(name)) == null)
             {
@@ -76,6 +79,7 @@ static class MouseTry
                 Thread.Sleep(300);
             }
             feed.Start(s_game);
+            icons.Start(s_game);   // en de knopplaatjes, zoals de launcher (icon_port=47978)
             Say($"Gekoppeld aan proces {s_game.Id}. Klik in het spel; Alt of Esc maakt de muis los.");
             s_game.WaitForExit();
             Say("Testspel is dicht.");
@@ -96,6 +100,9 @@ static class MouseTry
                 Directory.Delete(work, true);
         }
     }
+
+    /// <summary>In een lege werkmap opschrijven dat we met de muis spelen, zoals de launcher bij het kiezen. Anders zijn de knopplaatjes die van alleen een toetsenbord.</summary>
+    internal static void Remember() => new ControlsMemory().After(KeyMouse.Layout());
 
     /// <summary>De algemene instellingen en die van alleen Zelda.</summary>
     static IEnumerable<string> Configs() => new[] { Path.Combine(s_data, "Config.json"), Path.Combine(s_data, "games", Setup.TitleId, "Config.json") }.Where(File.Exists);

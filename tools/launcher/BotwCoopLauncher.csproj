@@ -13,8 +13,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>BotwCoopLauncher</AssemblyName>
     <RootNamespace>BotwCoopLauncher</RootNamespace>
-    <!-- Loopt gelijk met de mod: launcher 1.2.0 hoort bij mod v1.2 (make-release-nl.ps1 controleert het). -->
-    <Version>1.2.0</Version>
+    <!-- Loopt gelijk met de mod: launcher 1.3.0 hoort bij mod v1.3 (make-release-nl.ps1 controleert het). -->
+    <Version>1.3.0</Version>
     <!-- Wat Windows en virusscanners bij Eigenschappen > Details tonen: eerlijk zeggen wat dit programma is. -->
     <AssemblyTitle>BOTW Coop launcher</AssemblyTitle>
     <Product>BOTW Coop</Product>

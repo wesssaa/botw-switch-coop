@@ -112,6 +112,20 @@ code { font: .92em Consolas, ui-monospace, monospace; color: var(--text); }
 .controls img { display: block; width: 100%; height: auto; }
 .controls .pad, .keys { display: none; }
 
+/* toetsen : het plaatje alleen als er plaats voor is, de lijst staat er altijd */
+.keyboard { margin-bottom: 2.5rem; }
+.keyboard img { display: block; width: 100%; height: auto; }
+kbd { display: inline-block; min-width: 1.9em; padding: .05em .45em; border: 1px solid var(--soft); border-radius: 5px; background: var(--panel); font: 600 .95em/1.5 var(--head); text-align: center; white-space: nowrap; }
+.keysets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem 2.5rem; }
+.keyset { padding-left: 1.25rem; border-left: 4px solid var(--c); }
+.keyset dl > div { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: 0 1rem; padding-block: .5rem; }
+.keyset dl > div + div { border-top: 1px solid var(--line); }
+.keyset h3 { margin-bottom: .4rem; }
+.keyset dd { color: var(--soft); }
+.k-move { --c: var(--host); } .k-fight { --c: var(--no); } .k-pick { --c: #f0c65f; } .k-menu { --c: var(--yes); }
+@media (max-width: 63.99rem) { .keyboard { display: none; } }
+@media (max-width: 47.99rem) { .keysets { grid-template-columns: minmax(0, 1fr); } .keyset { padding-left: 1rem; } .keyset dl > div { grid-template-columns: 8.5rem minmax(0, 1fr); } }
+
 details { border-top: 1px solid var(--line); }
 details:first-child { border-top: 0; }
 details:first-child summary { padding-top: 0; }

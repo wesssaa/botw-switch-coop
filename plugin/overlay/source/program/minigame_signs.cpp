@@ -10,6 +10,7 @@
 #include "minigame_courses.hpp"
 #include "minigame_ramp.hpp"
 #include "minigame_sign_rules.hpp"
+#include "key_icons.hpp"
 #include "minigame_sign_text.hpp"
 #include "notify.hpp"
 #include "warp.hpp"
@@ -264,7 +265,9 @@ namespace coop::minigame_signs {
                 r.m_BestPoints = coop::minigame::BestPoints(index);
                 HostText(kind, r, after, english, s_Utf8, sizeof(s_Utf8));
             }
-            const std::uint32_t length = ToGameText(s_Utf8, s_Text, TextBytes);
+            static char s_Own[TextBytes];
+            coop::key_icons::FillPages(s_Utf8, LineChars, PageLines, s_Own, sizeof(s_Own));
+            const std::uint32_t length = ToGameText(s_Own, s_Text, TextBytes);
             if (coop::notify::OpenDialogue(s_Text, length)) {
                 s_OpenedMs = now;
                 s_Open.store(true, std::memory_order_release);
@@ -358,7 +361,7 @@ namespace coop::minigame_signs {
             std::memory_order_release);
         if (state == State::Ready && !s_Told && (Stands(Sign) || Stands(Host))) {
             s_Told = true;
-            coop::notify::Post(Tr("Uitleg: loop naar het bord en druk op A", "How to play: go to the sign and press A"), coop::notify::TagMinigame);
+            coop::notify::Post(Tr("Uitleg: druk bij het bord op {A}", "How to play: press {A} at the sign"), coop::notify::TagMinigame);
         }
 
         const int asked = s_Want.exchange(-1, std::memory_order_acq_rel);

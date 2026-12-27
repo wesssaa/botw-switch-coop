@@ -930,6 +930,9 @@ namespace coop::horse {
         return coop::game::CanReadMemory(actor + Horse_CollarType, sizeof(std::int32_t)) ? *reinterpret_cast<const std::int32_t*>(actor + Horse_CollarType) : -1;
     }
 
+    static bool s_OnHorse = false;   /* een gemiste meting telt niet : pas na een paar achter elkaar is het paard echt weg */
+    bool OnHorse() { return s_OnHorse; }
+
     void OnFrameLocal() {
         if (++s_LocalFrames % ScanEvery != 0)
             return;
@@ -941,9 +944,11 @@ namespace coop::horse {
         if (!ready || !riding) {
             s_Sent = Pose {};
             s_CandidateScans = s_Misses = 0;
+            s_OnHorse = false;
         } else if (Measure(now, actor)) {
             s_Misses = 0;
             s_Under = actor;
+            s_OnHorse = true;
             if (now.m_Look != s_Candidate) {
                 s_Candidate = now.m_Look;
                 s_CandidateScans = 0;
@@ -962,6 +967,7 @@ namespace coop::horse {
                 Logging.Log("[botw-coop] paard : Link rijdt, maar geen bekend paard onder hem gevonden");
             s_Sent = Pose {};
             s_CandidateScans = 0;
+            s_OnHorse = false;
         }
         if (s_Sent.m_Look != before && s_LocalLogs++ < 40) {
             const Look& l = s_Sent.m_Look;

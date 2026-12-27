@@ -5,8 +5,11 @@
 #include "cutscene.hpp"
 #include "game.hpp"
 #include "host_wait.hpp"
+#include "key_tips.hpp"
 #include "menu_give.hpp"
 #include "minigame_menu.hpp"
+#include "mouse_input.hpp"
+#include "mouse_moves.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "partner_ui_text.hpp"
@@ -228,6 +231,8 @@ namespace coop::partner_ui {
             coop::partner_ui_text::RescueClock(coop::revive::PartnerLeft(), false, coop::config::g_English, out[1], sizeof(out[1]));
         }
 
+        constexpr int PauseChars = 64;   /* zoveel houdt het tekstvak */
+
         void PauseText(char (&out)[128]) {
             if (coop::tpa::HoldText(out, sizeof(out)) || coop::tpa::PickText(out, sizeof(out), false))
                 return;
@@ -238,10 +243,18 @@ namespace coop::partner_ui {
                 s_EverPartner = true;
             }
             if (const int question = coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed); question == coop::tpa::Game) {
+                char asks[64];
+                std::snprintf(asks, sizeof(asks), "%s?", coop::minigame_menu::QuestionGame());
+                if (coop::mouse_input::KeyQuestion(out, sizeof(out), PauseChars, asks, coop::mouse::Ask::Tail))
+                    return;
                 std::snprintf(out, sizeof(out), Tr("%s? \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s? \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"), coop::minigame_menu::QuestionGame());
                 return;
             } else if (question >= coop::tpa::World) {
-                std::snprintf(out, sizeof(out), "%s", question == int { coop::tpa::World } + int { coop::world_rules::AskHost }
+                const bool old = question == int { coop::tpa::World } + int { coop::world_rules::AskHost };
+                if (coop::mouse_input::KeyQuestion(out, sizeof(out), PauseChars, old ? Tr("Oude co-op-wereld?", "Old co-op world?") : Tr("Save delen?", "Share save?"),
+                        old ? coop::mouse::Ask::OldWorld : coop::mouse::Ask::Tail))
+                    return;
+                std::snprintf(out, sizeof(out), "%s", old
                         ? Tr("Oude co-op-wereld? \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nieuw", "Old co-op world? \xc2\xb7 Press left stick: yes \xc2\xb7 right: new")
                         : Tr("Save delen? \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "Share save? \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"));
                 return;
@@ -253,6 +266,11 @@ namespace coop::partner_ui {
                 return;
             }
             if (const int question = coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed); question != 0) {
+                char asks[96];
+                std::snprintf(asks, sizeof(asks), question == coop::tpa::Here ? Tr("%s roept jou", "%s calls you") : Tr("%s wil komen", "%s wants in"),
+                    coop::net_probe::ShortName(coop::tpa::g_OpenFrom.load(std::memory_order_relaxed), 20).c);
+                if (coop::mouse_input::KeyQuestion(out, sizeof(out), PauseChars, asks, coop::mouse::Ask::Tail))
+                    return;
                 std::snprintf(out, sizeof(out), question == coop::tpa::Here
                         ? Tr("%s roept jou \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s calls you \xc2\xb7 Press left stick: yes \xc2\xb7 right: no")
                         : Tr("%s wil komen \xc2\xb7 Linkerstick in: ja \xc2\xb7 rechter: nee", "%s wants in \xc2\xb7 Press left stick: yes \xc2\xb7 right: no"),
@@ -296,6 +314,7 @@ namespace coop::partner_ui {
             const auto state = Read<std::uint8_t>(self + 0xfe);
             if (state != 1 && state != 2)
                 return;
+            coop::key_tips::FooterFrame(Read<std::uintptr_t>(self + 0x30));
             if (!Enabled())
                 return;
             const auto layout = Read<std::uintptr_t>(self + 0x30);
@@ -317,9 +336,12 @@ namespace coop::partner_ui {
             if (coop::tpa::HoldText(out, sizeof(out)) || coop::tpa::PickText(out, sizeof(out), true))
                 return;
             if (coop::tpa::g_OpenQuestion.load(std::memory_order_relaxed) != 0) {
-                std::snprintf(out, sizeof(out), "%s", Tr("Linkerstick in = ja", "Press left stick = yes"));
+                if (!coop::mouse_input::KeyText(out, sizeof(out), 24, coop::mouse::Ask::OnlyYes))
+                    std::snprintf(out, sizeof(out), "%s", Tr("Linkerstick in = ja", "Press left stick = yes"));
                 return;
             }
+            if (coop::mouse_moves::BowText(out, sizeof(out)))
+                return;
             char parts[2][128] = {};
             char clocks[2][24] = {};
             int n = 0;
