@@ -569,6 +569,7 @@ WORLD_IN = frozenset(("CAP", "NICK", "PROF", "EHLT", "BYE", "MATE", "PT", "MTX",
 WORLD_OUT = frozenset(("HELLO", "WELCOME", "CAP", "RULE", "NICK", "SEAT", "HOST", "BYE", "FULL", "DENY", "REFUSE", "PAD", "RCLK",
                        "SPOT", "PT", "MTX", "HP", "GEAR", "WPN", "VEH", "HORS", "ANIM", "ACT", "TPQ", "TPR", "TPH", "WRLD", "MGAME", "MGHIT", "MGO", "MBEST"))
 MAX_WORLD_SAVES = 32
+WORLD_SURE = 5         # zoveel torens, schrijnen en Beesten, precies gelijk, en dan pas geen vraag
 MAX_OWN = 12000       # vlaggen per spelstand van elders
 
 
@@ -1475,6 +1476,7 @@ def serve(start):
     world_born = False   # er heeft al een spelstand meegedaan
     world_marked = False # begonnen met een mod die het kenmerk kent : wie dat niet kent hoort er dus niet vanzelf bij
     world_old = {}       # spelstanden (PROF) die al meespeelden voor er kenmerken waren, of met een mod zonder kenmerk
+    world_known = {}     # PROF van wie hier ooit meedeed, laatst gezien achteraan
     world_own = {}       # PROF -> OwnFlags
     world_next = None    # wissel naar deze wereld
     no_trunk = set()     # HashId's uit felled waarvan ook de stam kapot is
@@ -1734,12 +1736,13 @@ def serve(start):
     def world_enter(client):
         nonlocal dirty
         client.apart = False
-        if client.save_id is not None and client.save_id not in world_old:
-            # Voortaan bekend : ook een punt van voor hij opsloeg (nog zonder kenmerk) hoort er dan zonder vraag bij.
-            while len(world_old) >= MAX_WORLD_SAVES:
-                del world_old[next(iter(world_old))]
-            world_old[client.save_id] = None
-            dirty = True
+        if client.save_id is not None:
+            # Niet in world_old : die lijst is er voor saves van voor de kenmerken, en daar horen de Koroks en oude resten bij.
+            dirty |= client.save_id not in world_known
+            world_known.pop(client.save_id, None)
+            while len(world_known) >= MAX_WORLD_SAVES:
+                del world_known[next(iter(world_known))]
+            world_known[client.save_id] = None
         log(f"joueur {client.pid} : save hoort bij wereld {world_id}")
         world_status(client, WORLD_OPEN)
         if client.world_save[0] == world_id:   # anders verbindt hij zo opnieuw, met het kenmerk
@@ -1784,8 +1787,10 @@ def serve(start):
             ask = WORLD_HOST_JOIN if world_can_switch(client) else WORLD_JOIN
         else:
             ask = WORLD_LINK if not marked and client.save_id in world_old else WORLD_BRING
-        if ask == WORLD_LINK and real <= world_real():
-            # Deze save speelde hier al en heeft niets wat de wereld niet kent : niet elke keer vragen (wens 29-12-2026).
+        if ask in (WORLD_LINK, WORLD_BRING) and not marked and real == world_real() >= WORLD_SURE and (
+                client.save_id in world_old or client.save_id in world_known):
+            # Deze speler deed hier al mee en is precies even ver : niet elke keer vragen (wens 29-12-2026). Minder ver is geen bewijs :
+            # bij hetzelfde profiel horen ook punten van voor de co-op, en die mogen hier nooit ongevraagd bij.
             log(f"joueur {client.pid} : bekende save met {real} van de {world_real()} torens, schrijnen en Beesten, geen vraag nodig")
             if client.save_id in world_own:
                 world_own[client.save_id].done = False
@@ -2034,6 +2039,10 @@ def serve(start):
             world_born = saved_world.get("born") is True or bool(flags)
             world_marked = saved_world.get("marked") is True
             known, own = saved_world.get("old"), saved_world.get("own")
+            seen = saved_world.get("known")
+            for save in seen if isinstance(seen, list) else ():
+                if isinstance(save, str) and SAVE_ID.fullmatch(save) and len(world_known) < MAX_WORLD_SAVES:
+                    world_known[save] = None
             for save in known if isinstance(known, list) else ():
                 if isinstance(save, str) and SAVE_ID.fullmatch(save) and len(world_old) < MAX_WORLD_SAVES:
                     world_old[save] = None
@@ -2099,6 +2108,7 @@ def serve(start):
             with open(tmp, "w", encoding="utf-8") as f:
                 # dumps en niet dump : dat laatste schrijft stukje voor stukje, zes keer zo traag, en zolang wacht iedereen.
                 f.write(json.dumps({"world": {"id": world_id, "born": world_born, "marked": world_marked, "old": list(world_old),
+                                     "known": list(world_known),
                                      "own": {save: own.lines() for save, own in world_own.items()}},
                            "flags": sorted(f"{h:08x}" for h in flags),
                            "reset_flags": sorted(f"{h:08x}" for h in flags & koroks.flags),

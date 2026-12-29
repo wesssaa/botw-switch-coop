@@ -4574,17 +4574,38 @@ def world_tests(tmp, check):
     finally:
         stop()
 
+    # Niet elke keer vragen : wie hier al meedeed en precies even ver is hoort er zo bij. Een ander punt van hetzelfde profiel niet.
+    six = [crc(f"Clear_Dungeon{n:03d}") for n in range(6)]
+    try:
+        port, state = server("bekend", {"flags": six, "mail": {SAVE["a"]: []}, "rupees": 0})
+        a = join(port, "a", real=6)
+        check("bekend : even ver als de wereld, geen vraag", status(a) == 1)
+        a.send(f"WRLD {NONE} 5")
+        check("bekend : ouder punt van hetzelfde profiel, toch de vraag", status(a) == 4 and not flags_of(a))
+        a.send(f"WRLD {NONE} 7")
+        check("bekend : verder dan de wereld, de vraag", status(a) == 4)
+        b = join(port, "b", real=6, guest=True)
+        check("bekend : een nieuwe speler die even ver is krijgt de vraag", status(b) == 3)
+        b.send("WRLA 1")
+        status(b)
+        b.send(f"WRLD {NONE} 6")
+        check("bekend : na een keer ja niet nog eens", status(b) == 1)
+        b.send(f"WRLD {'5' * 16} 6")
+        check("bekend : maar met het kenmerk van een andere wereld wel", status(b) == 3)
+        kept = saved(state, lambda d: SAVE["b"] in d.get("world", {}).get("known", ()))["world"]
+        check("bekend : bewaard, maar niet als save van voor de kenmerken", SAVE["b"] in kept.get("known", ()) and SAVE["b"] not in kept["old"], str(kept)[:200])
+    finally:
+        stop()
+
     # Server van voor de kenmerken : bekende saves een vraag, en niets kwijt.
     old_state = {"flags": [TOWER, SHRINE], "mail": {SAVE["a"]: [], SAVE["b"]: []}, "rupees": 500}
     try:
         port, state = server("v11", old_state)
         a = join(port, "a", real=2)
-        check("wereld : bekende save met niets nieuws, geen vraag", status(a) == 1 and flags_of(a) >= {TOWER, SHRINE})
-        a.send(f"WRLD {NONE} 3")
-        check("wereld : bekende save die verder is dan de wereld, een duidelijke vraag aan de host", status(a) == 4)
+        check("wereld : save van voor de kenmerken, een duidelijke vraag aan de host", status(a) == 4)
         a.send("WRLA 0")
         check("wereld : nee wist niets", status(a) == 0 and set(saved(state)["flags"]) == {TOWER, SHRINE})
-        a.send(f"WRLD {NONE} 3")
+        a.send(f"WRLD {NONE} 2")
         status(a)
         a.send("WRLA 1")
         check("wereld : ja, alles gaat door", status(a) == 1 and flags_of(a) >= {TOWER, SHRINE})
