@@ -25,6 +25,12 @@ namespace coop::cutscene {
        16 derniers retenus. */
     bool PlayedLocallySinceMs(const char* event, std::uint64_t sinceMs);
 
+    /* Een vlag ging hier net van 0 naar 1 (flags.cpp) : hoort hij bij een filmpje van LateFilms, dan melden we dat. Fil du jeu. */
+    void OnFlagSet(std::uint32_t hash);
+
+    /* Wacht dit filmpje van de partner hier nog op een rustig moment ? Fil du jeu. */
+    bool IsPending(const char* event);
+
     /* Er veranderde iets in de wereld dat een kort camera-moment kan starten : door onszelf of door de partner.
        Alleen wie het deed ziet dat filmpje (ShortCameraFor). Tout fil. */
     void NoteWorldChange(bool byPartner);

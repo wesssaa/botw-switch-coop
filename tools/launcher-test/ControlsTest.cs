@@ -444,9 +444,17 @@ static partial class ControlsTest
         Write(Config(73, Entry(PadDevice.Keyboard, "Player1")));
         page.Found([xbox, ps]);
         s_check("pagina: toetsenbord, bewegen doorgestreept", page.MotionLockedForTest && !page.MotionForTest);
+        s_check("kantelen: toetsenbord noemt de looptoetsen", page.TiltForTest.EndsWith(" W A S D."));
+        var turned = Entry(PadDevice.Keyboard, "Player1");
+        ((JsonObject)turned["left_joycon_stick"])["stick_up"] = "Keypad8";
+        var kept = turned.ToJsonString();
+        s_check("kantelen: met de echt ingestelde toets", ControlsPanel.TiltText(turned, true) is var said && said.Contains(ControlNames.Of(PadKind.Keyboard, "Keypad8", true) + " A S D") && turned.ToJsonString() == kept);
+        ((JsonObject)turned["left_joycon_stick"])["stick_up"] = "Unbound";
+        s_check("kantelen: een toets weg, dan zonder namen", !ControlsPanel.TiltText(turned, true).Contains('('));
         m.Choose(xbox, [xbox, ps]);
         page.Reload();
         s_check("pagina: zeker geen sensor, doorgestreept", page.MotionLockedForTest && !page.MotionForTest);
+        s_check("kantelen: controller zonder sensor noemt de linkerstick", page.TiltForTest.Contains(L.T("linkerstick", "left stick")));
         page.ToggleMotionForTest();
         s_check("pagina: doorgestreept is niet aan te klikken", !page.MotionForTest && !On() && new ControlsMemory().Motion == null);
         page.Found([ps]);
@@ -455,6 +463,7 @@ static partial class ControlsTest
         m.Choose(ps, [xbox, ps]);
         page.Reload();
         s_check("pagina: sensor, knop staat aan", !page.MotionLockedForTest && page.MotionForTest);
+        s_check("kantelen: met een sensor staat er niets over", page.TiltForTest == "");
         page.ToggleMotionForTest();
         s_check("pagina: knop uit staat in Ryujinx, en is onthouden", !On() && !page.MotionForTest && new ControlsMemory().Motion == false);
         RyujinxProfiles.RunningForTest = true;

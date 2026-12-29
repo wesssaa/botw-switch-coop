@@ -31,6 +31,14 @@ namespace coop::switch_ai {
         return !pulse && !autonomous && version != 0 ? state : -1;
     }
 
+    /* Weer in de buurt : was de vorige keer het terugzetten nog niet gelukt, dan is m_On de beginstand van het spel, niet de onze. */
+    constexpr int KnownState(int restore, int state) { return restore >= 0 ? restore : state; }
+
+    /* Mag deze stand als herinnering weg ? Een hendel meldt iedereen die hem kent (wie sloeg kan al weg zijn). */
+    constexpr bool MayRecall(bool owned, bool lever, bool pulse, bool rotates, int restore, int state, std::uint32_t version) {
+        return (owned || lever) && !pulse && version != 0 && state >= 0 && (rotates || restore < 0);
+    }
+
     /*
      * Tijdschakelaar waar een van beiden op staat (PULSE, CAP PULSE 1). SWAI meldt alleen aan en uit : liep de tijd bij de een
      * af, dan ging hij ook uit bij wie er nog op stond. Nu meldt wie erop staat dat elke RefreshUs, en houdt de ander zijn eigen
@@ -107,4 +115,7 @@ namespace coop::switch_ai {
     /* Essai (COOP_TEST_SWAI) : nombre d'appuis du bouton d'essai, lu par le fil du jeu. */
     inline std::atomic<int> g_TestStep { 0 };
 
+#ifdef COOP_REMOTE_PAD
+    void InstallTest();
+#endif
 }

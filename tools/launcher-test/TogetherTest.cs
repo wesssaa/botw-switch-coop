@@ -4,7 +4,7 @@ using BotwCoopLauncher;
 // Alles in de tijdelijke map van de test; er gaat geen venster open.
 static class TogetherTest
 {
-    static readonly string[] s_defaults = { "tree_fall=1", "fires_placed=1", "raft=1", "night_enemies=1", "far_jump=1", "partner_enemy_safe=1", "rune_share=1", "share_armor=1", "share_rupees=1" };
+    static readonly string[] s_defaults = { "tree_fall=1", "fires_placed=1", "raft=1", "night_enemies=1", "far_jump=1", "partner_enemy_safe=1", "rune_share=1", "share_armor=1", "share_rupees=1", "minigames=1" };
     static readonly string[] s_off = s_defaults.Select(x => x[..^1] + "0").ToArray();
 
     public static void Run(Action<string, bool> check, string dir)
@@ -12,6 +12,7 @@ static class TogetherTest
         Console.WriteLine("samen-functies");
         var s = new Settings { RelayAddress = "127.0.0.1", Password = "test" };
         Upgrade(check, dir);
+        ModSettings(check);
 
         var data = Path.Combine(dir, "data");
         var romfs = Path.Combine(Setup.ModTarget(data), "romfs");
@@ -24,6 +25,11 @@ static class TogetherTest
                 Directory.Delete(data, true);
             Directory.CreateDirectory(romfs);
             s.Host = host;
+            // Een bestaande installatie waarin de regel nooit stond (V1.2 en V1.3).
+            File.WriteAllLines(config, ["relay=127.0.0.1:47800", "share_rupees=1"]);
+            check($"{who}: minigames gaan aan bij de eerste start van een bestaande installatie", Setup.PlayerLines(File.ReadAllLines(config), s).Count(x => x == "minigames=1") == 1);
+            File.WriteAllLines(config, ["minigames=0", "minigames=0", "minigames=1"]);
+            check($"{who}: oude en dubbele regels van de minigames worden er een", Setup.PlayerLines(File.ReadAllLines(config), s).Where(x => x.StartsWith("minigames=")).SequenceEqual(["minigames=1"]));
             setup.ApplyPartySettings(s, data);
             check($"{who}: na installeren staat alles aan", Written(config, s_defaults));
             File.AppendAllLines(config, s_off);
@@ -38,6 +44,42 @@ static class TogetherTest
             check($"{who}: en weer wel op de kaart", File.ReadAllLines(config).Where(x => x.StartsWith("partner_icon=")).SequenceEqual(new[] { "partner_icon=1" }));
             check($"{who}: adres en wachtwoord blijven staan", File.ReadAllLines(config).Contains("password=test") && (host || File.ReadAllLines(config).Contains("relay=127.0.0.1:47800")));
         }
+    }
+
+    /// <summary>
+    /// Alles wat de mod uit botw-coop.txt leest (config.cpp) en wat zonder regel uit staat (config.hpp). Staat iets uit, dan schrijft de launcher het,
+    /// of het staat hier met de reden. Zo blijft er nooit meer ongemerkt iets uit, zoals de minigames in V1.2 en V1.3.
+    /// </summary>
+    static void ModSettings(Action<string, bool> check)
+    {
+        var program = Path.Combine(UpdateTest.ProjectDir(), "..", "..", "plugin", "overlay", "source", "program");
+        var (hpp, cpp) = (File.ReadAllText(Path.Combine(program, "config.hpp")), File.ReadAllText(Path.Combine(program, "config.cpp")).ReplaceLineEndings("\n"));
+        cpp = cpp[cpp.IndexOf("void ApplyLine(", StringComparison.Ordinal)..];
+        cpp = cpp[..cpp.IndexOf("\n        }\n", StringComparison.Ordinal)];
+        // Met opzet uit in de uitgave.
+        var off = new Dictionary<string, string>
+        {
+            ["g_BeastEyes"] = "proef met de Godsbeesten", ["g_BeastIntercycle"] = "proef met de Godsbeesten", ["g_CutsceneAgain"] = "alleen in een testbouw",
+            ["g_Meal"] = "eten delen is er op verzoek uit", ["g_ExtraMessages"] = "meldingen over de partner zijn er op verzoek uit", ["g_StarterKit"] = "alleen voor ontwikkelaars, een start",
+            ["g_RoleGuest"] = "alleen bij de meespeler", ["g_English"] = "volgt de taal van de launcher", ["g_SocketStress"] = "alleen in een testbouw",
+            ["g_GearFollows"] = "geen instelling",
+        };
+        var written = Setup.PlayerLines([], new Settings());
+        string KeyOf(string field) => System.Text.RegularExpressions.Regex.Match(cpp, @"line, ""(\w+)=[^""]*""(?:(?!line, "").)*?\b" + field + @"\b", System.Text.RegularExpressions.RegexOptions.Singleline).Groups[1].Value;
+        var fields = System.Text.RegularExpressions.Regex.Matches(hpp, @"inline (?:bool|std::atomic<bool>) ([^;]+);").SelectMany(m => m.Groups[1].Value.Split(','))
+            .Select(x => System.Text.RegularExpressions.Regex.Match(x, @"(g_\w+)\s*(?:=|\{)\s*(true|false)")).Where(m => m.Success && m.Groups[2].Value == "false").Select(m => m.Groups[1].Value).Distinct().ToList();
+        var forgotten = fields.Where(f => !off.ContainsKey(f) && !written.Contains(KeyOf(f) + "=1")).ToList();
+        check($"mod: wat zonder regel uit staat, zet de launcher aan of hoort uit{string.Concat(forgotten.Select(f => " | " + f))}", forgotten.Count == 0 && fields.Contains("g_Minigames") && KeyOf("g_Minigames") == "minigames" && fields.Count >= 9);
+        var keys = System.Text.RegularExpressions.Regex.Matches(cpp, @"line, ""(\w+)=").Select(m => m.Groups[1].Value).ToHashSet();
+        string[] known =
+        [
+            "relay", "password", "nickname_hex", "role", "lang", "dialogue", "tp_consent", "partner_hud_ingame", "partner_icon", "starter_kit", "minigames", "share_armor", "share_rupees", "desktop_hud_port",
+            "mouse_port", "icon_port",   // schrijft de launcher
+            "enemy_anim", "cutscene_range", "partner_range", "other_pops", "partner_hide", "gestures", "warp_look", "minimap_edge", "partner_pins", "revive_delay", "share_groups", "socket_turns",   // staan zonder regel al goed
+            "beast_eyes", "beast_intercycle", "cutscene_again", "meal_share", "extra_messages", "socket_stress",   // met opzet uit
+        ];
+        var strange = keys.Except(known).Concat(known.Except(keys)).ToList();
+        check($"mod: elke instelling is nagelopen (nieuw? zet hem aan in Together.cs of hier bij de juiste rij){string.Concat(strange.Select(k => " | " + k))}", strange.Count == 0);
     }
 
     /// <summary>

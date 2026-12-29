@@ -368,6 +368,7 @@ namespace coop::pvp {
             float mtx[12];
             coop::game::GetActorMtx(st.m_PlayerActor, mtx);
             const float left[2] = { mtx[0], mtx[8] }, forward[2] = { mtx[2], mtx[10] };
+            const bool gust = swings::Blows(s_Melee.m_Name);
             for (int i = 0; i < s_TargetCount; i++) {
                 const Target& t = s_Targets[i];
                 if (const float d = Dist(st.m_Pos, t.m_Feet); d < t.m_Near->m_Closest)
@@ -376,7 +377,8 @@ namespace coop::pvp {
                 if (t.m_Near->m_SwingHitMs != 0 && (s_SwingCode != swings::LswordSpin || now - t.m_Near->m_SwingHitMs < 870))
                     continue;
                 if (!AlongPath(t, st.m_Pos, [&](const float* at) {
-                        return geom::InArc(st.m_Pos, left, forward, at, swings::Reach(s_Melee.m_Kind), swing.m_Arc); })
+                        return geom::InArc(st.m_Pos, left, forward, at, swings::Reach(s_Melee.m_Kind), swing.m_Arc)
+                            || (gust && geom::InArc(st.m_Pos, left, forward, at, swings::GustReach, swings::GustArc)); })
                     || Walled(st.m_Pos, t.m_Feet))
                     continue;
                 if (!s_SwingCharged) {
@@ -386,6 +388,10 @@ namespace coop::pvp {
                         s_SwingElement = swings::NoElement;
                 }
                 t.m_Near->m_SwingHitMs = now;
+                if (gust) {
+                    Send(t, Melee, 1, "windvlaag van het Korokblad", 2, st.m_Pos, swings::Wind);
+                    continue;
+                }
                 Send(t, Melee, swings::Strong(s_SwingCode) ? s_Melee.m_Power * 2 : s_Melee.m_Power, s_Melee.m_Name,
                     swings::Level(s_SwingCode, s_Melee.m_Kind), st.m_Pos, s_SwingElement);
             }
@@ -964,14 +970,15 @@ namespace coop::pvp {
                         h.m_From, h.m_Kind, s_Blocked);
                 return;
             }
-            const int damage = Damage(h.m_Amount, s_Defence);
+            const bool wind = h.m_Element == swings::Wind;
+            const int damage = wind ? 0 : Damage(h.m_Amount, s_Defence);
             /* Leven 0 : het spel ziet dat zelf bij de volgende controle (main+0xca93e8, vie <= 0) en speelt de gewone dood
                (fee, Grace van Mipha, de partner of Game Over). */
             const int after = life - damage < 0 ? 0 : life - damage;
             /* Eerst als echte klap via het spel (reactie, leven, onkwetsbaarheidstijd) ; lukt dat niet, dan het
                leven direct zoals voorheen. Bij het spel is "after" een schatting (i-frames kunnen de klap weigeren). */
             float from[3];
-            const bool viaGame = coop::player_damage::ApplyReaction(damage, h.m_Kind, AttackerPos(h.m_From, from) ? from : nullptr, h.m_Level, h.m_Element);
+            const bool viaGame = coop::player_damage::ApplyReaction(wind ? 1 : damage, h.m_Kind, AttackerPos(h.m_From, from) ? from : nullptr, h.m_Level, h.m_Element);
             if (!viaGame && h.m_Kind != Natural) {
                 Logging.Log("[botw-coop] elkaar raken : treffer van J%d vervallen, het spel nam hem niet aan", h.m_From);
                 return;
@@ -980,7 +987,7 @@ namespace coop::pvp {
                 *reinterpret_cast<int*>(lifePtr) = after;
             if (h.m_Kind == Melee)
                 by.m_Ms = coop::clock::NowMs();
-            if (after == 0 && h.m_Kind != Natural) {
+            if (after == 0 && !wind && h.m_Kind != Natural) {
                 s_KillerId = h.m_From;
                 s_KillerMs = coop::clock::NowMs();
             }

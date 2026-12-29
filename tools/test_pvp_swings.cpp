@@ -103,6 +103,13 @@ int main() {
     Check("zwaarte : licht, middel, neer", Level(CutS1, 's') == 0 && Level(CutS3, 's') == 1 && Level(CutFall, 's') == 2 && Level(CutS1, 'l') == 1
         && Level(CutJump, 'l') == 2 && Level(RideCut, 's') == 1);
 
+    Check("alleen het Korokblad blaast", Blows("Weapon_Lsword_056") && !Blows("Weapon_Lsword_057") && !Blows("Weapon_Lsword_0560") && !Blows("") && !Blows(nullptr));
+    {
+        const float me[3] = { 0, 0, 0 }, left[2] = { 1, 0 }, forward[2] = { 0, 1 }, near[3] = { 0, 0, 6 }, far[3] = { 0, 0, 9 }, side[3] = { 5, 0, 1 }, back[3] = { 0, 0, -4 };
+        Check("windvlaag : 6 m vooruit wel ; 9 m, opzij en achter niet", geom::InArc(me, left, forward, near, GustReach, GustArc)
+            && !geom::InArc(me, left, forward, far, GustReach, GustArc) && !geom::InArc(me, left, forward, side, GustReach, GustArc)
+            && !geom::InArc(me, left, forward, back, GustReach, GustArc));
+    }
     Check("vuur, ijs en stroom op naam", ElementOf("Weapon_Sword_033") == Fire && ElementOf("Weapon_Lsword_034") == Ice && ElementOf("Weapon_Spear_035") == Shock
         && ElementOf("Weapon_Sword_032") == NoElement && ElementOf("Weapon_Sword_036") == NoElement && ElementOf("Weapon_Bow_033") == NoElement
         && ElementOf("Weapon_Sword_0333") == NoElement && ElementOf("Weapon_Sword_") == NoElement && ElementOf("") == NoElement && ElementOf(nullptr) == NoElement);

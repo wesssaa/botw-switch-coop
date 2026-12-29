@@ -30,6 +30,7 @@
 #include "torches.hpp"
 #include "give_count.hpp"
 #include "gyro.hpp"
+#include "tilt.hpp"
 #include "gesture.hpp"
 #include "host_wait.hpp"
 #include "switch_ai.hpp"
@@ -338,7 +339,7 @@ namespace coop::input_inject {
                 /* Valeurs de chaque image du bilan, pour la mediane et le 95e centile (P95). */
                 constexpr std::uint64_t PerfWindow = 900;
                 static std::uint32_t s_SpentUs[PerfWindow], s_GapUs[PerfWindow];
-                static std::uint64_t s_GapN = 0;
+                static std::uint64_t s_GapN = 0, s_AllQueries = 0;
                 const std::uint64_t t0 = coop::clock::NowUs();
                 if (s_PrevUs != 0) {
                     const std::uint64_t gap = t0 - s_PrevUs;
@@ -523,9 +524,10 @@ namespace coop::input_inject {
                     };
                     const unsigned long medSpent = rank(s_SpentUs, s_N, s_N / 2), p95Spent = rank(s_SpentUs, s_N, s_N * 95 / 100);
                     const unsigned long medGap = rank(s_GapUs, s_GapN, s_GapN / 2), p95Gap = rank(s_GapUs, s_GapN, s_GapN * 95 / 100);
-                    Logging.Log("[botw-coop] perf: %lu beelden, gemiddelde tussentijd %lu us (%lu.%lu beelden/s), mediaan %lu us, P95 %lu us, max %lu us | plugin gemiddeld %lu us, mediaan %lu us, P95 %lu us, max %lu us | geweigerde leesacties %lu",
+                    Logging.Log("[botw-coop] perf: %lu beelden, gemiddelde tussentijd %lu us (%lu.%lu beelden/s), mediaan %lu us, P95 %lu us, max %lu us | plugin gemiddeld %lu us, mediaan %lu us, P95 %lu us, max %lu us | geweigerde leesacties %lu | geheugenvragen %lu per 100 beelden",
                         s_N, avgGap, avgGap ? 1000000 / avgGap : 0, avgGap ? (10000000 / avgGap) % 10 : 0, medGap, p95Gap, s_MaxGapUs,
-                        s_SumUs / s_N, medSpent, p95Spent, s_MaxUs, coop::game::RefusedReads());
+                        s_SumUs / s_N, medSpent, p95Spent, s_MaxUs, coop::game::RefusedReads(), (coop::game::MemoryQueries() - s_AllQueries) * 100 / s_N);
+                    s_AllQueries = coop::game::MemoryQueries();
                     s_GapN = 0;
 #ifndef COOP_PERF_DETAIL
                     LogParts(s_PartNames, s_PartUs, PartCount, s_N);
@@ -955,6 +957,7 @@ namespace coop::input_inject {
             if (!connected && pad != nullptr)
                 pad->m_Buttons = 0;
             if (connected) {
+                coop::tilt::NoteStick(states[0].m_StickLX, states[0].m_StickLY);
                 if (const auto run = coop::mouse_moves::Whistle(states[0].m_Buttons, states[0].m_StickLX, states[0].m_StickLY); run.m_Active)
                     for (int i = 0; i < count; i++)
                         states[i].m_Buttons = (states[i].m_Buttons & ~run.m_Clear) | run.m_Add;
@@ -972,8 +975,12 @@ namespace coop::input_inject {
                 std::uint64_t pressed = (fromWarp & ~filtered & 0x6) | coop::minigame_menu::Press() | coop::minigame::Press();
                 /* Rechter stick lang ingedrukt : tpahere / nee zeggen (tpa.hpp). */
                 std::uint64_t rs = coop::tpa::FilterPad(filtered) & StickR;
-                if (pad != s_StickPad)
-                    ls = rs = pressed = 0;
+                if (pad != s_StickPad) {
+                    ls = rs = 0;
+                    /* Nog nooit een stick ingedrukt, of die controller is weg : dan telt deze, anders kwam B of X van de mod nergens aan. */
+                    if (s_StickPad != nullptr && coop::clock::NowMs() - s_StickPad->m_Ms < 1000)
+                        pressed = 0;
+                }
                 const bool stickTaken = coop::menu_give::StickTaken();
                 int steerX = 0, steerY = 0;
                 const bool steer = pad == s_StickPad && coop::host_wait::g_Pads.load(std::memory_order_relaxed) == coop::host_wait::Pads::Free

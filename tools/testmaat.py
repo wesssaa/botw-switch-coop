@@ -17,6 +17,8 @@
   move DX DZ      vaste plek verschuiven (meters)
   at X Y Z        vriend staat op een vaste plek in de wereld
   hide            geen positie meer sturen (blijft verbonden)
+  rondje R V [FPS] [oud]   vriend rent een rondje met straal R (m) en V m/s om zijn plek, zoals een echt spel met FPS beelden/s dat stuurt
+                  (haperingen erbij) ; oud : zonder PT, zoals V1.3 ; rondje 0 0 = stoppen
   hp A B          levens in kwarten (bv. hp 31 84 = 7¾/21)
   leave / join    verbinding verbreken / opnieuw verbinden
   give NAAM N [T] voorwerp aan Link geven (T: 0 zwaard 1 boog 2 pijl 3 schild 4 5 6 kleding 7 materiaal 8 voedsel; standaard 7)
@@ -100,7 +102,7 @@
   send LINE       ruwe regel sturen
   quit
 """
-import hashlib, math, os, socket, sys, threading, time
+import hashlib, math, os, random, socket, sys, threading, time
 try:
     from neprace import Race
 except ImportError:
@@ -184,6 +186,35 @@ class Conn:
             self.s.close()
         except Exception:
             pass
+
+
+class Lap(threading.Thread):
+    """Partner die een rondje rent : vaste stap per spelbeeld, tijd van de pose mee (PT), netwerkdraad die elke 10 tot 16 ms kijkt."""
+
+    def __init__(self, conn, spot, radius, speed, fps, old, stage):
+        super().__init__(daemon=True)
+        self.conn, self.spot, self.radius, self.speed, self.fps, self.old, self.stage = conn, spot, radius, speed, fps, old, stage
+        self.on = True
+
+    def run(self):
+        rnd, step, way = random.Random(28), 1.0 / self.fps, 0.0
+        if not self.old:
+            self.conn.send("CAP PT 1")
+        start = frame = time.perf_counter()
+        while self.on and self.conn.alive:
+            if rnd.random() < 0.003:
+                frame += 0.1  # hapering : het spel staat stil, de volgende stap is gewoon even groot
+            frame += step
+            way += self.speed * step
+            time.sleep(max(0.0, frame + rnd.uniform(0.0, 0.012) - time.perf_counter()))
+            a = way / self.radius
+            x, z = self.spot[0] + self.radius * math.sin(a), self.spot[2] + self.radius * math.cos(a)
+            ux, uz = math.cos(a), -math.sin(a)
+            line = f"MTX {uz:.4f} 0 {ux:.4f} {x:.3f} 0 1 0 {self.spot[1]:.3f} {-ux:.4f} 0 {uz:.4f} {z:.3f} 0 {self.stage}"
+            self.conn.send(line if self.old else f"PT {int((frame - start) * 1000) + 5000 & 0xffffffff}\n{line}")
+
+
+lap = None
 
 
 def addressed(line):
@@ -280,7 +311,7 @@ if CMD:
 
 # Soorten van PVP (plugin pvp_rules.hpp) en wat Link doet als hij geraakt is (codes van anim_state.cpp).
 HITS = {"zwaard": 1, "pijl": 2, "wapen": 3, "steen": 4}
-ELEMENTS = {"geen": 0, "vuur": 1, "ijs": 2, "stroom": 3}
+ELEMENTS = {"geen": 0, "vuur": 1, "ijs": 2, "stroom": 3, "wind": 4}
 ELEMENT_NAMES = {str(v): k for k, v in ELEMENTS.items()}
 HIT_NAMES = {str(v): k for k, v in HITS.items()}
 REACTIONS = {"11": "pareert", "12": "schrikt van een lichte klap", "13": "wankelt van een klap", "14": "gaat neer", "15": "is dood",
@@ -949,6 +980,17 @@ while True:
             look = float(a[1]) if len(a) >= 2 else None
         elif a[0] == "turn" and len(a) >= 2:
             globals()["turn"] = float(a[1])
+        elif a[0] == "rondje" and len(a) >= 3 and conn is not None:
+            if lap is not None:
+                lap.on = False
+                lap.join(1)
+                lap = None
+            if float(a[1]) > 0 and fixed is not None:
+                mode = "hide"
+                lap = Lap(conn, fixed, float(a[1]), float(a[2]), float(a[3]) if len(a) > 3 else 30.0, "oud" in a, stage)
+                lap.start()
+            else:
+                mode = "at"
         elif a[0] == "hide":
             mode = "hide"
         elif a[0] == "hp":

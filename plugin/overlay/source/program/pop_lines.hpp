@@ -51,6 +51,8 @@ namespace coop::pop_lines {
     };
     bool ReadPlace(const char* line, Place& out);
     void SetPlace(const Place& p, std::uint64_t now);
+    /* PT <speler> <ms> : wanneer de MTX die erna komt gold. Waar : het was die regel. */
+    bool ReceiveSentAt(const char* line);
 
     /* GEAR, WPN, VEH, HORS, VPRK, HPRK, HPR2, ACT en KAGO. Waar : het was er een van, ook als hij niet klopte. */
     bool Receive(const char* line, bool live);

@@ -5,6 +5,7 @@
 #include "game.hpp"
 #include "players.hpp"
 #include "player_rows.hpp"
+#include "puzzle_names.hpp"
 #include "session.hpp"
 
 #include "lib.hpp"
@@ -61,7 +62,7 @@ namespace coop::switch_ai {
             for (const char* x : Names)
                 if (std::strcmp(n, x) == 0)
                     return true;
-            return false;
+            return coop::puzzle_names::IsLever(n);
         }
 
         /* Essai ca2 (sanctuaire 061) : SwitchTimer bascule tout seul, en boucle, chez chacun. Partager ses bascules dans
@@ -77,6 +78,11 @@ namespace coop::switch_ai {
             std::uintptr_t m_Actor = 0;         /* 0 : pas charge pres de nous en ce moment */
             bool           m_Autonomous = false;
             bool           m_Pulse = false;
+            bool           m_Lever = false;     /* puzzle_names::IsLever */
+#ifdef COOP_TEST_KIT
+            int            m_TestOn = -1;
+            std::uint64_t  m_TestAt = 0;        /* dan de eindplaats melden (kanonproef.sh) */
+#endif
             coop::session::SpatialScope m_PulseScope;
             PulseHold      m_Hold;
             bool           m_Held = false;      /* nu aan door de partner */
@@ -493,6 +499,18 @@ namespace coop::switch_ai {
             const int st = coop::game::GetOnOffSwitch(info.m_Actor, &ai, &on, &off);
             if (st < 0)
                 return;
+#ifdef COOP_TEST_KIT
+            /* De hendel zit vast aan het kanon : zijn eindplaats is de hoek. 45 graden duurt ongeveer 3 s. */
+            if (t.m_Lever && st != t.m_TestOn) {
+                t.m_TestOn = st;
+                t.m_TestAt = s_Frames + 180;
+            }
+            if (t.m_TestAt != 0 && s_Frames >= t.m_TestAt) {
+                t.m_TestAt = 0;
+                Logging.Log("[botw-coop] test : hendel %08x stand %d, staat op (%.2f, %.2f, %.2f)", t.m_Hash, st, static_cast<double>(t.m_Pos[0]),
+                    static_cast<double>(t.m_Pos[1]), static_cast<double>(t.m_Pos[2]));
+            }
+#endif
             if (t.m_Pulse && s_Frames - t.m_Since >= SettleFrames)
                 HoldPulse(t, ai, on, st);
             if (t.m_Hash == HalfTurnSwitchHash) {
@@ -630,7 +648,8 @@ namespace coop::switch_ai {
                 else if (t.m_Actor == info.m_Actor)
                     t.m_Actor = 0; /* adresse reprise par un autre interrupteur */
             }
-            const float radius = std::strcmp(info.m_Name, TargetName) == 0 ? TargetRadius : Radius;
+            const bool far = std::strcmp(info.m_Name, TargetName) == 0 || coop::puzzle_names::IsCannonLever(info.m_Name);
+            const float radius = far ? TargetRadius : Radius;
             if (Dist2(info.m_Pos, s_PlayerPos) > radius * radius)
                 return false;
             if (mine != nullptr && mine->m_Actor == info.m_Actor) {
@@ -647,6 +666,7 @@ namespace coop::switch_ai {
                 mine->m_Hash = info.m_HashId;
                 mine->m_Autonomous = Autonomous(info.m_Name);
                 mine->m_Pulse = IsTimedPulse(info.m_Name);
+                mine->m_Lever = coop::puzzle_names::IsLever(info.m_Name);
                 for (const QuarterTurnSwitch& rotation : QuarterTurnSwitches)
                     if (rotation.m_Hash == info.m_HashId) {
                         mine->m_Rotation = &rotation;
@@ -660,7 +680,8 @@ namespace coop::switch_ai {
             mine->m_Hold = {};
             /* Une impulsion de la sphère, comme celle de la grille de Ruta, reste liée
                à la tentative chargée. Garder la version pour écarter les doublons. */
-            mine->m_Restore = RestoreSwitchState(mine->m_Pulse, mine->m_Autonomous, mine->m_Ver, mine->m_On);
+            mine->m_Restore = RestoreSwitchState(mine->m_Pulse, mine->m_Autonomous, mine->m_Ver,
+                KnownState(mine->m_Restore, mine->m_On));
             const auto mask = mine->RotationMask();
             if (mask != 0) {
                 mine->m_QuarterTurn = mask == 1 ? 0 : -1;
@@ -858,13 +879,15 @@ namespace coop::switch_ai {
         {
             int sent = 0;
             for (Tracked& t : s_Tracked)
-                if (sent < 2 && !t.m_Pulse && t.m_Hash != 0 && t.m_LocalOwned && t.m_On >= 0 && t.m_Ver != 0 && s_Frames - t.m_LastSend >= ResendEvery) {
+                if (sent < 2 && t.m_Hash != 0
+                    && MayRecall(t.m_LocalOwned, t.m_Lever, t.m_Pulse, t.RotationMask() != 0, t.m_Restore, t.m_On, t.m_Ver)
+                    && s_Frames - t.m_LastSend >= ResendEvery) {
                     Send(t, false);
                     sent++;
                 }
         }
 
-#ifdef COOP_TEST_SWAI
+#if defined(COOP_TEST_SWAI) || defined(COOP_TEST_KIT)
         {
             /* Essai (NOTES 6.35) : chaque appui bascule chez ce joueur l'interrupteur suivi le plus proche, comme une
                frappe (On <-> Off par l'IA) ; le changement doit etre annonce. Etat de chaque interrupteur toutes les 2 s. */
@@ -892,6 +915,7 @@ namespace coop::switch_ai {
                     Logging.Log("[botw-coop] schakelaar-AI : TESTTOOL, geen gevolgde schakelaar");
                 }
             }
+#ifdef COOP_TEST_SWAI
             if (s_Frames % 60 == 0)
                 for (const Tracked& t : s_Tracked)
                     if (t.m_Actor != 0) {
@@ -901,8 +925,48 @@ namespace coop::switch_ai {
                         Logging.Log("[botw-coop] schakelaar-AI : status %08x op (%.1f, %.1f, %.1f) = %d (aan=%d uit=%d)", t.m_Hash,
                             static_cast<double>(t.m_Pos[0]), static_cast<double>(t.m_Pos[1]), static_cast<double>(t.m_Pos[2]), s2, on, off);
                     }
+#endif
         }
 #endif
     }
+
+#ifdef COOP_REMOTE_PAD
+    /* Meting voor kanonvuur.sh : wat voelt het Goronkanon, en schiet het ? (AI GoronCannon : +0xf4 laatste soort treffer, +0x109 kogel klaar) */
+    namespace {
+        HOOK_DEFINE_TRAMPOLINE(CannonHook) {
+            static void Callback(std::uintptr_t self) {
+                Orig(self);
+                const auto hit = *reinterpret_cast<const std::int32_t*>(self + 0xf4);
+                const auto ready = *reinterpret_cast<const std::uint8_t*>(self + 0x109);
+                static std::uintptr_t s_Self[8] = {};
+                static std::int32_t s_Hit[8] = {};
+                static std::uint8_t s_Ready[8] = {};
+                int i = 0;
+                while (i < 7 && s_Self[i] != 0 && s_Self[i] != self)
+                    i++;
+                if (s_Self[i] == self && s_Hit[i] == hit && s_Ready[i] == ready)
+                    return;
+                s_Self[i] = self;
+                s_Hit[i] = hit;
+                s_Ready[i] = ready;
+                const auto actor = *reinterpret_cast<const std::uintptr_t*>(self + 8);
+                float m[12] = {};
+                coop::game::GetActorMtx(actor, m);
+                Logging.Log("[botw-coop] test : kanon op (%.1f, %.1f, %.1f), treffer %d, kogel klaar %d", static_cast<double>(m[3]), static_cast<double>(m[7]),
+                    static_cast<double>(m[11]), hit, ready);
+            }
+        };
+        HOOK_DEFINE_TRAMPOLINE(CannonFireHook) {
+            static void Callback(std::uintptr_t self) {
+                Logging.Log("[botw-coop] test : kanon SCHIET");
+                Orig(self);
+            }
+        };
+    }
+    void InstallTest() {
+        CannonHook::InstallAtOffset(0x7efc90);
+        CannonFireHook::InstallAtOffset(0x7f0148);
+    }
+#endif
 
 }

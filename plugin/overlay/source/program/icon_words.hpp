@@ -49,6 +49,32 @@ namespace coop::icon_words {
             : std::strcmp(name, "RS") == 0 ? (english ? "the right stick" : "de rechterstick") : name;
     }
 
+    /* Een stick op losse toetsen die niet in een plaatje passen : "F, Shift, V, Tab" (omhoog, links, omlaag, rechts). false : niet nodig. */
+    inline bool KeysOf(int slot, const icon_rules::Set& set, bool english, char* out, std::size_t cap) {
+        const char* stick = icon_rules::Names[slot].m_Name;
+        if ((std::strcmp(stick, "LS") != 0 && std::strcmp(stick, "RS") != 0) || !set.m_Known || set.m_Icons[slot].m_Frame != icon_rules::Frame::None)
+            return false;
+        std::size_t n = 0;
+        for (const char way : { 'u', 'l', 'd', 'r' }) {
+            const char name[] = { stick[0], stick[1], way };
+            const int at = icon_rules::Find(name, 3);
+            if (at < 0 || set.m_Icons[at].m_Frame == icon_rules::Frame::None)
+                return false;
+            const char* key = detail::Spell(set.m_Icons[at].m_Text, english);
+            const std::size_t length = std::strlen(key);
+            if (n + length + 3 > cap)
+                return false;
+            if (n > 0) {
+                out[n++] = ',';
+                out[n++] = ' ';
+            }
+            std::memcpy(out + n, key, length);
+            n += length;
+        }
+        out[n] = '\0';
+        return true;
+    }
+
     /* Vult de namen in ; wat geen knop is, blijft staan. Vooraan een zin komt er een hoofdletter. Geeft false als er niets te vullen was. */
     inline bool Fill(const char* in, const icon_rules::Set& set, bool english, char* out, std::size_t cap) {
         std::size_t n = 0;
@@ -60,8 +86,9 @@ namespace coop::icon_words {
                 out[n++] = *in++;
                 continue;
             }
+            char keys[48];
             const bool first = n == 0 || out[n - 1] == '\f' || (n > 1 && (out[n - 1] == ' ' || out[n - 1] == '\n') && out[n - 2] == '.');
-            const char* name = NameOf(slot, set, english);
+            const char* name = KeysOf(slot, set, english, keys, sizeof(keys)) ? keys : NameOf(slot, set, english);
             for (int i = 0; name[i] != '\0' && n + 1 < cap; i++)
                 out[n++] = first && i == 0 && name[0] >= 'a' && name[0] <= 'z' ? static_cast<char>(name[0] - 'a' + 'A') : name[i];
             in = shut + 1;

@@ -23,10 +23,12 @@
 #include "player_damage.hpp"
 #include "revive.hpp"
 #include "saves.hpp"
+#include "switch_ai.hpp"
 #include "shock.hpp"
 #include "sky_sync.hpp"
 #include "model_calc.hpp"
 #include "mouse_input.hpp"
+#include "tilt.hpp"
 #include "sword_probe.hpp"
 #include "trees.hpp"
 #include "grass.hpp"
@@ -71,6 +73,9 @@ extern "C" void exl_main(void* x0, void* x1) {
         coop::cutscene::Install();
         /* Inclinaison des Creatures divines partagee. */
         coop::beast_rotate::Install();
+#ifdef COOP_REMOTE_PAD
+        coop::switch_ai::InstallTest();
+#endif
         coop::ice::Install();
         coop::rune_share::Install();
         /* Valrichting van omgehakte bomen. */
@@ -99,6 +104,7 @@ extern "C" void exl_main(void* x0, void* x1) {
         coop::horse_roll::Install();
         /* Muis : graden in plaats van een stick. */
         coop::mouse_input::Install();
+        coop::tilt::Install();
         /* Verre teleport : het laadscherm komt direct bij de partner uit. */
         coop::warp::Install();
     }

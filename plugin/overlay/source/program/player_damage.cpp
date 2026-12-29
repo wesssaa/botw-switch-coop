@@ -241,7 +241,7 @@ namespace coop::player_damage {
                 }
                 Field<std::uint16_t>(dm, Dm_Flags) |= 2;
             }
-            if (lead && !accepted && s_Charge.m_Calcs == 0) {
+            if (lead && !accepted && p.m_Damage > 0 && s_Charge.m_Calcs == 0) {
                 const int charges = Field<int>(p.m_Actor, Daruk_Charges);
                 if (charges >= 1 && charges <= 3 && Field<float>(p.m_Actor, Daruk_Wait) <= 0.0f)
                     s_Charge = { 3, p.m_Actor, charges };
@@ -260,7 +260,7 @@ namespace coop::player_damage {
             }
             if (LogAllowed())
                 Logging.Log("[botw-coop] geraakt-reactie : %s, soort %d, %d kwart, reactie 0x%x (stond 0x%x)%s, richting %.2f %.2f",
-                    accepted ? "aangenomen" : lead ? "opgevangen zonder schade (schild van Daruk)" /* main+0xcc5058 : schade 0, de AI haalt een lading weg */
+                    accepted ? "aangenomen" : lead && p.m_Damage == 0 ? "omgewaaid, geen schade" : lead ? "opgevangen zonder schade (schild van Daruk)" /* main+0xcc5058 : schade 0, de AI haalt een lading weg */
                         : "afgewezen door het spel (onkwetsbaar of net geraakt)", p.m_Kind, p.m_Damage, reaction,
                     reactBefore, lead ? " -> eigen animatie" : (accepted ? ", zwaardere klap had voorrang" : ""), p.m_Dir[0], p.m_Dir[2]);
         }
@@ -430,20 +430,23 @@ namespace coop::player_damage {
             len = 1.0f;
         }
 
+        /* Een windvlaag gooit alleen om. */
+        const int hurt = element == coop::pvp::swings::Wind ? 0 : damage;
+
         Guard g;
         if (s_Pending.m_Valid && s_Pending.m_Dm == dm) {
-            s_Pending.m_Damage += damage;
+            s_Pending.m_Damage += hurt;
             const int r = ReactionFor(damage, kind, level);
             if (r > s_Pending.m_Reaction)
                 s_Pending.m_Reaction = r;
             if (s_Pending.m_Kind == coop::pvp::Natural)
                 kind = s_Pending.m_Kind;
         } else {
-            s_Pending.m_Damage = damage;
+            s_Pending.m_Damage = hurt;
             s_Pending.m_Reaction = ReactionFor(damage, kind, level);
             s_Pending.m_Element = 0;
         }
-        if (element != 0)
+        if (element != 0 && element != coop::pvp::swings::Wind)
             s_Pending.m_Element = element;
         s_Pending.m_Valid = true;
         s_Pending.m_Dm = dm;

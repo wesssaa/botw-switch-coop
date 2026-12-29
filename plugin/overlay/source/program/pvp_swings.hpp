@@ -100,7 +100,7 @@ namespace coop::pvp::swings {
     constexpr bool Strong(std::uint8_t code) { return IsSpin(code) || code == CutRush || code == CutRushFinish; }
 
     /* ---- vuur, ijs en stroom ---- */
-    enum Element : std::int32_t { NoElement = 0, Fire = 1, Ice = 2, Shock = 3, ElementCount };
+    enum Element : std::int32_t { NoElement = 0, Fire = 1, Ice = 2, Shock = 3, Wind = 4, ElementCount };
 
     /* _033 vuur, _034 ijs, _035 stroom : van elke soort wapen (bchemical van 1.9.0). Een staf raakt alleen met de stok. */
     constexpr Element ElementOf(const char* name) {
@@ -136,6 +136,14 @@ namespace coop::pvp::swings {
             return true;
         }
     };
+
+    /*
+     * Korokblad : de slag zelf doet bijna niets, maar het spel blaast er lucht mee vooruit. Wie daarin staat waait om, zonder dat er
+     * leven af gaat (element Wind). Bereik en breedte zijn keuzes : recht vooruit, en verder dan het blad zelf komt.
+     */
+    constexpr float GustReach = 7.0f;
+    constexpr geom::Arc GustArc { -30, 30, -2.5f, 3.0f };
+    constexpr bool Blows(const char* name) { return name != nullptr && std::strcmp(name, "Weapon_Lsword_056") == 0; }
 
     /* ---- aanrijden ---- */
     enum class Mount : std::uint8_t { None, Horse, Bike };

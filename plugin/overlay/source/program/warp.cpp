@@ -18,6 +18,7 @@
 #include "saves.hpp"
 #include "session.hpp"
 #include "status.hpp"
+#include "switch_ai.hpp"
 #include "test_switch.hpp"
 #include "warp_look.hpp"
 
@@ -1931,6 +1932,11 @@ namespace coop::warp {
             if (z >= 0.0f && z < static_cast<float>(coop::test_switch::MoneyUnit))
                 coop::test_switch::g_Money.store((static_cast<int>(x - 9530.0f) + coop::test_switch::Buy) * coop::test_switch::MoneyUnit + static_cast<int>(z),
                     std::memory_order_release);
+            return;
+        }
+        /* kanonproef.sh : 9540 = een klap op de dichtstbijzijnde gevolgde schakelaar of hendel. */
+        if (x >= 9540.0f && x < 9541.0f) {
+            coop::switch_ai::g_TestStep.fetch_add(1, std::memory_order_release);
             return;
         }
 #endif

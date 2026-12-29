@@ -17,8 +17,9 @@ namespace coop::cutscene {
         return x > -1500.0f && x < -400.0f && z > 1450.0f && z < 2400.0f && y > 145.0f;
     }
 
-    /* Zo lang wacht een filmpje van de partner op een rustig moment. */
-    constexpr std::uint64_t QuietWaitMs = 600000;
+    /* Zo lang wacht een filmpje van de partner op een rustig moment. Lang genoeg voor wie in een schrijn of Divine Beast zit (besluit van
+       de gebruiker, 28-12-2026 : een groot filmpje zien ze allebei, ook als ze ver uit elkaar zijn). */
+    constexpr std::uint64_t QuietWaitMs = 2700000;
     /* Binnen deze afstand is een levende vijand een gevecht. */
     constexpr float FightRadiusM = 25.0f;
 
@@ -46,7 +47,7 @@ namespace coop::cutscene {
      *  - Inner : alleen het filmpje zelf ; de gebeurtenis eromheen verandert ook de quest of verplaatst Link.
      *  - Boss  : de grote terminal in een Divine Beast (eindbaas begint, of het Beast wordt bevrijd). Ieder zijn eigen terminal,
      *            dus de hele gebeurtenis, maar alleen als alle terminals aan staan.
-     * Niet samen : Ruta tijdens het gesprek met de koning (Demo112_0) hoort bij dat gesprek ; het laatste filmpje van een baas
+     * Ruta tijdens het gesprek met de koning (Demo112_0) hoort bij dat gesprek en gaat via LateFilms. Niet samen : het laatste filmpje van een baas
      * (Demo115/118/121/124) speelt al bij allebei, want de levens van de baas zijn gedeeld.
      */
     enum class LinkKind { None, First, Inner, Boss };
@@ -70,6 +71,35 @@ namespace coop::cutscene {
             if (event == row.m_Event && entry == row.m_Entry)
                 return { LinkKind::Inner, row.m_Play };
         return {};
+    }
+
+    /*
+     * Grote filmpjes die midden in een gesprek beginnen of waarvan niet te vinden is wie ze start : ze komen nooit langs main+0x110d1b8.
+     * Het spel zet aan het einde IsPlayed_<filmpje> ; gaat die hier van 0 naar 1, dan melden we het filmpje alsnog. Alleen filmpjes
+     * waarvan is nagelopen wat IsPlayed op de kaart doet. m_World : zonder die vlag mist er iets in de wereld (het bevrijde Beest dat op zijn
+     * plek zit, de watervallen van Ruta). Kan het filmpje hier niet spelen, dan zetten we die vlag toch.
+     * Niet erbij : het kasteel en Ganon (Demo140 tot 143) en de herinneringen ; die horen bij wie daar zelf is.
+     */
+    struct LateFilm {
+        std::string_view m_Event;
+        bool m_World;
+        std::string_view m_Clear;  /* pas na het bevrijden van dit Beest */
+    };
+    constexpr LateFilm LateFilms[] = {
+        { "Demo112_0", true, "" },                         /* Ruta, tijdens het gesprek met koning Dorephan */
+        { "Demo116_0", true, "Clear_RemainsFire" },        /* het bevrijde Beest gaat zitten en richt op het kasteel */
+        { "Demo119_0", true, "Clear_RemainsWind" },
+        { "Demo122_0", true, "Clear_RemainsWater" },
+        { "Demo125_0", true, "Clear_RemainsElectric" },
+        { "Demo174_0", false, "" },                        /* Teba bij de vliegbasis */
+        { "Demo175_0", false, "" },                        /* Yunobo in de opslagplaats */
+        { "Demo177_1", false, "" },                        /* Sidon bij het stuwmeer */
+    };
+    constexpr const LateFilm* FindLateFilm(std::string_view event) {
+        for (const LateFilm& f : LateFilms)
+            if (f.m_Event == event)
+                return &f;
+        return nullptr;
     }
 
     /* Zo ver mag Link van de plek staan waar de vriend het filmpje kreeg, als die vriend intussen weg is. */

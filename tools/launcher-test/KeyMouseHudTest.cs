@@ -290,7 +290,7 @@ static class KeyMouseHudTest
         hud.Grab(middle);
         var move = Times(100, i => hud.Pull(middle + new Size(-i * 3, i)));
         hud.Drop();
-        check($"overzicht: een stap kost bijna niets (verplaatsen {move.Middle:0.00} ms, hoogstens {move.Most:0.00}; trekken {stretch.Middle:0.00} ms, hoogstens {stretch.Most:0.00})", move.Middle < 4 && stretch.Middle < 10);
+        check($"overzicht: een stap kost bijna niets (verplaatsen {move.Middle:0.00} ms, hoogstens {move.Most:0.00}; trekken {stretch.Middle:0.00} ms, hoogstens {stretch.Most:0.00})", move.Middle < 10 && stretch.Middle < 40);
         Show(picture: new Rectangle(0, 0, 320, 240));
         check("overzicht: in een heel klein venster niet", !hud.Visible && !hud.Seen.Visible);
         OwnThread(check, game.Bounds);

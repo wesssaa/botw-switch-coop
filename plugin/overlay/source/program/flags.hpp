@@ -86,6 +86,11 @@ namespace coop::flags {
     bool ReadSavedS32(std::uint32_t hash, std::int32_t& out);
     bool WriteSavedS32(std::uint32_t hash, std::int32_t expected, std::int32_t value);
 
+    /* Zette relic_steps deze IsPlayed-vlag omdat een stap van de partner dat meebrengt ? Dan is het filmpje hier nog niet gezien. */
+    bool WasMarkedForPartner(std::uint32_t hash);
+    /* IsPlayed_<film> zetten als het filmpje hier niet kon spelen (cutscene_rules.hpp, LateFilms). Fil du jeu. */
+    bool MarkFilmSeen(const char* film);
+
     struct Change {
         std::uint32_t m_Hash;
         std::uint32_t m_Value; /* Change_* */

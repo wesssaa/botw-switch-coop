@@ -4579,10 +4579,12 @@ def world_tests(tmp, check):
     try:
         port, state = server("v11", old_state)
         a = join(port, "a", real=2)
-        check("wereld : save van voor de kenmerken, een duidelijke vraag aan de host", status(a) == 4)
+        check("wereld : bekende save met niets nieuws, geen vraag", status(a) == 1 and flags_of(a) >= {TOWER, SHRINE})
+        a.send(f"WRLD {NONE} 3")
+        check("wereld : bekende save die verder is dan de wereld, een duidelijke vraag aan de host", status(a) == 4)
         a.send("WRLA 0")
         check("wereld : nee wist niets", status(a) == 0 and set(saved(state)["flags"]) == {TOWER, SHRINE})
-        a.send(f"WRLD {NONE} 2")
+        a.send(f"WRLD {NONE} 3")
         status(a)
         a.send("WRLA 1")
         check("wereld : ja, alles gaat door", status(a) == 1 and flags_of(a) >= {TOWER, SHRINE})
@@ -4913,7 +4915,7 @@ def friendly_fire_tests(check):
             wanted = [f"PVP {a.pid} {k} 22" for k in ((1, 2, 3, 4) if value == "1" else (4,))]
             check(f"treffers bij RULE FF {value}", got == wanted, str(got))
             # Element en zwaarte horen bij de PVP erachter : alleen met AAN, en geldig.
-            for line in ("PVPE 2 1", "PVP 1 9", "PVPE 4 1", "PVPE 1 3", "PVPE 1", "SAVED 0"):
+            for line in ("PVPE 2 1", "PVP 1 9", "PVPE 5 1", "PVPE 1 3", "PVPE 1", "SAVED 0"):
                 a.send(line)
             b.expect("SAVED")
             got = [l for l in b.lines if l.startswith("PVP")]
@@ -6842,6 +6844,23 @@ def main():
         a.send("PULSE 1a2b3c4d 2\nPULSE 0 1\nPULSE 1a2b3c4d 1")
         got = b.expect("PULSE")
         check("tijdschakelaar : de partner hoort dat er iemand op staat", got == "PULSE 1 1a2b3c4d 1 MainField" and not b.take("PULSE"), got)
+        b.take("MTX")
+        a.send("PT 4000\n" + MTX)
+        b.expect("MTX 1 ")
+        a.send("CAP PT 1")
+        a.expect("CAP PT 1")
+        a.send("PT 5000\n" + MTX)
+        b.expect("MTX 1 ")
+        check("tijd van een pose : een oudere mod krijgt PT niet", not b.take("PT "), str(b.lines))
+        b.send("CAP PT 1")
+        b.expect("CAP PT 1")
+        a.send("PT 5050\n" + MTX)
+        got = b.expect("PT ")
+        check("tijd van een pose : komt net voor de pose zelf", got == "PT 1 5050" and b.expect("MTX 1 ") == "MTX 1 " + MTX[4:], got)
+        a.send("PT 5100\nPT -1\n" + MTX + "\n" + MTX)
+        b.expect("MTX 1 ")
+        b.expect("MTX 1 ")
+        check("tijd van een pose : ongeldig of zonder tijd is gewoon de pose", not b.take("PT "), str(b.lines))
         dungeon = f"{MTX_MATRIX} 0 MainFieldDungeon/RemainsWater"
         b.send(dungeon)
         a.expect("MTX 2 " + dungeon[4:])

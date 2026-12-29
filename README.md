@@ -62,8 +62,9 @@ This mod is young and changes quickly. Expect bugs.
 
 - Three or four players: we tested this with simulated players, not yet with four real people.
 - Minigames: we haven't played them online together yet.
-- Controls: the button pictures, the mouse in menus and the keys for riding are new in V1.3. We haven't tested every
-  controller, not a real DualShock 4, and not switching between two real controllers while you play.
+- New in V1.4 and only tested with simulated players: smoother movement of your friend, Goron cannons that turn for
+  everyone, story cutscenes together, the new teleport effect and the Korok Leaf.
+- Controls: we haven't tested every controller, not a real DualShock 4, and not switching between two real controllers while you play.
 - Newer parts have had little testing in real play: giving several items at once, arrows shot by your friend, objects
   moved with runes, trees and broken objects after loading, enemies that appear at night, long-distance teleports, and
   shared fire, weather and Blood Moons.
@@ -225,6 +226,8 @@ itself. If the host stays away, the friends' games pause, save and close after f
 | Map stamps and coloured pins | Your horses and motorcycle |
 | Defeated enemies and picked-up items in the world | What you are wearing and holding |
 
+The website has [the full list](https://wesssaa.github.io/botw-switch-coop/what-is-shared.html), also for bosses, Guardians and fire.
+
 ## How each feature works
 
 ### Seeing each other
@@ -281,6 +284,7 @@ same one together, its health goes down for all of you.
 **Friendly fire** is early in development and off by default. Swords, arrows and bombs then do nothing to your friend. Only the host can
 turn it on, on the main screen under **I'm hosting**, and it counts for both players from the next time the host clicks
 Play. When it is on, you can block your friend's hits from the front by holding **ZL** with a shield.
+The gust of a Korok Leaf knocks your friend over, without damage.
 
 ### Minigames
 

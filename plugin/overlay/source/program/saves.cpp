@@ -957,6 +957,8 @@ namespace coop::saves {
             RemoveMini();
     }
 
+    bool ReadOnly() { return s_ReadOnly.load(std::memory_order_acquire); }
+
     const char* ProfileId() {
         return s_ProfileReady.load(std::memory_order_acquire) ? s_Profile : nullptr;
     }

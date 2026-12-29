@@ -9,6 +9,7 @@ static class Together
     static readonly string[] Keys =
     {
         "tree_fall", "fires_placed", "raft", "night_enemies", "far_jump", "partner_enemy_safe", "rune_share", "share_armor", "share_rupees",
+        "minigames",   // de mod laat ze zonder deze regel uit (config.hpp, g_Minigames)
     };
 
     public static readonly string[] Lines = Keys.Select(x => x + "=1").ToArray();

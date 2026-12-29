@@ -379,3 +379,28 @@ details .nums, details .ticks { margin-top: 0; padding-bottom: 1.25rem; color: v
   .bar ul:popover-open { animation: open .2s ease-out; }
   @keyframes open { from { opacity: 0; translate: 0 -6px; } }
 }
+
+/* wat deel je : tabellen, op de telefoon elk onderwerp boven zijn uitleg */
+.deel { width: 100%; border-collapse: collapse; line-height: 1.5; }
+.deel th, .deel td { padding: .8rem 1.5rem .8rem 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-weight: 400; }
+.deel thead th { padding-top: 0; border-top: 0; color: var(--soft); }
+.deel tbody th { width: 34%; font: 600 1.2rem/1.35 var(--head); }
+.deel td:last-child { padding-right: 0; }
+.deel + .ticks { margin-top: 2rem; }
+.weg { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* acht punten in het menu : ook op een kleine laptop op een regel */
+@media (min-width: 62rem) and (max-width: 77rem) {
+  .bar { gap: 1rem; }
+  .bar .name { font-size: 1.1rem; white-space: nowrap; }
+  .bar ul[popover] { gap: .25rem .8rem; font-size: 1rem; }
+}
+@media (max-width: 47.99rem) {
+  .deel, .deel tbody, .deel tr, .deel th, .deel td { display: block; }
+  .deel thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .deel tbody tr { padding-block: .75rem; border-top: 1px solid var(--line); }
+  .deel tbody tr:first-child { border-top: 0; }
+  .deel tbody th, .deel td { width: auto; padding: 0; border: 0; }
+  .deel td { margin-top: .2rem; color: var(--soft); }
+  .deel.vier td { display: grid; grid-template-columns: 7rem minmax(0, 1fr); column-gap: .5rem; color: var(--text); }
+  .deel.vier td::before { content: attr(data-l); color: var(--soft); }
+}

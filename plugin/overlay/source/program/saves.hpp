@@ -29,6 +29,7 @@ namespace coop::saves {
     /* Tijdens een minigame (minigame_guard) : het spel mag niet opslaan, en wat het toch schrijft gaat naar save:/coop-mini.
        Lezen gaat gewoon door. Speldraad, en alleen als er niet opgeslagen wordt. */
     void SetReadOnly(bool on);
+    bool ReadOnly();   /* elke draad */
 
     /*
      * Evenements de sauvegarde pour le journal des transferts (docs/TRANSACTIONS_OBJETS.md). Un point est

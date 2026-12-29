@@ -564,10 +564,10 @@ class ResetList:
 WORLD_ID = re.compile(r"[0-9a-f]{16}")
 NO_WORLD = "0" * 16
 WORLD_APART, WORLD_OPEN, WORLD_JOIN, WORLD_BRING, WORLD_LINK, WORLD_HOST_JOIN, WORLD_START = range(7)
-WORLD_IN = frozenset(("CAP", "NICK", "PROF", "EHLT", "BYE", "MATE", "MTX", "HP", "GEAR", "WPN", "VEH", "HORS", "ANIM", "ACT",
+WORLD_IN = frozenset(("CAP", "NICK", "PROF", "EHLT", "BYE", "MATE", "PT", "MTX", "HP", "GEAR", "WPN", "VEH", "HORS", "ANIM", "ACT",
                       "TPQ", "TPR", "TPH", "PAD", "PILOT", "VER", "MOD", "AUTH", "WRLD", "WRLA", "WRLE", "MGAME", "MGHIT"))
 WORLD_OUT = frozenset(("HELLO", "WELCOME", "CAP", "RULE", "NICK", "SEAT", "HOST", "BYE", "FULL", "DENY", "REFUSE", "PAD", "RCLK",
-                       "SPOT", "MTX", "HP", "GEAR", "WPN", "VEH", "HORS", "ANIM", "ACT", "TPQ", "TPR", "TPH", "WRLD", "MGAME", "MGHIT", "MGO", "MBEST"))
+                       "SPOT", "PT", "MTX", "HP", "GEAR", "WPN", "VEH", "HORS", "ANIM", "ACT", "TPQ", "TPR", "TPH", "WRLD", "MGAME", "MGHIT", "MGO", "MBEST"))
 MAX_WORLD_SAVES = 32
 MAX_OWN = 12000       # vlaggen per spelstand van elders
 
@@ -1296,6 +1296,8 @@ class Client:
         self.life_cap = False  # CAP LIFE 1
         self.kill_cap = False  # CAP KILL 1
         self.pulse_cap = False # CAP PULSE 1
+        self.pose_cap = False  # CAP PT 1 : PT <ms> voor elke MTX, het moment waarop die pose gold (klok van de speler)
+        self.pose_ms = None
         self.sum_cap = False   # CAP RSUM 1
         self.moon_cap = False  # CAP MOON 1
         self.moon_told = float("-inf")  # laatste MOON naar deze speler
@@ -1730,7 +1732,14 @@ def serve(start):
                 world_judge(c)
 
     def world_enter(client):
+        nonlocal dirty
         client.apart = False
+        if client.save_id is not None and client.save_id not in world_old:
+            # Voortaan bekend : ook een punt van voor hij opsloeg (nog zonder kenmerk) hoort er dan zonder vraag bij.
+            while len(world_old) >= MAX_WORLD_SAVES:
+                del world_old[next(iter(world_old))]
+            world_old[client.save_id] = None
+            dirty = True
         log(f"joueur {client.pid} : save hoort bij wereld {world_id}")
         world_status(client, WORLD_OPEN)
         if client.world_save[0] == world_id:   # anders verbindt hij zo opnieuw, met het kenmerk
@@ -1775,6 +1784,13 @@ def serve(start):
             ask = WORLD_HOST_JOIN if world_can_switch(client) else WORLD_JOIN
         else:
             ask = WORLD_LINK if not marked and client.save_id in world_old else WORLD_BRING
+        if ask == WORLD_LINK and real <= world_real():
+            # Deze save speelde hier al en heeft niets wat de wereld niet kent : niet elke keer vragen (wens 29-12-2026).
+            log(f"joueur {client.pid} : bekende save met {real} van de {world_real()} torens, schrijnen en Beesten, geen vraag nodig")
+            if client.save_id in world_own:
+                world_own[client.save_id].done = False
+            world_found(client)
+            return
         log(f"joueur {client.pid} : save met {real} torens, schrijnen en Beesten, wereld {world_id} heeft er {world_real()} : "
             f"vraag {ask}, tot het antwoord wordt er niets gedeeld")
         world_status(client, ask)
@@ -3736,6 +3752,11 @@ def serve(start):
                 elif len(parts) == 3 and parts[0] == "MATE":
                     if args.mates and client.roster_cap and parts[2].isdigit() and 1 <= int(parts[2]) <= MATE_PIN:
                         mate_want(client, parts[1], int(parts[2]), time.monotonic())
+                elif parts == ["CAP", "PT", "1"]:
+                    client.pose_cap = True
+                    send(client, "CAP PT 1\n")
+                elif len(parts) == 2 and parts[0] == "PT" and client.pose_cap:
+                    client.pose_ms = parts[1] if re.fullmatch(r"[0-9]{1,10}", parts[1]) else None
                 elif parts == ["CAP", "PULSE", "1"]:
                     client.pulse_cap = True
                     send(client, "CAP PULSE 1\n")
@@ -4330,8 +4351,8 @@ def serve(start):
                         if client.mapshare <= 40 or client.mapshare % 200 == 0:
                             log(f"joueur {client.pid} : carte partagee n.{client.mapshare} = {payload}")
                     elif parts[0] == "PVPE":
-                        # Vlak voor PVP : element (0 geen, 1 vuur, 2 ijs, 3 stroom) en zwaarte (0..2) van dezelfde klap (pvp.hpp).
-                        if not (args.friendly_fire and parts[1] in ("0", "1", "2", "3") and parts[2] in ("0", "1", "2")):
+                        # Vlak voor PVP : element (0 geen, 1 vuur, 2 ijs, 3 stroom, 4 windvlaag van het Korokblad) en zwaarte (0..2) van dezelfde klap (pvp.hpp).
+                        if not (args.friendly_fire and parts[1] in ("0", "1", "2", "3", "4") and parts[2] in ("0", "1", "2")):
                             continue
                     elif parts[0] == "PVP":
                         if not (parts[1] in ("1", "2", "3", "4") and 1 <= int(parts[2]) <= 400):
@@ -4702,6 +4723,9 @@ def serve(start):
                                        else client.pid)
                                 send(other, f"{parts[0]} {pid} {line}\n", scene_source=None if other.pilot else client)
                     else:
+                        stamp = client.pose_ms if parts[0] == "MTX" else None
+                        if parts[0] == "MTX":
+                            client.pose_ms = None
                         for other in list(clients.values()):
                             if parts[0] in ("ARMR", "KITM") and other.mail_key is not None:
                                 continue   # kreeg het al als post
@@ -4709,10 +4733,12 @@ def serve(start):
                                 continue   # moet zelf nog opnieuw beginnen ; krijgt hem daarna bij zijn STATE
                             if parts[0] in MATE_ONLY and not is_mate(other, client):
                                 if parts[0] in POP_LINES and client.pid in other.pops:
-                                    send(other, f"POP {parts[0]} {client.pid} {payload}\n")
+                                    at = f"POP PT {client.pid} {stamp}\n" if stamp and other.pose_cap else ""
+                                    send(other, f"{at}POP {parts[0]} {client.pid} {payload}\n")
                                 continue
                             if other is not client and (target is None or other is target):
-                                send(other, f"{parts[0]} {client.pid} {payload}\n")
+                                at = f"PT {client.pid} {stamp}\n" if stamp and other.pose_cap else ""
+                                send(other, f"{at}{parts[0]} {client.pid} {payload}\n")
                 else:
                     # Begrensd : een oude plugin of kwaadwillende client mag het logbestand niet volschrijven.
                     client.ignored_lines = getattr(client, "ignored_lines", 0) + 1

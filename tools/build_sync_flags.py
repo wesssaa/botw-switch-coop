@@ -135,6 +135,9 @@ QUEST_LOCAL = re.compile(r"^(?:FirstTower|TutorialDungeon|Gaman|100enemy|MiniGam
 # Het einde van het spel hoort bij wie Ganon zelf versloeg ; de zeehondenrace begint na opgeven opnieuw ;
 # het Meesterzwaard trekt ieder zelf.
 QUEST_STEP_LOCAL = {"GanonQuest_Finished", "SunazarashiRace_Activated", "Get_MasterSword_Finish"}
+# Zonder het merk IsOneTrigger, maar in 1.9.0 zet alleen Demo347_3 hem aan (Naboris verslagen) en niets hem uit. Zonder deze stap blijft
+# het gevecht bij de ander openstaan (relic_steps.hpp). Een V1.3 bij de ander kent hem niet en slaat hem over.
+QUEST_STEP_EXTRA = {"Electric_Relic_Invasion"}
 
 
 def quest_step_shared(quest, r):
@@ -144,7 +147,7 @@ def quest_step_shared(quest, r):
         return False
     if r["type"] != "bool_data" or r["IsSave"] != "True" or r.get("ResetType") != "0":
         return False
-    return r.get("IsOneTrigger") == "True" or re.search(r"_(?:Activated|Finish|Finished)$", r["name"]) is not None
+    return r["name"] in QUEST_STEP_EXTRA or r.get("IsOneTrigger") == "True" or re.search(r"_(?:Activated|Finish|Finished)$", r["name"]) is not None
 
 
 def load_quest_steps(path, by_name):

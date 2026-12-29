@@ -28,6 +28,16 @@ namespace coop::pop_lines {
                    out.m_Stage, &end) == 15 && line[end] == '\0' && out.m_Id > 0 && IsStageKey(out.m_Stage) && SaneMtx(m, 100000.0f);
     }
 
+    bool ReceiveSentAt(const char* line) {
+        int id = 0;
+        unsigned ms = 0;
+        if (std::strncmp(line, "PT ", 3) != 0)
+            return false;
+        if (std::sscanf(line, "PT %d %u", &id, &ms) == 2)
+            coop::session::g_Remote.SentAt(ms);
+        return true;
+    }
+
     void SetPlace(const Place& p, std::uint64_t now) {
         coop::anim_state::g_Remote.store(p.m_Anim < coop::anim_state::Count ? static_cast<std::uint8_t>(p.m_Anim) : 0);
         if (p.m_Anim >= coop::anim_state::Count) {
@@ -149,6 +159,8 @@ namespace coop::pop_lines {
 
 #if COOP_POP != 1
     bool ReceiveCopy(const char* line, bool live) {
+        if (ReceiveSentAt(line))
+            return true;
         if (Place p; std::strncmp(line, "MTX ", 4) == 0) {
             if (ReadPlace(line, p))
                 SetPlace(p, coop::clock::NowMs());

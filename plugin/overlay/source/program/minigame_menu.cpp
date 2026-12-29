@@ -16,6 +16,7 @@
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "players.hpp"
+#include "saves.hpp"
 #include "tpa.hpp"
 
 #include "lib.hpp"
@@ -64,7 +65,7 @@ namespace coop::minigame_menu {
            bladzijde bij zijn zevende knop (0xdcef08) : vak 0xe8 van de vtable (grafisch apparaat, tekens). */
         constexpr std::uintptr_t SetFontSize = 0x31c2c, SlotGrow = 0xe8, Graphics = 0x1e34748;
         constexpr int TextRoom = 0x40;
-        constexpr std::uint32_t FirstId = 0x4d, MiniId = 0x54;
+        constexpr std::uint32_t FirstId = 0x4d, SaveId = 0x4d, MiniId = 0x54;
         /* Onze knop staat op het scherm onder Laden. */
         constexpr std::uint32_t RowIds[] = { 0x4d, 0x4e, MiniId, 0x4f, 0x50, 0x51, 0x52 };
         constexpr int MaxRows = sizeof(RowIds) / sizeof(RowIds[0]);
@@ -599,7 +600,11 @@ namespace coop::minigame_menu {
             const auto say = [](const char* what) { std::snprintf(s_Help, sizeof(s_Help), "%s", what); };
             s_Help[0] = '\0';
             if (s_View == View::Closed) {
-                if (Pointed(s_Mini))
+                const auto save = coop::saves::ReadOnly() ? Call<std::uintptr_t>(FindButton, s_Page, SaveId) : 0;
+                if (Plausible(save) && Pointed(save))
+                    say(coop::minigame::Active() ? Tr("Opslaan kan weer na de minigame", "You can save again after the minigame")
+                                                 : Tr("Je save is veilig: laad hem of sluit het spel", "Your save is safe: load it or close the game"));
+                else if (Pointed(s_Mini))
                     say(Blocked() ? BlockText(s_Block.load(std::memory_order_relaxed))
                         : coop::minigame::Active() ? Tr("Checkpoint, opnieuw of stoppen", "Checkpoint, restart or stop")
                                                    : Tr("Kleine spelletjes, alleen of samen", "Small games, alone or together"));
@@ -680,7 +685,7 @@ namespace coop::minigame_menu {
                 Virtual<void>(mark, 0xd0);
             const bool back = s_Back.exchange(false, std::memory_order_acquire);
             if (s_View == View::Closed) {
-                Grey(s_Mini, Blocked());
+                Grey(s_Mini, false);   /* nooit grijs : wie erop drukt ziet de spellen, en bij het starten waarom het nu niet kan */
                 return UpdateHelp(now);
             }
             s_ListMs.store(now, std::memory_order_relaxed);
@@ -761,6 +766,9 @@ namespace coop::minigame_menu {
             s_DlcPane = FindPane(root, "N_DLCbtn_00");
             s_TipsPane = FindPane(root, "Pa_AllTips_00");
             Label(text, "Minigames");
+            /* Het tekstvak voor grijs heeft anders nog de tekst van de knop waarvan deze een kopie is ("Ability Controls", gezien op 28-12-2026). */
+            if (const auto dim = FindPane(part, "T_Btn_01"); dim != 0 && Read<std::uintptr_t>(dim) == Base() + TextBoxVtable)
+                Label(dim, "Minigames");
             return true;
         }
 
@@ -798,12 +806,20 @@ namespace coop::minigame_menu {
         }
 
         void Decide(std::uintptr_t self, std::uintptr_t button) {
+            /* Tijdens een minigame mag het spel niet opslaan (saves.cpp), maar zijn venster Opslaan vraagt dat niet : het bleef voor altijd op
+               "Saving" staan (gezien op 29-12-2026). Dus gaat dat venster dan niet open ; de uitleg staat onderaan (UpdateHelp). */
+            if ((s_Page != self || s_View == View::Closed) && Plausible(button) && Read<std::uint32_t>(button + 0x44) == SaveId && coop::saves::ReadOnly()) {
+                if (const auto screen = Read<std::uintptr_t>(self + 0x128); Plausible(screen))
+                    Virtual<void>(screen, 0x210, "mc_prohibited");
+                Logging.Log("[botw-coop] minigames in het menu : opslaan geweigerd, dat mag nu niet");
+                return;
+            }
             if (s_Page == 0 || self != s_Page || (s_View == View::Closed && button != s_Mini))
                 return Call<void>(PageDecide, self, button);
             if (s_View != View::Closed)
                 return Choose(button);
-            if (Blocked() || !Borrow())
-                return;   /* grijs : het spel geeft zelf het foutgeluid, de reden staat onderaan */
+            if (!Borrow())
+                return;
             Sound("mc_Decide");
             s_ListPage = 0;
             s_ListMs.store(coop::clock::NowMs(), std::memory_order_relaxed);
@@ -925,6 +941,11 @@ namespace coop::minigame_menu {
         switch (static_cast<Wish>(wish / 1000)) {
             case Wish::Start:
             case Wish::StartTogether:
+                if (Blocked()) {
+                    done = false;
+                    s_Refusal.store(BlockText(s_Block.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+                    break;
+                }
                 done = coop::minigame::Start(wish % 1000, static_cast<Wish>(wish / 1000) == Wish::StartTogether);
                 s_Refusal.store(done ? "" : coop::minigame::Reason(), std::memory_order_relaxed);
                 break;
@@ -956,8 +977,23 @@ namespace coop::minigame_menu {
     }
 
     std::uint64_t Press() {
-        const auto from = s_CloseMs.load(std::memory_order_relaxed), now = coop::clock::NowMs();
-        return from != 0 && now >= from && now < from + 120 ? 1ull << 1 : 0;
+        /* Een druk kwam niet altijd aan (29-12-2026 : drie van de drie keer bleef het menu open, en dan mag het spel niet opslaan). Dus nog
+           eens, zolang de bladzijde Systeem echt nog loopt. */
+        auto from = s_CloseMs.load(std::memory_order_relaxed);
+        const auto page = s_PageMs.load(std::memory_order_relaxed), now = coop::clock::NowMs();
+        if (from == 0)
+            return 0;
+        if (rules::CloseDone(now, from, page)) {   /* dicht : wie het menu daarna zelf opent, houdt het open */
+            s_CloseMs.compare_exchange_strong(from, 0, std::memory_order_relaxed);
+            return 0;
+        }
+        if (!rules::ClosePress(now, from, page))
+            return 0;
+        static std::atomic<std::uint64_t> s_Said { 0 };
+        const auto turn = from + (now - from) / rules::ClosePeriodMs;
+        if (s_Said.exchange(turn, std::memory_order_relaxed) != turn)
+            Logging.Log("[botw-coop] minigames in het menu : menu dicht, druk %d", static_cast<int>((now - from) / rules::ClosePeriodMs) + 1);
+        return 1ull << 1;
     }
 
     bool HelpText(char* out, std::size_t cap) {

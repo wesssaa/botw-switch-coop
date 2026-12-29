@@ -70,6 +70,7 @@ namespace coop::minigame {
         static_assert(GameCount == courses::Count);
 
         constexpr std::uint64_t SaveLimitMs = 65000;   /* langer dan minigame_guard wacht, opslaat en dichtgaat */
+        constexpr std::uint64_t BackLimitMs = 10000;   /* zo lang blijft "Naar checkpoint" staan als het nog niet kan */
         constexpr std::uint64_t InviteMs = 20000;
         constexpr std::uint64_t ReadMs = 5000;         /* zo lang minstens bij de start, om te lezen */
         constexpr std::uint64_t WaitMs = 120000;       /* zo lang wachten op wie er nog niet is */
@@ -142,6 +143,7 @@ namespace coop::minigame {
         std::atomic<std::uint64_t> s_SteeredMs { 0 };  /* padlezing : de speler draaide zelf aan de camera */
         struct Put { bool m_Open = false; int m_Gate = -1, m_Tries = 0; float m_Pos[3] = {}; std::uint64_t m_At = 0; };
         Put s_Put;                                     /* Link moet nog op deze plek aankomen */
+        std::uint64_t s_BackAt = 0;                    /* "Naar checkpoint" kon nog niet (het menu stond nog open) : sinds dan gevraagd */
         std::uint64_t s_OutSince = 0;                  /* buiten de baan (minigame_bounds) */
         std::uint64_t s_LegAt = 0, s_ArrivedAt = 0;    /* onderweg : begin van deze reis, en bij de grond onder de baan aangekomen */
         bool s_Again = false;                          /* de baan of de reis mislukte al een keer in deze ronde */
@@ -302,6 +304,7 @@ namespace coop::minigame {
             s_Choice.store(0, std::memory_order_relaxed);
             s_Look = {};
             s_Put = {};
+            s_BackAt = 0;
             s_OutSince = 0;
             coop::notify::Cancel(coop::notify::TagMinigame);
         }
@@ -508,6 +511,7 @@ namespace coop::minigame {
             const int tries = s_Put.m_Open && s_Put.m_Gate == gate ? s_Put.m_Tries + 1 : 1;
             s_Put = { true, gate, tries, { spot[0], spot[1], spot[2] }, now };
             s_FromMs = s_Ms;
+            s_BackAt = 0;
             s_OutSince = 0;
             coop::warp::Turn(yaw);
             LookAt(yaw);
@@ -1280,6 +1284,11 @@ namespace coop::minigame {
                 case State::Ready: WaitReady(st, now); break;
                 case State::Countdown: CountDown(st, now); break;
                 case State::Playing:
+                    /* Uit het menu gekozen : dan staat het spel nog stil en mag Link niet verplaatst worden. Zodra het weer loopt alsnog. */
+                    if (s_BackAt != 0 && now - s_BackAt > BackLimitMs)
+                        s_BackAt = 0;
+                    else if (s_BackAt != 0 && coop::game::PauseReasons() == 0)
+                        ToCheckpoint();
                     KeepCourse(st, true);
                     if (s_Course->m_Way == Way::Slide)
                         minigame_shield::Keep(st.m_Pos, now);
@@ -1396,8 +1405,10 @@ namespace coop::minigame {
     void ToCheckpoint() {
         if (Now() != State::Playing || coop::warp::IsMovingLink())
             return;
-        if (!PutAt(LastSpot(), "minigame terug"))
-            Logging.Log("[botw-coop] minigame : neerzetten geweigerd, straks nog eens");
+        if (PutAt(LastSpot(), "minigame terug") || s_BackAt != 0)
+            return;
+        s_BackAt = coop::clock::NowMs();
+        Logging.Log("[botw-coop] minigame : neerzetten geweigerd, straks nog eens");
     }
 
     void Leave() {

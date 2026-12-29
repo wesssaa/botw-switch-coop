@@ -1,6 +1,7 @@
 #include "key_tips.hpp"
 
 #include "clock.hpp"
+#include "config.hpp"
 #include "game.hpp"
 #include "icon_memory.hpp"
 #include "key_board.hpp"
@@ -644,6 +645,11 @@ namespace coop::key_tips {
                     Words move[2];
                     move[0].Add("Bewegen"), move[1].Add("Move");
                     labels.m_Tongue = box.m_Game == move[0] ? Tongue::Dutch : box.m_Game == move[1] ? Tongue::English : Tongue::Other;
+                    /* Onze eigen woorden staan in de taal van de mod, ook als het spel zelf in een andere taal staat (gebruiker, 28-12-2026). */
+                    if (!coop::config::g_English)
+                        labels.m_Tongue = Tongue::Dutch;
+                    else if (labels.m_Tongue == Tongue::Dutch)
+                        labels.m_Tongue = Tongue::English;
                 }
                 if (stand == static_cast<int>(Stand::Horse) && box.m_Place.m_Stand == stand && Same(item.m_Pane, BikePane)) {
                     Words jump[2];

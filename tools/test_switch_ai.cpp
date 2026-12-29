@@ -40,3 +40,17 @@ constexpr bool HoldWorks() {
     return p.ByPartner(6000) && !p.ByPartner(5000 + PulseHold::LeaseUs);
 }
 static_assert(HoldWorks());
+
+/* Weer in de buurt voordat het terugzetten gelukt was : de beginstand van het spel is dan niet onze stand. */
+using coop::switch_ai::KnownState;
+static_assert(KnownState(-1, 1) == 1 && KnownState(-1, 0) == 0 && KnownState(-1, -1) == -1);
+static_assert(KnownState(1, 0) == 1 && KnownState(0, 1) == 0);
+
+/* Hendels (Goronkanon, Kasteel Hyrule) : iedereen die de stand kent herhaalt hem, maar nooit een stand die nog terug moet. */
+using coop::switch_ai::MayRecall;
+static_assert(MayRecall(true, false, false, false, -1, 1, 257));
+static_assert(!MayRecall(false, false, false, false, -1, 1, 257) && MayRecall(false, true, false, false, -1, 1, 257));
+static_assert(!MayRecall(true, true, false, false, 1, 0, 257));
+static_assert(MayRecall(true, false, false, true, 1, 0, 257)); /* kwartslagen : de versie zelf is de stand */
+static_assert(!MayRecall(true, true, true, false, -1, 1, 257) && !MayRecall(true, true, false, false, -1, 1, 0)
+    && !MayRecall(true, true, false, false, -1, -1, 257));

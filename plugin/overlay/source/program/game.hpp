@@ -114,7 +114,8 @@ namespace coop::game {
     LoadedStage ReadLoadedStage();
 
     /* Matrice du joueur et scene, publiees ensemble le meme tour du fil du jeu. */
-    bool ReadStagePose(float (&mtx)[12], LoadedStage& stage);
+    /* atMs : klok van het beeld waarin deze stand gold. */
+    bool ReadStagePose(float (&mtx)[12], LoadedStage& stage, std::uint32_t* atMs = nullptr);
 
     /* ---- Monde : heure, jours, meteo ---- */
 

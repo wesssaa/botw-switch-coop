@@ -97,6 +97,8 @@ namespace coop::remote_actor {
            schommeling, tussen 40 en 150 ms. Een oudere partner (10-20 Hz) komt vanzelf hoger uit. */
         float s_DelayMs = 100.0f;
         coop::interp::Blend s_Blend;
+        coop::interp::SteadyClock s_Clock; /* een stap per beeld (OnFrame) */
+        double s_ShowMs = 0.0;
         bool s_WasAhead = false;
         std::uint64_t s_AheadUpdates = 0, s_AheadTrack = 0, s_AheadFrame = 0;
         std::uint64_t s_Ahead = 0; /* vooruitgerekende beelden */
@@ -196,19 +198,15 @@ namespace coop::remote_actor {
         }
 
         /*
-         * Masquage du partenaire (partner_hide, NOTES 6.84). Pendant un evenement du jeu local
-         * (dialogue, cinematique, coffre, objet recu), la camera du jeu cadre la scene sans savoir que
-         * le Link du partenaire existe : il pouvait masquer un dialogue. Pose au meme point que le
-         * joueur local (voyage commun, teleportation), il remplissait la camera. Dans ces deux cas le
-         * personnage est retire, puis recree par le chemin normal ShowDelayFrames images apres la fin
-         * de la cause. Distances et delai : choix, pas des mesures.
+         * De partner blijft staan, ook als hij heel dicht bij ons is of als wij een gesprek of filmpje hebben (speelsessie
+         * 28-12-2026 : hij verdween steeds even, want hij werd weggehaald en opnieuw gemaakt, met tot 1,6 s laden). Alleen wie tijdens
+         * een eigen gesprek of filmpje zo goed als in onze Link staat, zou het beeld vullen : die zakt zolang onder de grond, zoals bij
+         * het aankleden, en is meteen terug.
          */
-        constexpr float OverlapHideM = 0.6f, OverlapShowM = 1.0f, OverlapHeightM = 2.0f;
-        constexpr std::uint64_t ShowDelayFrames = 15;
-        constexpr int OverlapHideFrames = 45; /* ~1,5 s */
-        int s_OverlapFrames = 0;
+        constexpr float EventHideM = 1.2f, EventShowM = 1.8f, EventHeightM = 2.0f;
+        constexpr std::uint64_t ShowDelayFrames = 3;
         std::uint64_t s_ShowAfter = 0;
-        int s_HideCause = 0;              /* 0 visible, 1 evenement local, 2 chevauchement */
+        bool s_Hidden = false;
         std::uint64_t s_HideSince = 0;
         std::uint32_t s_HideLogs = 0;
 
@@ -504,6 +502,7 @@ namespace coop::remote_actor {
 
         /* Oplossen en verschijnen bij een teleport (warp_look.hpp). */
         coop::warp_look::Pop s_Look;
+        bool s_LookOut = false; /* vorige beeld : aan het oplossen of weg */
         bool s_Arrives = false;             /* hij was er niet of sprong van ver : de volgende pop verschijnt met lichtdraden */
         bool s_HadTarget = false;
         float s_LastTarget[3] = {};         /* ook zonder pop */
@@ -999,7 +998,16 @@ namespace coop::remote_actor {
         /* Hoe ver hij is opgelost, ook op zijn kleren en wat hij draagt. */
         void ApplyLook() {
             float level = 0.0f;
-            if (!s_Look.Step(s_Actor, coop::clock::NowMs(), level))
+            const bool busy = s_Look.Step(s_Actor, coop::clock::NowMs(), level);
+            /* Hij verschijnt weer : dan staat hij niet meer in de houding van zijn vertrek (die wacht anders tot 20 s op het laden). */
+            if (s_LookOut && !s_Look.Out() && s_Sequence != nullptr && std::strcmp(s_Sequence, "Warp") == 0) {
+                s_ActionUntilMs = 0;
+                static int s_Logs = 0;
+                if (s_Logs++ < 20)
+                    Logging.Log("[botw-coop] teleportbeeld : aangekomen, houding van het vertrek klaar");
+            }
+            s_LookOut = s_Look.Out();
+            if (!busy)
                 return;
             coop::gear::SetDissolve(level);
             coop::weapons::SetDissolve(level);
@@ -1206,7 +1214,6 @@ namespace coop::remote_actor {
                 const auto& newest = hist[n - 1];
                 track = newest.m_Track;
                 const std::uint64_t now = coop::clock::NowMs();
-                const auto delay = static_cast<std::uint64_t>(s_DelayMs);
                 s_AvgIntervalMs = s_DelayMs;
                 coop::session::g_InterpDelayMs.store(s_DelayMs, std::memory_order_relaxed);
                 if (n >= 2)
@@ -1218,7 +1225,7 @@ namespace coop::remote_actor {
                 s_AheadTrack = track;
                 s_AheadFrame = s_Frames;
                 /* Vooruitrekenen vanaf het m-de punt van de historie. */
-                const auto ahead = [&](int m, std::uint64_t t, float (&pos)[3]) {
+                const auto ahead = [&](int m, double t, float (&pos)[3]) {
                     if (m < 3)
                         return false;
                     coop::interp::Point p[3];
@@ -1226,10 +1233,11 @@ namespace coop::remote_actor {
                         const auto& s = hist[m - 3 + k];
                         p[k] = { { s.m_Mtx[3], s.m_Mtx[7], s.m_Mtx[11] }, s.m_TimeMs };
                     }
-                    return coop::interp::Ahead(p[0], p[1], p[2], t, pace.m_IntervalMs, pos);
+                    return coop::interp::Ahead(p[0], p[1], p[2], t, pace.m_IntervalMs, pos,
+                        pace.m_Stamped ? coop::interp::MaxStampedPaceForAheadMs : coop::interp::MaxPaceForAheadMs);
                 };
                 /* Nieuwe pose na vooruitrekenen : begin op de plek die we anders hadden getoond. */
-                const auto finish = [&](bool isAhead, std::uint64_t t) {
+                const auto finish = [&](bool isAhead, double t) {
                     float pos[3] = { out[3], out[7], out[11] };
                     if (s_WasAhead && updates != s_AheadUpdates) {
                         const std::uint64_t fresh = updates - s_AheadUpdates;
@@ -1244,9 +1252,10 @@ namespace coop::remote_actor {
                     s_WasAhead = isAhead;
                     s_AheadUpdates = updates;
                 };
-                const std::uint64_t render = now > delay ? now - delay : 0;
+                const double render = s_ShowMs - static_cast<double>(s_DelayMs);
+                const auto at = [](const coop::session::Sample& s) { return static_cast<double>(s.m_TimeMs); };
 
-                if (n < 2 || now - newest.m_TimeMs >= StaleAfterMs || render >= newest.m_TimeMs) {
+                if (n < 2 || now - newest.m_TimeMs >= StaleAfterMs || render >= at(newest)) {
                     /* De gegevens zijn op : kort en voorzichtig vooruitrekenen, anders stilhouden. */
                     std::memcpy(out, newest.m_Mtx, sizeof(float) * 12);
                     float pos[3];
@@ -1265,13 +1274,13 @@ namespace coop::remote_actor {
 
                 /* Les deux poses qui encadrent l'instant affiche. */
                 int i = n - 2;
-                while (i > 0 && hist[i].m_TimeMs > render)
+                while (i > 0 && at(hist[i]) > render)
                     i--;
                 const auto& a = hist[i];
                 const auto& b = hist[i + 1];
                 float t = 0.0f;
-                if (render > a.m_TimeMs && b.m_TimeMs > a.m_TimeMs)
-                    t = static_cast<float>(render - a.m_TimeMs) / static_cast<float>(b.m_TimeMs - a.m_TimeMs);
+                if (render > at(a) && b.m_TimeMs > a.m_TimeMs)
+                    t = static_cast<float>(render - at(a)) / static_cast<float>(b.m_TimeMs - a.m_TimeMs);
                 const float move[3] = { b.m_Mtx[3] - a.m_Mtx[3], b.m_Mtx[7] - a.m_Mtx[7], b.m_Mtx[11] - a.m_Mtx[11] };
                 if (t > 1.0f || coop::interp::Jumped(std::hypot(move[0], move[1], move[2]), b.m_TimeMs - a.m_TimeMs))
                     t = 1.0f;
@@ -1321,6 +1330,7 @@ namespace coop::remote_actor {
 
     void OnFrame() {
         s_Frames++;
+        s_ShowMs = s_Clock.Step(static_cast<double>(coop::clock::NowUs()) / 1000.0);
 
         coop::game::PlayerState local;
         const bool inGame = coop::game::ReadPlayer(local) && local.m_PlayerActor != 0
@@ -1434,6 +1444,17 @@ namespace coop::remote_actor {
         float target[12], gearTarget[12] = {}; /* gearTarget : zonder meehellen, de wapens zijn t.o.v. de echte Link gemeten */
         std::uint64_t targetTrack = 0;
         const bool hasTarget = GetTarget(local, target, targetTrack);
+        if (hasTarget) {
+            static coop::interp::Smooth s_Smooth;
+            const float pos[3] = { target[3], target[7], target[11] };
+            s_Smooth.Add(pos);
+            if (s_Smooth.m_Frames >= 300) {
+                Logging.Log("[botw-coop] beweging van de partner : %d beelden, schommeling %.1f%%, ongelijk %.1f%%, stil %.1f%%, vertraging %.0f ms, beeldtijd %.1f ms",
+                    s_Smooth.m_Frames, static_cast<double>(100.0f * s_Smooth.m_Off / s_Smooth.m_Frames), 100.0 * s_Smooth.m_Uneven / s_Smooth.m_Frames,
+                    100.0 * s_Smooth.m_Still / s_Smooth.m_Frames, static_cast<double>(s_DelayMs), s_Clock.m_Frame);
+                s_Smooth.Clear();
+            }
+        }
         /*
          * Le personnage distant a un corps physique : pose sur le joueur local, il le pousse.
          * Les deux mondes se poussaient alors l'un l'autre (essais k9, ka, kd : les deux
@@ -1486,44 +1507,27 @@ namespace coop::remote_actor {
         if (hasTarget)
             std::memcpy(s_LastTarget, targetPos, sizeof(s_LastTarget));
 
-        /* Masquage : cause courante, avec hysteresis pour le chevauchement. */
-        int hideCause = 0;
-        if (coop::config::g_PartnerHide) {
-            if (coop::cutscene::IsEventActive() && coop::cutscene::Together() == coop::cutscene::Shared::None) {
-                hideCause = 1; /* bij het vuur en de pan blijft hij te zien */
-            } else if (hasTarget && IsPuppet()) {
-                const float hx = targetPos[0] - local.m_Pos[0];
-                const float hz = targetPos[2] - local.m_Pos[2];
-                const float hy = targetPos[1] - local.m_Pos[1];
-                const float r = s_HideCause == 2 ? OverlapShowM : OverlapHideM;
-                /* Alleen bij blijvend overlappen (samen op hetzelfde punt na een reis) : langs of door de partner
-                   lopen haalde hem steeds weg en maakte hem opnieuw (speltest 20-12-2026). */
-                if (hx * hx + hz * hz < r * r && hy > -OverlapHeightM && hy < OverlapHeightM) {
-                    if (s_HideCause == 2 || ++s_OverlapFrames >= OverlapHideFrames)
-                        hideCause = 2;
-                } else {
-                    s_OverlapFrames = 0;
-                }
-            }
+        bool inTheWay = false;
+        if (coop::config::g_PartnerHide && hasTarget && coop::cutscene::IsEventActive() && coop::cutscene::Together() == coop::cutscene::Shared::None) {
+            const float hx = targetPos[0] - local.m_Pos[0], hy = targetPos[1] - local.m_Pos[1], hz = targetPos[2] - local.m_Pos[2];
+            const float r = s_Hidden ? EventShowM : EventHideM;
+            inTheWay = hx * hx + hz * hz < r * r && std::fabs(hy) < EventHeightM;
         }
-        if (hideCause != 0)
+        if (inTheWay)
             s_ShowAfter = s_Frames + ShowDelayFrames;
-        if (hideCause != s_HideCause && (hideCause != 0 || s_Frames >= s_ShowAfter)) {
+        const bool hide = inTheWay || s_Frames < s_ShowAfter;
+        if (hide != s_Hidden) {
+            s_Hidden = hide;
             if (s_HideLogs++ < 200) {
                 char event[48];
                 coop::cutscene::LastEventName(event);
-                if (hideCause != 0)
-                    Logging.Log("[botw-coop] externe acteur : verborgen (%s%s%s)", hideCause == 1 ? "eigen gebeurtenis, laatst gevraagd " : "Links over elkaar",
-                        hideCause == 1 ? (event[0] ? event : "-") : "", s_State == State::Alive ? ", personage weggehaald" : "");
+                if (hide)
+                    Logging.Log("[botw-coop] externe acteur : even onder de grond (staat in onze Link tijdens %s)", event[0] ? event : "-");
                 else
-                    Logging.Log("[botw-coop] externe acteur : weer getoond na %lu frames (laatste gebeurtenis %s)",
-                        s_Frames - s_HideSince, event[0] ? event : "-");
+                    Logging.Log("[botw-coop] externe acteur : weer boven na %lu frames", s_Frames - s_HideSince);
             }
-            if (s_HideCause == 0)
-                s_HideSince = s_Frames;
-            s_HideCause = hideCause;
+            s_HideSince = s_Frames;
         }
-        const bool hide = hideCause != 0 || s_Frames < s_ShowAfter;
 
         /* Te ver weg : niet maken, en een bestaande pop pas 10 % verder weghalen, zodat hij op de grens niet knippert. */
         float distance = 0.0f;
@@ -1560,7 +1564,7 @@ namespace coop::remote_actor {
                     s_Failures = 0;
                     s_IdleUntil = 0;
                 }
-                if (s_Frames < s_IdleUntil || !(wanted || (early && hideCause == 0)))
+                if (s_Frames < s_IdleUntil || !(wanted || early))
                     break;
                 /* Vooraf : onder de grond bij onszelf ; bij het wekken krijgt hij zijn echte plek. */
                 s_RequestPos[0] = wanted ? targetPos[0] : local.m_Pos[0];
@@ -1771,21 +1775,19 @@ namespace coop::remote_actor {
                     s_Failures = 0;
                 }
 
-                if (!hasTarget || targetTrack != s_TargetTrack || hide || tooFar) {
+                if (!hasTarget || targetTrack != s_TargetTrack || tooFar) {
                     /* Valt hij weg terwijl wij hem zien staan, dan lost hij eerst op waar hij stond. */
-                    if (!hide && IsPuppet() && s_HasWritten && !s_Dressing
+                    if (IsPuppet() && s_HasWritten && !s_Dressing
                         && std::hypot(s_LastWritten[0] - local.m_Pos[0], s_LastWritten[1] - local.m_Pos[1], s_LastWritten[2] - local.m_Pos[2]) < coop::warp_look::SeenM
                         && s_Look.Vanish(s_Actor, coop::clock::NowMs())) {
                         ApplyLook();
                         break;
                     }
-                    s_Arrives |= !hide;
+                    s_Arrives = true;
                     if (s_UpgradeFrame != 0)
                         coop::game::CancelActorRequest(s_Handle);
                     const bool ok = coop::game::DeleteActor(s_Actor);
-                    if (hide)
-                        Logging.Log("[botw-coop] externe acteur : verbergen, personage %s", ok ? "weggehaald" : "niet weggehaald (spel weigert)");
-                    else if (hasTarget && targetTrack == s_TargetTrack)
+                    if (hasTarget && targetTrack == s_TargetTrack)
                         Logging.Log("[botw-coop] externe acteur : te ver weg (afstand %.0f m), personage %s", static_cast<double>(distance),
                             ok ? "weggehaald" : "niet weggehaald (spel weigert)");
                     else
@@ -1917,6 +1919,10 @@ namespace coop::remote_actor {
                                 Logging.Log("[botw-coop] externe acteur : kleren %s na %lu frames, %lu ms, pop zichtbaar", s_WasDressed ? "klaar" : "NIET klaar",
                                     s_Frames - s_AliveSince, coop::clock::NowMs() - s_DressMs);
                         }
+                    }
+                    if (hide) {
+                        target[7] -= DressHideDepth;
+                        gearTarget[7] -= DressHideDepth;
                     }
                     /* Le jeu recalcule mMtx depuis la physique : on deplace le corps, et
                        mMtx seulement si l'acteur n'a pas de corps exploitable. */

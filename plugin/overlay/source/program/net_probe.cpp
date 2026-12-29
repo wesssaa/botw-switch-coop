@@ -426,6 +426,7 @@ namespace coop::net_probe {
         bool s_DialogueReadCap = false;
         bool s_RosterCap = false;         /* CAP ROST 1 : de relay noemt elke speler met zijn nummer (SEAT, SPOT) */
         std::uint64_t s_ConnectedAt = 0;  /* "verbonden" nog te melden, zodra ons nummer bekend is */
+        bool s_PoseTimeCap = false; /* CAP PT 1 : tijd van elke pose mee (interp.hpp, Stamp) */
         bool s_AnimCap = false; /* CAP ANIM 1 : namen van animaties die de pop mist (anim_state.hpp, NextMissing) */
         std::uint32_t s_KorokTold[coop::korok_reset::KindCount] = {}; /* kenmerk dat over deze verbinding al gemeld is (KRSD, OLFD) */
 
@@ -513,6 +514,7 @@ namespace coop::net_probe {
             s_LedgerCap = false;
             s_DialogueReadCap = false;
             s_AnimCap = false;
+            s_PoseTimeCap = false;
             std::memset(s_KorokTold, 0, sizeof(s_KorokTold));
             s_ToCap = false;
             s_LifeCap = false;
@@ -800,6 +802,8 @@ namespace coop::net_probe {
                 return;
             }
             coop::pops::Direct(line);
+            if (coop::pop_lines::ReceiveSentAt(line))
+                return;
             int id = 0;
             int m_days = 0, m_weather = 0;
             int dropStageAt = 0;
@@ -1505,6 +1509,8 @@ namespace coop::net_probe {
             } else if (std::strcmp(line, "CAP LIFE 1") == 0) {
                 s_LifeCap = true;
                 Logging.Log("[botw-coop] net: twee klappen tegelijk op een vijand tellen allebei");
+            } else if (std::strcmp(line, "CAP PT 1") == 0) {
+                s_PoseTimeCap = Live();
             } else if (std::strcmp(line, "CAP PULSE 1") == 0) {
                 coop::switch_ai::g_PulseCap.store(true, std::memory_order_relaxed);
             } else if (std::strcmp(line, "CAP RSUM 1") == 0) {
@@ -1616,6 +1622,7 @@ namespace coop::net_probe {
                     "CAP KILL 1\n" /* encounters.cpp */
                     "CAP SOLO 1\n" /* solo_rules.hpp */
                     "CAP PULSE 1\n" /* switch_ai.hpp */
+                    "CAP PT 1\n" /* interp.hpp */
                     "CAP RSUM 1\n" /* rune_share.hpp */
                     "CAP MOON 1\n" /* moon_sync.hpp */
                     "CAP WRLD 1\n" /* worlds.hpp */
@@ -1849,7 +1856,7 @@ namespace coop::net_probe {
         char s_LastStageSent[64] = {};
 
         /* frame : anim_state::Frames(), gelezen voor de pose. */
-        void SendPose(const float mtx[12], const coop::game::LoadedStage& stage, std::uint32_t frame, bool force) {
+        void SendPose(const float mtx[12], const coop::game::LoadedStage& stage, std::uint32_t frame, bool force, std::uint32_t atMs) {
             const std::uint64_t now = coop::clock::NowMs();
             /* Zelfde beeld nog eens sturen lijkt voor de ontvanger op stilstand. */
             if (frame == s_PoseFrame && now - s_PoseSentMs < TickMs)
@@ -1866,8 +1873,9 @@ namespace coop::net_probe {
                 if (moved < 0.01f && !s_PoseMoved)
                     return;
             }
-            char line[320];
-            const int len = std::snprintf(line, sizeof(line),
+            char line[340];
+            const int head = s_PoseTimeCap ? std::snprintf(line, sizeof(line), "PT %u\n", atMs) : 0;
+            const int len = head + std::snprintf(line + head, sizeof(line) - head,
                 "MTX %.4f %.4f %.4f %.3f %.4f %.4f %.4f %.3f %.4f %.4f %.4f %.3f %u %s\n",
                 static_cast<double>(mtx[0]), static_cast<double>(mtx[1]), static_cast<double>(mtx[2]), static_cast<double>(mtx[3]),
                 static_cast<double>(mtx[4]), static_cast<double>(mtx[5]), static_cast<double>(mtx[6]), static_cast<double>(mtx[7]),
@@ -2062,11 +2070,12 @@ namespace coop::net_probe {
             SendAction(inGame);
             float mtx[12] = {};
             coop::game::LoadedStage stage;
+            std::uint32_t atMs = 0;
             s_FastSteps++;
             const std::uint32_t frame = coop::anim_state::Frames();
-            if (inGame && coop::game::ReadStagePose(mtx, stage) && Live()) {
+            if (inGame && coop::game::ReadStagePose(mtx, stage, &atMs) && Live()) {
                 const auto before = s_Sent;
-                SendPose(mtx, stage, frame, false);
+                SendPose(mtx, stage, frame, false, atMs);
                 s_FastSent += s_Sent - before;
                 if (Live())
                     SendRunes(stage);
@@ -2309,11 +2318,12 @@ namespace coop::net_probe {
                  */
                 float mtx[12] = {};
                 coop::game::LoadedStage spatialStage;
+                std::uint32_t poseMs = 0;
                 const std::uint32_t poseFrame = coop::anim_state::Frames();
-                const bool hasStagePose = coop::game::ReadStagePose(mtx, spatialStage);
+                const bool hasStagePose = coop::game::ReadStagePose(mtx, spatialStage, &poseMs);
                 const bool canSendSpatial = inGame && st.m_PlayerActor != 0 && hasStagePose;
                 if (canSendSpatial && Live()) {
-                    SendPose(mtx, spatialStage, poseFrame, true);
+                    SendPose(mtx, spatialStage, poseFrame, true, poseMs);
                     s_LastStepMs = coop::clock::NowMs();
                 }
 

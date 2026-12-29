@@ -2,6 +2,7 @@
 #include "actor_table.hpp"
 #include "arrow_rules.hpp"
 #include "clock.hpp"
+#include "interp.hpp"
 #include "minigame_guard.hpp"
 #include "dynsym.hpp"
 #include "seqvalue.hpp"
@@ -274,8 +275,10 @@ namespace coop::game {
         };
         /* La derniere plage trouvee est essayee en premier. 64 plages n'evitaient pas les ~250
            appels systeme par image du releve des acteurs (mesure du 2026-11-14, regle autrement :
-           WasListed) et ralentissaient la relecture des drapeaux : on garde 8. */
-        constexpr int RangeCount = 8;
+           WasListed) et ralentissaient la relecture des drapeaux : on gardait 8.
+           Sinds 28-12-2026 : 24. Met 8 verdrongen de onderdelen elkaars bereik, dus elk beeld toch een vraag aan het systeem, en
+           als alle kernen bezet zijn duurt die af en toe 70 tot 150 ms : een zichtbare hapering (ongeveer twee per minuut). */
+        constexpr int RangeCount = 24;
         Range s_Ranges[RangeCount] = {};
         std::atomic<int> s_NextRange { 0 };
         std::atomic<int> s_LastHit { 0 };
@@ -341,6 +344,7 @@ namespace coop::game {
             StageKey m_Stage;
             float m_Mtx[12] = {};
             std::uint64_t m_Revision = 0;
+            std::uint32_t m_AtMs = 0;
         };
 
         SeqValue<StagePose> s_StagePose;
@@ -398,6 +402,8 @@ namespace coop::game {
             const StageKey stage = std::strcmp(candidate.m_Value, s_PreviousStageCandidate.m_Value) == 0
                 ? candidate : StageKey {};
             s_PreviousStageCandidate = candidate;
+            static coop::interp::SteadyClock s_Steady; /* elk beeld een stap, anders is de beeldtijd niet te schatten */
+            const double at = s_Steady.Step(static_cast<double>(coop::clock::NowUs()) / 1000.0);
             const bool known = stage.m_Value[0] != '\0';
             if (!known && !s_StageWasKnown)
                 return;
@@ -406,6 +412,7 @@ namespace coop::game {
                 if (!s_StageWasKnown)
                     ++s_StageRevision;
                 pose.m_Revision = s_StageRevision;
+                pose.m_AtMs = static_cast<std::uint32_t>(static_cast<std::uint64_t>(at));
                 GetActorMtx(player.m_PlayerActor, pose.m_Mtx);
             }
             s_StagePose.Store(pose);
@@ -417,11 +424,13 @@ namespace coop::game {
         s_Frame++; /* nouveau releve de la liste des acteurs a la premiere demande */
         s_StartCost = {};
         const std::uint64_t queriesBefore = s_Queries;
-        if (++s_FramesSinceFlush >= 600) {
+        /* Elk bereik wordt na 600 beelden opnieuw gevraagd, een voor een : niet allemaal in hetzelfde beeld. */
+        if (++s_FramesSinceFlush >= 600 / RangeCount) {
+            static int s_Oldest = 0;
             s_FramesSinceFlush = 0;
             s_StartCost.m_Flushed = true;
-            for (auto& r : s_Ranges)
-                r.Set(0, 0);
+            s_Ranges[s_Oldest].Set(0, 0);
+            s_Oldest = (s_Oldest + 1) % RangeCount;
         }
         /* Pret apres 30 images consecutives (~1 s) ; plus pret des la premiere image contraire. */
         PlayerState player;
@@ -462,12 +471,14 @@ namespace coop::game {
         return stage;
     }
 
-    bool ReadStagePose(float (&mtx)[12], LoadedStage& stage) {
+    bool ReadStagePose(float (&mtx)[12], LoadedStage& stage, std::uint32_t* atMs) {
         stage = {};
         StagePose pose;
         if (!s_StagePose.TryLoad(pose) || pose.m_Revision == 0)
             return false;
         std::memcpy(mtx, pose.m_Mtx, sizeof(mtx));
+        if (atMs != nullptr)
+            *atMs = pose.m_AtMs;
         std::memcpy(stage.m_Key, pose.m_Stage.m_Value, sizeof(stage.m_Key));
         stage.m_Revision = pose.m_Revision;
         return true;
@@ -1576,6 +1587,9 @@ namespace coop::game {
      */
     namespace {
         constexpr std::uintptr_t OnOff_OffVtable = 0x1c1a5c8, OnOff_OnVtable = 0x1c1a800, Ai_ChangeChildIdx = 0x1537200;
+        /* IA SwitchHit (constructeur main+0xa8781c). Na een klap zet het spel AI+0x40 op 0 (main+0xa87c48 en 0xa87c5c) en telt
+           hij daar tot WaitTime (16 beelden) : zolang doen klappen niets (main+0xa87910). */
+        constexpr std::uintptr_t SwitchHitVtable = 0x1c948f0, SwitchHit_Elapsed = 0x40;
     }
 
     int GetOnOffSwitch(std::uintptr_t actor, std::uintptr_t* outAi, int* onIdx, int* offIdx) {
@@ -1650,6 +1664,10 @@ namespace coop::game {
             return false;
         reinterpret_cast<void (*)(std::uintptr_t, std::uint32_t, void*)>(MainBase() + Ai_ChangeChildIdx)(ai,
             static_cast<std::uint32_t>(idx), nullptr);
+        /* Zelfde pauze als na een echte klap : de kopie van de bom van de partner ontploft hier net zo goed en zette hem anders
+           meteen weer terug. */
+        if (Peek<std::uintptr_t>(ai) == MainBase() + SwitchHitVtable && CanReadMemory(ai, 0x48))
+            *reinterpret_cast<volatile float*>(ai + SwitchHit_Elapsed) = 0.0f;
         return true;
     }
 

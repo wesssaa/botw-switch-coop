@@ -23,8 +23,9 @@ namespace coop::game {
 namespace coop::warp_look {
 
     constexpr std::uint64_t OutMs = 650, InMs = 700; /* oplossen, verschijnen */
-    constexpr std::uint64_t MapOutMs = 2700;         /* kaartreis van het spel zelf : zijn reeks "Warp" is al 10 beelden bezig */
+    constexpr std::uint64_t MapOutMs = 1800;         /* kaartreis van het spel zelf : zijn reeks "Warp" is al 10 beelden bezig */
     constexpr std::uint64_t ThreadsMs = 1500;        /* zo lang lopen de draden na de aankomst door ; het spel dooft ze ook zelf */
+    constexpr std::uint64_t LingerMs = 250;          /* is hij opgelost, dan de draden van het vertrek ook : anders bleven ze staan tot hij terug was */
     constexpr std::uint64_t HealMs = 2500;
     constexpr std::uint64_t GoneMs = 20000;          /* nooit langer onzichtbaar */
     constexpr std::uint64_t AskMs = 400;             /* zo lang geen Leave meer : de sprong gaat niet door */
@@ -86,7 +87,7 @@ namespace coop::warp_look {
     /* Lichtdraden van een vertrek of aankomst op een acteur. */
     class Threads {
     public:
-        void Out(std::uintptr_t actor);
+        void Out(std::uintptr_t actor, std::uint64_t now, std::uint64_t ms);
         void In(std::uintptr_t actor, std::uint64_t now, bool sound);
         void Heal(std::uintptr_t actor, std::uint64_t now, bool sound); /* overeind geholpen : genezend licht zoals van een fee */
         void Step(std::uint64_t now);

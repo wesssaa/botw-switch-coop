@@ -84,3 +84,18 @@ static_assert(!BossPlayable(1, 0, 1, 0));   /* gevecht loopt al */
 static_assert(BossPlayable(1, 0, 1, 1));    /* baas dood : het Beast bevrijden */
 static_assert(!BossPlayable(1, 1, 1, 1));
 static_assert(!BossPlayable(-1, 0, 0, 0));
+
+using coop::cutscene::FindLateFilm;
+
+/* Grote filmpjes die alleen aan hun IsPlayed-vlag te zien zijn. */
+static_assert(FindLateFilm("Demo112_0") != nullptr && FindLateFilm("Demo112_0")->m_World);
+static_assert(FindLateFilm("Demo116_0")->m_Clear == "Clear_RemainsFire" && FindLateFilm("Demo125_0")->m_Clear == "Clear_RemainsElectric");
+static_assert(FindLateFilm("Demo174_0") != nullptr && !FindLateFilm("Demo174_0")->m_World);
+static_assert(FindLateFilm("Demo142_0") == nullptr && FindLateFilm("Demo104_0") == nullptr && FindLateFilm("Demo110_0") == nullptr);
+static_assert([] {
+    for (const auto& f : coop::cutscene::LateFilms)
+        if (IsLocalQuestCutscene(f.m_Event) || LinkFor(f.m_Event, f.m_Event).m_Kind != LinkKind::None)   /* nooit twee keer gemeld */
+            return false;
+    return true;
+}());
+static_assert(coop::cutscene::QuietWaitMs >= 30 * 60000);

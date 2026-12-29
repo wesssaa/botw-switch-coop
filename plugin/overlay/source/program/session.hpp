@@ -31,12 +31,30 @@ namespace coop::session {
     public:
         /* Fil reseau (seul ecrivain). */
         void Push(int id, const float mtx[12], const char (&stage)[64], std::uint64_t nowMs) {
+            const bool stamped = m_HaveSent;
+            m_HaveSent = false;
+            std::uint64_t shownMs = 0;
+            float late = 0.0f;
+            bool repeat = false;
             if (id != m_Writer.m_Id || std::strcmp(stage, m_Writer.m_Stage) != 0
                 || nowMs - m_Writer.m_Last.m_TimeMs >= PoseLifetimeMs) {
                 m_Writer = {};
                 m_Writer.m_Id = id;
                 std::memcpy(m_Writer.m_Stage, stage, sizeof(stage));
                 m_Writer.m_Last.m_Track = ++m_Track;
+                m_Stamp = {};
+                if (stamped)
+                    m_Stamp.Map(m_SentMs, nowMs, shownMs, late);
+            } else if (stamped) {
+                const std::uint64_t before = m_Writer.m_Count > 0 ? m_Writer.m_Ring[m_Writer.m_Head].m_TimeMs : 0;
+                const float from[3] = { m_Writer.m_Last.m_Mtx[3], m_Writer.m_Last.m_Mtx[7], m_Writer.m_Last.m_Mtx[11] };
+                const float to[3] = { mtx[3], mtx[7], mtx[11] };
+                if (m_Stamp.Map(m_SentMs, nowMs, shownMs, late)) {
+                    coop::interp::Feed(m_Writer.m_Pace, coop::interp::Distance(from, to), shownMs - before);
+                    coop::interp::FeedLate(m_Writer.m_Pace, late);
+                } else {
+                    repeat = true;
+                }
             } else {
                 const float from[3] = { m_Writer.m_Last.m_Mtx[3], m_Writer.m_Last.m_Mtx[7], m_Writer.m_Last.m_Mtx[11] };
                 const float to[3] = { mtx[3], mtx[7], mtx[11] };
@@ -46,11 +64,31 @@ namespace coop::session {
             m_Writer.m_Prev = m_Writer.m_Last;
             std::memcpy(m_Writer.m_Last.m_Mtx, mtx, sizeof(m_Writer.m_Last.m_Mtx));
             m_Writer.m_Last.m_TimeMs = nowMs;
-            m_Writer.m_Updates++;
-            PushRing(nowMs);
+            if (!repeat) {
+                m_Writer.m_Updates++;
+                if (stamped)
+                    PushAt(shownMs);
+                else
+                    PushRing(nowMs);
+            }
             m_Shared.Store(m_Writer);
             m_Id.store(id, std::memory_order_release);
             m_Received++;
+        }
+
+        /* Regel PT : de volgende pose gold op dit moment (klok van de partner). Fil reseau. */
+        void SentAt(std::uint32_t ms) {
+            m_SentMs = ms;
+            m_HaveSent = true;
+        }
+
+        void PushAt(std::uint64_t shownMs) {
+            State& w = m_Writer;
+            w.m_Head = (w.m_Head + 1) % Ring;
+            w.m_Ring[w.m_Head] = w.m_Last;
+            w.m_Ring[w.m_Head].m_TimeMs = shownMs;
+            if (w.m_Count < Ring)
+                w.m_Count++;
         }
 
         /*
@@ -207,6 +245,9 @@ namespace coop::session {
         std::uint64_t     m_Received = 0;
         std::uint64_t     m_BurstMs = 0, m_BurstBaseMs = 0; /* paquet en cours (fil reseau) */
         int               m_BurstLen = 0;
+        coop::interp::Stamp m_Stamp;                        /* fil reseau */
+        std::uint32_t     m_SentMs = 0;
+        bool              m_HaveSent = false;
     };
 
     /*

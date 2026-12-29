@@ -103,6 +103,8 @@ public sealed class Settings
     public bool StarterKit { get; set; }
     /// <summary>Taal van de launcher: "nl" of "en". De eerste keer Engels (Load); een bestand zonder dit veld is Nederlands, zoals het was.</summary>
     public string Language { get; set; } = L.Dutch;
+    /// <summary>Taal van launcher en van Zelda waarvoor al gevraagd is of Zelda mee moet (MainForm.OfferGameLanguage).</summary>
+    public string GameLanguageAsked { get; set; } = "";
     /// <summary>Ryujinx-profiel dat bij co-op gekozen wordt ("" = nog niet gekozen: het venster ProfileSetup vraagt het).</summary>
     public string RyujinxProfile { get; set; } = "";
     /// <summary>De uitleg over profielen is bij Eden gelezen (daar kiest de speler het profiel in Eden zelf).</summary>

@@ -18,4 +18,10 @@ static_assert(IsFarDecor("FldObj_PileLogs_A_01") && IsFarDecor("FldObj_BirdNest_
 // Verhaal : de rots voor Yunobo blijft bij ieder staan tot hij hem zelf breekt ; de gewone rots ernaast niet.
 static_assert(IsStoryObject(0x355bac9cu) && IsStoryObject(0x45b02830u) && !IsStoryObject(0x2e8e7451u) && !IsStoryObject(0));
 
+// Hendels : de stand gaat via switch_ai.cpp ; het kanon, de voet en de kogel zijn geen hendel.
+static_assert(IsLever("FldObj_GoronCannonSwitch_A_01") && IsCannonLever("FldObj_GoronCannonSwitch_A_01"));
+static_assert(IsLever("TwnObj_HyruleCastleObject_SelectorSwitch_A_01") && !IsCannonLever("TwnObj_HyruleCastleObject_SelectorSwitch_A_01"));
+static_assert(!IsLever("FldObj_GoronCannon_A_01") && !IsLever("FldObj_GoronCannon_YunBo_60") && !IsLever("FldObj_GoronCannonBall_A_01")
+    && !IsLever("DgnObj_GoronCannonBase_A_01") && !IsLever("TwnObj_HyruleCastleObject_SteppingSwitch_A_01"));
+
 int main() { return 0; }

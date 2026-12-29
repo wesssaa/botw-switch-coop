@@ -247,10 +247,11 @@ namespace coop::dialogue {
             }
             char npc[32], label[48], name[64];
             NpcLabel(talk.m_Event, talk.m_Entry, npc);
-            /* Nom du PNJ dans la langue du jeu (ActorType/NPC, « <acteur>_Name »), sinon le nom d'acteur. */
+            /* Naam zoals het spel hem geeft (ActorType/NPC, « <acteur>_Name »). Geen naam, of het spel in een andere taal dan de mod : "iemand",
+               nooit de technische naam van de acteur. */
             std::snprintf(label, sizeof(label), "%s_Name", npc);
-            if (!coop::notify::LookupMessage("ActorType/NPC", label, name, sizeof(name)))
-                std::snprintf(name, sizeof(name), "%s", npc);
+            if (coop::notify::OtherLanguage() || !coop::notify::LookupMessage("ActorType/NPC", label, name, sizeof(name)))
+                std::snprintf(name, sizeof(name), "%s", Tr("iemand", "someone"));
             const int dist = PartnerDistance(talk.m_From);
             char text[112];
             if (dist >= 0)

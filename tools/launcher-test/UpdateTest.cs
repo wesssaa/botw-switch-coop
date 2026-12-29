@@ -30,7 +30,7 @@ static class UpdateTest
 
     static Offer s_offer;
 
-    static string ProjectDir([System.Runtime.CompilerServices.CallerFilePath] string file = null) => Path.GetDirectoryName(file);
+    internal static string ProjectDir([System.Runtime.CompilerServices.CallerFilePath] string file = null) => Path.GetDirectoryName(file);
 
     static int Main(string[] args)
     {
@@ -310,22 +310,22 @@ static class UpdateTest
         Check("in het aanbod", info.Notes == "Kop\n• punt");
     }
 
-    const string V11 = "v1.1-nl.10.1", V12 = "v1.2-nl.11.1", V13 = "v1.3-nl.12.1", V714 = "v1.0.0-rc.5-nl.7.14";
+    const string V11 = "v1.1-nl.10.1", V12 = "v1.2-nl.11.1", V13 = "v1.3-nl.12.1", V14 = "v1.4-nl.13.1", V714 = "v1.0.0-rc.5-nl.7.14";
 
     /// <summary>Gewone versienamen (V1.1) naast de oude (v1.0.0-rc.5-nl.7.14).</summary>
     static async Task NamesAsync()
     {
         Console.WriteLine("versienamen");
-        foreach (var (name, shown) in new[] { (V13, "V1.3"), (V12, "V1.2"), (V11, "V1.1"), ("v1.1", "V1.1"), ("v1.1.0", "V1.1"), ("V1.2.3", "V1.2.3"), ("v1.10-nl.10.10", "V1.10"), (V714, "V0.7.14"),
+        foreach (var (name, shown) in new[] { (V14, "V1.4"), (V13, "V1.3"), (V12, "V1.2"), (V11, "V1.1"), ("v1.1", "V1.1"), ("v1.1.0", "V1.1"), ("V1.2.3", "V1.2.3"), ("v1.10-nl.10.10", "V1.10"), (V714, "V0.7.14"),
             ("v1.0.0-rc.5-nl.6", "V0.6"), ("v1.0.0-rc.5-nl.7.11.1", "V0.7.11.1"), ("local", "local"), ("v1.0.0-rc.5", "v1.0.0-rc.5"), ("", ""), (null, null) })
             Check($"{name ?? "null"} heet {shown ?? "null"}", SelfUpdate.Show(name) == shown);
         Check("launcher 1.1.0.0 heet V1.1", SelfUpdate.Show(new Version(1, 1, 0, 0)) == "V1.1" && SelfUpdate.Show(new Version(0, 99, 4, 0)) == "V0.99.4");
-        var order = new[] { "v1.0.0-rc.5-nl.6", OldMod, "v1.0.0-rc.5-nl.7.10", V714, "v1.0.0-rc.5-nl.99.9", V11, "v1.1.1", V12, "v1.2.1-nl.11.1.1", V13, "v1.10", "v2.0" };
+        var order = new[] { "v1.0.0-rc.5-nl.6", OldMod, "v1.0.0-rc.5-nl.7.10", V714, "v1.0.0-rc.5-nl.99.9", V11, "v1.1.1", V12, "v1.2.1-nl.11.1.1", V13, V14, "v1.10", "v2.0" };
         Check("volgorde", Enumerable.Range(0, order.Length).All(i => Enumerable.Range(0, order.Length).All(j => SelfUpdate.IsNewerMod(order[i], order[j]) == i > j)));
         Check("met en zonder staart is gelijk", !SelfUpdate.IsNewerMod("v1.1", V11) && !SelfUpdate.IsNewerMod(V11, "v1.1.0")
             && PartnerMod.Compare("v1.1", V11) == PartnerMod.Diff.Same && PartnerMod.Compare(V714, V11) == PartnerMod.Diff.MineOlder && PartnerMod.Compare(V11, V714) == PartnerMod.Diff.TheirsOlder);
-        Check("deze launcher heet V1.3 en hoort bij V1.3", File.ReadAllText(Path.Combine(ProjectDir(), "..", "launcher", "BotwCoopLauncher.csproj")).Contains("<Version>1.3.0</Version>") && SelfUpdate.Show(new Version(1, 3, 0, 0)) == "V1.3" && SelfUpdate.Show(V13) == "V1.3");
-        Check("naam past in het bericht aan de server", PartnerMod.IsVersion(V11) && PartnerMod.IsVersion(V12) && PartnerMod.IsVersion(V13));
+        Check("deze launcher heet V1.4 en hoort bij V1.4", File.ReadAllText(Path.Combine(ProjectDir(), "..", "launcher", "BotwCoopLauncher.csproj")).Contains("<Version>1.4.0</Version>") && SelfUpdate.Show(new Version(1, 4, 0, 0)) == "V1.4" && SelfUpdate.Show(V14) == "V1.4");
+        Check("naam past in het bericht aan de server", PartnerMod.IsVersion(V11) && PartnerMod.IsVersion(V12) && PartnerMod.IsVersion(V13) && PartnerMod.IsVersion(V14));
         Check("launcher 1.1.0 is nieuwer dan 0.99.4 en niet nieuwer dan zichzelf", Version.Parse("1.1.0") > new Version(0, 99, 4, 0) && !(Version.Parse("1.1.0") > new Version(1, 1, 0, 0)));
 
         // Zo vergelijken de launchers van nl.7.11 en nl.7.14 (niet aanpassen: die staan bij spelers).
@@ -334,7 +334,7 @@ static class UpdateTest
             var m = System.Text.RegularExpressions.Regex.Match(x, @"-nl\.(\d+(?:\.\d+){0,3})");
             return m.Success ? Version.Parse(m.Groups[1].Value.Contains('.') ? m.Groups[1].Value : m.Groups[1].Value + ".0") : null;
         }
-        Check("oude launchers vinden V1.1 nieuwer dan nl.7.14, en V1.2 en V1.3 telkens nieuwer", Old(V11) > Old(V714) && Old(V12) > Old(V11) && Old("v1.2.1-nl.11.1.1") > Old(V12) && Old(V13) > Old("v1.2.1-nl.11.1.1") && Old("v1.1") == null);
+        Check("oude launchers vinden V1.1 nieuwer dan nl.7.14, en V1.2, V1.3 en V1.4 telkens nieuwer", Old(V11) > Old(V714) && Old(V12) > Old(V11) && Old("v1.2.1-nl.11.1.1") > Old(V12) && Old(V13) > Old("v1.2.1-nl.11.1.1") && Old(V14) > Old(V13) && Old("v1.1") == null);
 
         var info = await Case("V1.1 aanbieden aan nl.7.14", new Offer { Mod = V11, Zip = MakeZip(V11), Launcher = Setup.LauncherVersion.ToString(3) });
         info = await Latest(V714);

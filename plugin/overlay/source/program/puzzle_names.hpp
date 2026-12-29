@@ -28,6 +28,16 @@ namespace coop::puzzle_names {
             || std::strcmp(name, "TBox_Field_Iron") == 0;
     }
 
+    /*
+     * Hendel waar je tegenaan slaat (GoronCannonSwitch.baiprog : gewone SwitchHit). Zijn stand bepaalt alles : de hoek van het
+     * Goronkanon (0 of TiltAngle van de kaart), een hek of luchtstroom in Kasteel Hyrule. switch_ai.cpp deelt die stand. Zijn
+     * plaats delen we niet : bij het kanon hangt het lichaam eraan vast (FixedCs) en trok de leider het steeds terug.
+     */
+    constexpr bool IsCannonLever(const char* name) { return std::strcmp(name, "FldObj_GoronCannonSwitch_A_01") == 0; }
+    constexpr bool IsLever(const char* name) {
+        return IsCannonLever(name) || std::strcmp(name, "TwnObj_HyruleCastleObject_SelectorSwitch_A_01") == 0;
+    }
+
     /* Romp van een vlot ; het zeil (Obj_RaftWoodSail_*) is een eigen acteur die aan de romp vastzit. */
     constexpr bool IsRaft(const char* name) {
         return std::strcmp(name, "Obj_RaftWood_A_S_02") == 0;

@@ -273,7 +273,7 @@ sealed class ControlsPanel : Panel
     string _lastCurrent;    // waarmee je speelde bij de vorige Reload
     LayoutPanel _layout;
     readonly BigCheck _auto, _motion, _mouse;
-    readonly Label _motionNote, _mouseNote;
+    readonly Label _motionNote, _mouseNote, _tilt;
     readonly ToolTip _tip = new();
     readonly FlatButton _back;
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 2000 };
@@ -328,6 +328,9 @@ sealed class ControlsPanel : Panel
         _motionNote = ControlsUi.Text(this, L.T("Mik door te bewegen. Sommige heiligdommen hebben het nodig.", "Aim your bow by moving the controller. Some shrines need it."),
             Theme.Font(9.5f), Theme.Muted, Rectangle.Empty);
         _motionNote.TextAlign = ContentAlignment.MiddleLeft;
+        // Kantelen zonder sensor doet de mod, met wat er toch al is ingesteld: hier staat alleen waarmee.
+        _tilt = ControlsUi.Text(this, "", Theme.Font(9.5f), Theme.Text, Rectangle.Empty);
+        _tilt.TextAlign = ContentAlignment.MiddleLeft;
         // Op dezelfde regel als bewegen: dat kan een toetsenbord toch niet.
         _mouse = new BigCheck { Label = L.T("Muis voor de camera", "Mouse for the camera"), TabIndex = 5, BackColor = back, Visible = false };
         _mouse.CheckedChanged += (_, _) =>
@@ -472,6 +475,7 @@ sealed class ControlsPanel : Panel
         }
         foreach (var (note, box) in new[] { (_motionNote, _motion), (_mouseNote, _mouse) })
             note.SetBounds(box.Right + S(12), note.Top, S(_w) - box.Right - S(12), S(36));
+        _tilt.SetBounds(S(Left0), _tilt.Top, S(Wide), S(24));
         var back = Math.Min(S(_w) - _auto.Right - S(10), S(360));
         _back.SetBounds(S(_w) - back, _back.Top, back, S(36));
     }
@@ -724,6 +728,10 @@ sealed class ControlsPanel : Panel
         _guide.Use(KeyNames());
         _mouse.Visible = _mouseNote.Visible = keys;
         _motion.Visible = _motionNote.Visible = _model != null && !keys;
+        _motionNote.Text = none ? L.T("Deze controller heeft geen bewegingssensor.", "This controller has no motion sensor.")
+            : L.T("Mik door te bewegen. Sommige heiligdommen hebben het nodig.", "Aim your bow by moving the controller. Some shrines need it.");
+        _tilt.Text = none && now?.Entry != null ? TiltText(now.Entry, _model.PhysicalKeys) : "";
+        _tilt.Visible = _tilt.Text.Length > 0;
         _tip.SetToolTip(_motion, !_motion.Locked ? "" : current is { IsKeyboard: false } ? L.T("Deze controller heeft geen bewegingssensor.", "This controller has no motion sensor.")
             : L.T("Alleen met een controller.", "Only with a controller."));
         _loading = false;
@@ -745,6 +753,22 @@ sealed class ControlsPanel : Panel
         Arrange();
     }
 
+    /// <summary>Waarmee je kantelt in een heiligdom dat om bewegen vraagt: de linkerstick van het spel, met de toetsen zoals ze nu staan.</summary>
+    internal static string TiltText(System.Text.Json.Nodes.JsonObject entry, bool physical)
+    {
+        string At(string slot) => RyujinxInput.Get(entry, RyujinxInput.SlotsOf(entry).First(s => s.Key == slot));
+        if (!RyujinxInput.IsKeyboard(entry))
+        {
+            var right = At("LeftStick") == "Right";
+            return L.T($"Bewegingsheiligdommen: kantelen gaat met de {(right ? "rechterstick" : "linkerstick")}.", $"Motion shrines: tilt with the {(right ? "right stick" : "left stick")}.");
+        }
+        var keys = new[] { "LeftUp", "LeftLeft", "LeftDown", "LeftRight" }.Select(At).ToList();
+        if (keys.Contains(RyujinxInput.Unbound))
+            return L.T("Bewegingsheiligdommen: kantelen gaat met de looptoetsen.", "Motion shrines: tilt with the walking keys.");
+        var names = string.Join(" ", keys.Select(k => ControlNames.Of(PadKind.Keyboard, k, physical)));
+        return L.T($"Bewegingsheiligdommen: kantelen gaat met {names}.", $"Motion shrines: tilt with {names}.");
+    }
+
     /// <summary>Alles onder de vakken op zijn plek: de lijst is niet altijd even lang.</summary>
     void Arrange()
     {
@@ -762,7 +786,9 @@ sealed class ControlsPanel : Panel
         _list.SetBounds(_list.Left, y, _list.Width, _list.Controls.Count * S(RowH + 6));
         y += _list.Height + S(_list.Height > 0 ? 2 : 0);
         (_motion.Top, _motionNote.Top, _mouse.Top, _mouseNote.Top) = (y, y, y, y);
-        y += S(36 + 8);
+        y += S(36);
+        _tilt.Top = y;
+        y += _tilt.Text.Length > 0 ? S(24 + 8) : S(8);
         (_auto.Top, _back.Top) = (y, y);
         parent.ResumeLayout(false);
         _area?.Fit();
@@ -897,6 +923,7 @@ sealed class ControlsPanel : Panel
 
     // Voor de tests: wat er staat.
     internal bool MotionLockedForTest => _motion.Locked;
+    internal string TiltForTest => _tilt.Text;
     internal bool MotionForTest => _motion.Checked;
     internal void ToggleMotionForTest() => _motion.ClickForTest();
     internal string PadTitleForTest => _pad.Title;

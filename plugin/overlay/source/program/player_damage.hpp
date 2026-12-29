@@ -39,6 +39,7 @@ namespace coop::player_damage {
      * aanvaller (mag nullptr zijn : dan komt de klap van voren). Fil du jeu.
      * level : 0 licht, 1 middel, 2 neer, -1 : volgt uit de schade. element (pvp_swings.hpp) : vat vlam, bevriest of krijgt een schok,
      * precies zoals het spel dat bij Link doet, dus niet met kleding of een drankje ertegen en niet twee keer vlak na elkaar.
+     * Element Wind (Korokblad) : alleen de reactie, geen schade.
      * false = kon niet (haak niet actief, geen speler) : dan moet de aanroeper het leven zelf schrijven.
      */
     bool ApplyReaction(int damage, int kind, const float attacker[3], int level = -1, int element = 0);

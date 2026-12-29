@@ -90,4 +90,14 @@ namespace coop::minigame_menu_rules {
         return n;
     }
 
+    /* Na "Alleen spelen" moet het menu dicht : B, 120 ms lang, vanaf "from". Eens per ClosePeriodMs opnieuw zolang de bladzijde nog loopt
+       (page : tijd van haar laatste beeld), hooguit CloseLimitMs. */
+    constexpr std::uint64_t ClosePeriodMs = 600, CloseLimitMs = 8000, PageGoneMs = 200;
+    constexpr bool CloseDone(std::uint64_t now, std::uint64_t from, std::uint64_t page) {
+        return now >= from + CloseLimitMs || (now >= from && now >= page + PageGoneMs);
+    }
+    constexpr bool ClosePress(std::uint64_t now, std::uint64_t from, std::uint64_t page) {
+        return now >= from && !CloseDone(now, from, page) && (now - from) % ClosePeriodMs < 120;
+    }
+
 }

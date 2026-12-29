@@ -4,8 +4,8 @@
 #include <iterator>
 
 /*
- * Verhaal van de vier Beesten naast elkaar (wens van de gebruiker, 25-12-2026). Ieder doet zijn eigen stappen (RelicSteps in
- * flags.cpp) ; hier alleen een korte melding als een ander een stap zet. Gewone C++, zodat tools/test_relic_news.cpp het test.
+ * Verhaal van de vier Beesten : een korte melding als een ander een stap zet (wens van de gebruiker, 25-12-2026). De stap zelf wordt
+ * sinds 28-12-2026 ook hier afgevinkt (relic_steps.hpp). Gewone C++, zodat tools/test_relic_news.cpp het test.
  * - Alleen een stap die net gebeurde (FLAG met een speler erbij), nooit uit het geheugen van de server. Elke stap een keer.
  * - Stappen vlak na elkaar : alleen de laatste van dat Beest. Komen er veel tegelijk, dan haalt de server iemands save in : stil.
  * - Hebben wij de stap al, dan is er niets te melden.

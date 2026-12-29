@@ -1239,7 +1239,7 @@ namespace coop::enemy_life {
          * reste meme si son corps change un moment de type (tenu par le magnetisme, fige par Stasis...).
          */
         bool IsPuzzleObject(const coop::game::ActorInfo& info) {
-            if (!coop::config::g_PuzzlePos)
+            if (!coop::config::g_PuzzlePos || coop::puzzle_names::IsLever(info.m_Name))
                 return false;
             if (coop::puzzle_names::IsRaft(info.m_Name))
                 return coop::config::g_RaftSync && IsTrackedLoose(info);

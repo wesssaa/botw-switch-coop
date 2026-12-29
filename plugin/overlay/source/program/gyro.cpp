@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "game.hpp"
 #include "session.hpp"
+#include "tilt.hpp"
 
 #include "lib.hpp"
 #include <lib/log/logger_mgr.hpp>
@@ -41,6 +42,10 @@ namespace coop::gyro {
         constexpr int MaxTracked = 4;
         Tracked s_Tracked[MaxTracked];
 
+        coop::game::PlayerState s_Player;
+        bool s_HavePlayer = false;
+        float s_Terminal = -1.0f;   /* meters tot het dichtstbijzijnde bord, -1 : geen */
+
         std::uint64_t s_Frames = 0;
         int s_Logs = 0;
 
@@ -75,8 +80,17 @@ namespace coop::gyro {
         }
 
         bool OnScan(const coop::game::ActorInfo& info, void*) {
-            if (info.m_Name == nullptr || info.m_HashId == 0 || (std::strcmp(info.m_Name, "DungeonRotateTagGyro") != 0
-                && std::strcmp(info.m_Name, "DungeonRotateTagGyroPutter") != 0))
+            if (info.m_Name == nullptr || info.m_HashId == 0)
+                return false;
+            if (std::strcmp(info.m_Name, coop::tilt::TerminalActor) == 0) {
+                if (s_HavePlayer) {
+                    const float dx = info.m_Pos[0] - s_Player.m_Pos[0], dy = info.m_Pos[1] - s_Player.m_Pos[1], dz = info.m_Pos[2] - s_Player.m_Pos[2];
+                    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    s_Terminal = s_Terminal < 0.0f || d < s_Terminal ? d : s_Terminal;
+                }
+                return false;
+            }
+            if (!coop::tilt::IsPuzzle(info.m_Name))
                 return false;
             Tracked* freeSlot = nullptr;
             for (Tracked& t : s_Tracked) {
@@ -105,7 +119,10 @@ namespace coop::gyro {
         void Scan() {
             for (Tracked& t : s_Tracked)
                 t.m_Seen = false;
-            coop::game::ForEachNamedActor([](const char* name) { return std::strncmp(name, "DungeonRotateTagGyro", 20) == 0; }, OnScan, nullptr);
+            s_HavePlayer = coop::game::ReadPlayer(s_Player);
+            s_Terminal = -1.0f;
+            coop::game::ForEachNamedActor([](const char* name) { return std::strncmp(name, coop::tilt::BoardActor, 20) == 0
+                || std::strcmp(name, coop::tilt::TerminalActor) == 0; }, OnScan, nullptr);
             for (Tracked& t : s_Tracked)
                 if (t.m_Actor != 0 && !t.m_Seen)
                     t = Tracked {};
@@ -139,12 +156,14 @@ namespace coop::gyro {
         if (!coop::game::IsWorldReady()) {
             for (Tracked& t : s_Tracked)
                 t = Tracked {};
+            coop::tilt::OnFrame(-1.0f);
             return;
         }
         if (!coop::config::g_GyroSync || s_Frames % ScanEvery != 1) /* om en om met vuur en fakkels */
             return;
         /* Les adresses suivies ne sont lues que juste apres un releve (meme regle que torches.cpp). */
         Scan();
+        coop::tilt::OnFrame(s_Terminal);
         for (Tracked& t : s_Tracked) {
             if (t.m_Actor == 0)
                 continue;

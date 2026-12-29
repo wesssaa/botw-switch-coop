@@ -3,6 +3,7 @@
 #include "clock.hpp"
 #include "config.hpp"
 #include "cutscene.hpp"
+#include "cutscene_rules.hpp"
 #include "enemy_life.hpp"
 #include "trees.hpp"
 #include "item_share.hpp"
@@ -15,6 +16,7 @@
 #include "net_probe.hpp"
 #include "quest_share.hpp"
 #include "relic_news.hpp"
+#include "relic_steps.hpp"
 #include "saves.hpp"
 #include "session.hpp"
 
@@ -223,48 +225,8 @@ namespace coop::flags {
             { Crc32("Electric_Relic_Activated"), Crc32("Clear_RemainsElectric"), Crc32("Access_AllTerminalElectric") },
         };
 
-        /*
-         * Tussenstappen van het verhaal rond de vier Beesten. Het spel zet daarbij ook vlaggen die niet gedeeld worden
-         * (wie er met je meeloopt, kanonnen, vliegproef, helm) : kreeg de partner alleen de stap, dan stond zijn verhaal half en
-         * kon het vastlopen. Ieder doet dit deel dus zelf ; begin en einde blijven gedeeld. Is het Beest hier bevrijd, dan
-         * komen ze alsnog allemaal tegelijk en klopt het geheel. Bij Ruta haalde Step4 de Sidon van het gevecht weg, terwijl
-         * het gevecht (Step2, BattleTime) en het einde van de regen (RainStop) niet gedeeld worden. m_Beast : plaats in BeastGates.
-         */
-        constexpr BeastFlag RelicSteps[] = {
-            { Crc32("Wind_Relic_BattleFinished"), 0 },
-            { Crc32("Wind_Relic_Dungeon"), 0 },
-            { Crc32("Wind_Relic_ParashawlFinished"), 0 },
-            { Crc32("Wind_Relic_Saki"), 0 },
-            { Crc32("Wind_Relic_Step1"), 0 },
-            { Crc32("Water_Relic_Step1"), 1 },
-            { Crc32("Water_Relic_Step1_1"), 1 },
-            { Crc32("Water_Relic_Step1_2"), 1 },
-            { Crc32("Water_Relic_Step3"), 1 },
-            { Crc32("Water_Relic_Step4"), 1 },
-            { Crc32("Water_Relic_Step5"), 1 },
-            { Crc32("Fire_Relic_BattlePlaying"), 2 },
-            { Crc32("Fire_Relic_Bridge"), 2 },
-            { Crc32("Fire_Relic_Dungeon"), 2 },
-            { Crc32("Fire_Relic_GoDeathMt"), 2 },
-            { Crc32("Fire_Relic_GoGoronCity"), 2 },
-            { Crc32("Fire_Relic_NorthMine"), 2 },
-            { Crc32("Fire_Relic_Storage"), 2 },
-            { Crc32("Electric_Relic_Arrival"), 3 },
-            { Crc32("Electric_Relic_Defeat"), 3 },
-            { Crc32("Electric_Relic_Deliver"), 3 },
-            { Crc32("Electric_Relic_GetBack"), 3 },
-            { Crc32("Electric_Relic_Search"), 3 },
-            { Crc32("Electric_Relic_Strategy"), 3 },
-        };
         constexpr std::uint32_t RelicFinished[] = { Crc32("Wind_Relic_Finished"), Crc32("Water_Relic_Finished"), Crc32("Fire_Relic_Finished"),
             Crc32("Electric_Relic_Finished") };
-
-        int RelicStepBeast(std::uint32_t hash) {
-            for (const auto& s : RelicSteps)
-                if (s.m_Flag == hash)
-                    return s.m_Beast;
-            return -1;
-        }
 
         bool IsTowerTerminal(std::uint32_t hash) {
             for (const auto& link : TerminalLinks)
@@ -730,7 +692,123 @@ namespace coop::flags {
             return BoolIs(bools, BeastGates[beast].m_Clear, 1) || BoolIs(bools, RelicFinished[beast], 1);
         }
 
-        /* Net bevrijd : de tegengehouden tussenstappen nu wel ophalen. Yunobo loopt dan niet meer mee, zoals na het derde kanon. */
+        /* Stappen van de partner die hier nog overgenomen moeten worden (bit per rij van relic_steps::Rows). */
+        std::uint32_t s_RelicWanted = 0;
+        bool s_RelicRefused[std::size(BeastGates)] = {};
+
+        /* IsPlayed-vlaggen die wij zelf zetten omdat een stap van de partner dat meebrengt : het filmpje is hier dus nog niet gezien. */
+        std::uint32_t s_MarkedFilms[24] = {};
+        int s_MarkedNext = 0;
+
+        /* Vlag zetten zonder dat hij als « hier veranderd » naar de partner gaat. Vlaggen die het spel niet bewaart hebben geen plek in
+           de save (SetLocalState). Bestaat hij niet, dan is er niets te doen. */
+        bool PutFlag(const PtrArray& bools, std::uint32_t hash, bool value) {
+            std::uintptr_t flag = 0;
+            const int index = FindByHash(bools, hash, flag);
+            if (index < 0 || BoolIs(bools, hash, value ? 1 : 0))
+                return true;
+            if (HasSaveProxy(Param_BoolFlags, index, flag) ? !SetSavedBoolValue(index, flag, value) : !SetLocalState(hash, value))
+                return false;
+            s_LastBool[index] = value ? 1 : 0;
+            return true;
+        }
+
+        constexpr std::uint32_t BeastLocations[] = { Crc32("Location_RemainsWind"), Crc32("Location_RemainsWater"),
+            Crc32("Location_RemainsFire"), Crc32("Location_RemainsElectric") };
+        constexpr const char* BeastNames[] = { "Vah Medoh", "Vah Ruta", "Vah Rudania", "Vah Naboris" };
+
+        /*
+         * Verhaalstappen van de partner hier ook afvinken (relic_steps.hpp), op een rustig moment en niet midden in een eigen tocht.
+         * Is het Beest al bevrijd, dan halen we alles wat nog mist in een keer in : ook de brug, de regen en de kanonnen kloppen dan.
+         */
+        void ApplyRelicSteps(const PtrArray& bools, bool quiet) {
+            static const char* s_Waiting[std::size(BeastGates)] = {};
+            static std::uint64_t s_Next = 0;
+            const auto now = coop::clock::NowMs();
+            if (!quiet || now < s_Next)
+                return;
+            s_Next = now + 1000;
+            const auto is = [&](std::uint32_t hash, bool value) { return BoolIs(bools, hash, value ? 1 : 0); };
+            for (int b = 0; b < static_cast<int>(std::size(BeastGates)); b++) {
+                const bool whole = RelicWhole(bools, b) && !s_RelicRefused[b];
+                const std::uint32_t wanted = whole ? s_RelicWanted | 1u << relic_steps::LastRow(b) : s_RelicWanted;
+                const int target = relic_steps::Target(wanted, b, is);
+                if (target < 0 || !is(BeastGates[b].m_Quest, true)) { /* het begin van de quest komt langs de gewone weg */
+                    s_Waiting[b] = nullptr;
+                    continue;
+                }
+                const auto& row = relic_steps::Rows[target];
+                const relic_steps::Go go = relic_steps::MayApply(target, is);
+                if (go == relic_steps::Go::Wait) {
+                    if (s_Waiting[b] == nullptr)
+                        Logging.Log("[botw-coop] quest : %s, stap %08x van de partner wacht (hier loopt zelf een tocht of gevecht)", BeastNames[b], row.m_Step);
+                    s_Waiting[b] = BeastNames[b];
+                    continue;
+                }
+                s_Waiting[b] = nullptr;
+                int steps = 0, extra = 0, refused = 0;
+                relic_steps::Apply(target, is, [&](std::uint32_t hash, bool value, bool step) {
+                    if (!PutFlag(bools, hash, value)) {
+                        refused++;
+                        Logging.Log("[botw-coop] quest : vlag %08x -> %d GEWEIGERD door het spel", hash, value ? 1 : 0);
+                        return;
+                    }
+                    (step ? steps : extra)++;
+                    if (step) {
+                        coop::quest_share::OnRemoteStep(hash);
+                        Logging.Log("[botw-coop] quest : stap %08x van de partner hier ook gezet", hash);
+                    } else if (value) {
+                        s_MarkedFilms[s_MarkedNext++ % std::size(s_MarkedFilms)] = hash;
+                    }
+                });
+                if (go == relic_steps::Go::EndEscort)
+                    for (const std::uint32_t hash : relic_steps::EscortEnds)
+                        PutFlag(bools, hash, false);
+                std::int32_t location = 0;
+                if (row.m_Location && !whole && ReadSavedS32(BeastLocations[b], location) && location == 0)
+                    WriteSavedS32(BeastLocations[b], 0, 1);
+                Logging.Log("[botw-coop] quest : %s samen afgevinkt tot stap %08x (%d stappen, %d vlaggen erbij, %d geweigerd%s)", BeastNames[b],
+                    row.m_Step, steps, extra, refused, go == relic_steps::Go::EndEscort ? ", eigen tocht met Yunobo klaar" : "");
+                if (s_RelicRefused[b] = refused != 0; refused != 0) /* niet blijven proberen : de server stuurt ze na het laden weer */
+                    for (int i = 0; i < relic_steps::RowCount; i++)
+                        if (relic_steps::Rows[i].m_Beast == b)
+                            s_RelicWanted &= ~(1u << i);
+                if (steps != 0 && !whole) {
+                    char text[64];
+                    std::snprintf(text, sizeof(text), coop::config::Tr("Ook bij jou afgevinkt: %s", "Ticked off for you too: %s"), BeastNames[b]);
+                    coop::notify::Post(text);
+                }
+            }
+        }
+
+        /* Bevrijd door de partner, maar het filmpje waarin het Beest gaat zitten speelde hier nooit (te laat gekomen, of het kon niet) : dan
+           staat er niets op zijn plek. Na SitWaitMs rustig buiten zetten we die vlag zelf ; het eigen filmpje van het spel is dan allang geweest. */
+        constexpr std::uint64_t SitWaitMs = 300000;
+        void SeatFreedBeasts(const PtrArray& bools, const char* stage, std::uint64_t now) {
+            static std::uint64_t s_Since[std::size(coop::cutscene::LateFilms)] = {}, s_Next = 0;
+            if (now < s_Next)
+                return;
+            s_Next = now + 1000;
+            for (std::size_t i = 0; i < std::size(coop::cutscene::LateFilms); i++) {
+                const auto& film = coop::cutscene::LateFilms[i];
+                char name[64];
+                std::snprintf(name, sizeof(name), "IsPlayed_%s", film.m_Event.data());
+                if (film.m_Clear.empty() || std::strcmp(stage, "MainField") != 0 || !BoolIs(bools, Crc32(film.m_Clear.data()), 1)
+                    || !BoolIs(bools, Crc32(name), 0)) {
+                    s_Since[i] = 0;
+                    continue;
+                }
+                if (s_Since[i] == 0)
+                    s_Since[i] = now;
+                if (now - s_Since[i] < SitWaitMs || coop::cutscene::IsPending(film.m_Event.data()))
+                    continue;
+                s_Since[i] = 0;
+                Logging.Log("[botw-coop] quest : %s speelde hier nooit, het bevrijde Beest gaat toch op zijn plek zitten : %s", film.m_Event.data(),
+                    PutFlag(bools, Crc32(name), true) ? "goed" : "GEWEIGERD");
+            }
+        }
+
+        /* Net bevrijd : de stappen die nog misten nu ook ophalen. Yunobo loopt dan niet meer mee, zoals na het derde kanon. */
         void ReleaseRelicSteps(const PtrArray& bools) {
             static int s_Whole[std::size(BeastGates)] = { -1, -1, -1, -1 };
             for (int b = 0; b < static_cast<int>(std::size(BeastGates)); b++) {
@@ -747,6 +825,18 @@ namespace coop::flags {
             }
             /* Ruta door de partner bevrijd : ook de twee vlaggen van het gevecht die niet gedeeld worden. Anders blijft het
                hier altijd regenen en staat Sidon er dubbel. */
+            /* Rudania door de partner bevrijd : de Eldin-brug zakt in Demo346_3, met Fire_Relic_Bridge (gedeeld) en deze vlag
+               (niet gedeeld). Zonder die vlag bleef de brug hier omhoog staan. */
+            static bool s_BridgeRefused = false;
+            constexpr std::uint32_t BridgeDown = Crc32("Fire_Relic_DeathBridgeONOFF");
+            if (!s_BridgeRefused && BoolIs(bools, BeastGates[2].m_Clear, 1) && BoolIs(bools, Crc32("Fire_Relic_Bridge"), 1)
+                && BoolIs(bools, BridgeDown, 0)) {
+                std::uintptr_t flag = 0;
+                const int index = FindByHash(bools, BridgeDown, flag);
+                const bool ok = index >= 0 && SetSavedBoolValue(index, flag);
+                s_BridgeRefused = !ok;
+                Logging.Log("[botw-coop] quest : Rudania is bevrijd, de Eldin-brug %s", ok ? "gaat ook hier omlaag" : "GEWEIGERD door het spel");
+            }
             static bool s_RainRefused = false;
             if (!s_RainRefused && BoolIs(bools, BeastGates[1].m_Clear, 1) && BoolIs(bools, Crc32("Water_Relic_Step4"), 1)) {
                 for (const auto hash : { Crc32("Water_Relic_Step2"), Crc32("Water_Relic_RainStop") }) {
@@ -1151,12 +1241,8 @@ namespace coop::flags {
                 const auto name = coop::net_probe::ShortName(line.m_From, relic_news::NameChars);
                 std::snprintf(text, sizeof(text), "%s %s", name.c, coop::config::Tr(line.m_Step->m_Nl, line.m_Step->m_En));
                 coop::notify::Post(text);
-                if (line.m_Ahead) {
-                    std::snprintf(text, sizeof(text), "%s %s", name.c, coop::config::Tr("is verder in dit verhaal", "is further in this story"));
-                    coop::notify::Post(text);
-                }
                 Logging.Log("[botw-coop] quest : speler %d deed verhaalstap %s%s", line.m_From, line.m_Step->m_Name,
-                    line.m_Ahead ? ", wij lopen achter" : "");
+                    line.m_Ahead ? ", wij liepen achter" : "");
             }
         }
 
@@ -1941,6 +2027,20 @@ namespace coop::flags {
         return (value ? 1 : 0) | (props << 8);
     }
 
+    bool WasMarkedForPartner(std::uint32_t hash) {
+        return std::find(std::begin(s_MarkedFilms), std::end(s_MarkedFilms), hash) != std::end(s_MarkedFilms);
+    }
+
+    bool MarkFilmSeen(const char* film) {
+        PtrArray bools {};
+        if (s_Param == 0 || !s_LayoutKnown || !Read(s_Param + Param_BoolFlags, bools) || bools.m_Num <= 0 || bools.m_Num > MaxBools
+            || !coop::game::CanReadMemory(bools.m_Buffer, 8ull * bools.m_Num) || coop::saves::SaveBusy())
+            return false;
+        char name[64];
+        std::snprintf(name, sizeof(name), "IsPlayed_%s", film);
+        return PutFlag(bools, Crc32(name), true);
+    }
+
     bool SetLocalState(std::uint32_t hash, bool value) {
         if (s_Param == 0 || !s_LayoutKnown)
             return false;
@@ -2133,6 +2233,8 @@ namespace coop::flags {
                 std::memset(s_Toggles, 0, sizeof(s_Toggles));
             s_ResyncCursor = -1;
             s_QuestWaitCount = 0;
+            s_RelicWanted = 0; /* na het laden stuurt de server alles opnieuw */
+            std::fill(std::begin(s_RelicRefused), std::end(s_RelicRefused), false);
             s_RewardWaitCount = 0;
             s_WaitFull = false;
         }
@@ -2333,6 +2435,27 @@ namespace coop::flags {
                 SyncFountains(bools, questQuiet);
                 if (questQuiet)
                     PostRelicNews(quietNow);
+#ifdef COOP_TEST_KIT
+                /* Proef : zet het verhaal van de vier Beesten in deze testwereld terug, zodat te zien is wat er van de partner overgenomen wordt. */
+                static bool s_TestWas = false;
+                if (const bool test = g_TestRelicOpen.load(std::memory_order_relaxed); test != s_TestWas) {
+                    s_TestWas = test;
+                    s_RelicWanted = 0;
+                    if (test) {
+                        for (const auto& row : relic_steps::Rows) {
+                            for (const auto& p : row.m_Puts)
+                                if (p.m_Hash != 0 && p.m_Value)
+                                    PutFlag(bools, p.m_Hash, false);
+                            PutFlag(bools, row.m_Step, false);
+                        }
+                    }
+                }
+#endif
+                if (stageNow.m_Revision != 0) {
+                    ApplyRelicSteps(bools, rewardQuiet);
+                    if (rewardQuiet)
+                        SeatFreedBeasts(bools, stageNow.m_Key, quietNow);
+                }
                 if (rewardQuiet) {
                     PostRewards();
                     SyncKorokNumber();
@@ -2398,17 +2521,14 @@ namespace coop::flags {
                         Logging.Log("[botw-coop] vlag ontvangen : queststap %08x in de wacht gezet (geen zweefdoek)", in.m_Hash);
                     continue;
                 }
-#ifdef COOP_TEST_KIT
-                const bool relicTest = g_TestRelicOpen.load(std::memory_order_relaxed); /* in de testwereld staan ze al op 1 */
-#else
-                constexpr bool relicTest = false;
-#endif
-                if (const int beast = quest && (cur == 0 || relicTest) ? RelicStepBeast(in.m_Hash) : -1; beast >= 0 && !RelicWhole(bools, beast)) {
-                    static coop::log_budget::Budget s_RelicLogs { 40 };
-                    if (s_RelicLogs.Allow())
-                        Logging.Log("[botw-coop] quest : tussenstap %08x van de partner niet overgenomen, dit deel doet ieder zelf", in.m_Hash);
-                    continue; /* ReleaseRelicSteps haalt ze op zodra dit Beest hier bevrijd is */
+                /* Tussenstap van een Beest : samen met de vlaggen die erbij horen (ApplyRelicSteps), nooit los. */
+                if (const int row = quest ? relic_steps::RowOf(in.m_Hash) : -1; row >= 0) {
+                    if (cur == 0)
+                        s_RelicWanted |= 1u << row;
+                    continue;
                 }
+                if (quest && cur == 0 && relic_steps::IsAlone(in.m_Hash) && !RelicWhole(bools, 1))
+                    continue;
                 if ((quest || IsFountain(in.m_Hash)) && cur == 0 && !questQuiet) {
                     Hold(s_QuestWait, s_QuestWaitCount, in.m_Hash);
                     continue;
@@ -2559,6 +2679,8 @@ namespace coop::flags {
                     coop::quest_share::OnLocalStep(hash);
                     Logging.Log("[botw-coop] quest : stap %08x hier gezet, ook voor de partner", hash);
                 }
+                if (s_LastBool[i] == 0 && value == 1)
+                    coop::cutscene::OnFlagSet(hash);
                 if (share) {
                     if (coop::config::g_ShareRewards && coop::config::SyncFlagGroup(hash) == GroupKorok)
                         s_DoneHere[DoneKorok]++;

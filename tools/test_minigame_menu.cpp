@@ -68,4 +68,9 @@ constexpr bool Wide() {
 }
 static_assert(Wide());
 
+/* Menu sluiten : 120 ms B, elke 600 ms opnieuw zolang de bladzijde loopt ; niet te vroeg, niet als hij weg is, en niet eeuwig. */
+static_assert(!ClosePress(999, 1000, 990) && ClosePress(1000, 1000, 990) && ClosePress(1119, 1000, 1100) && !ClosePress(1120, 1000, 1100));
+static_assert(ClosePress(1650, 1000, 1640) && !ClosePress(1650, 1000, 1400) && !ClosePress(9000, 1000, 8990));
+static_assert(CloseDone(1300, 1000, 1100) && !CloseDone(1299, 1000, 1100) && !CloseDone(900, 1000, 100) && CloseDone(9000, 1000, 9000));
+
 int main() {}

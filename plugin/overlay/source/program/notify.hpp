@@ -25,6 +25,7 @@ namespace coop::notify {
        CookData::m_Effect van een gerecht, dan staat ook "(kracht)" of "Mighty" erbij. Kent het spel hem niet, dan de
        namenlijst en anders een algemeen woord ; nooit de interne naam. Fil du jeu. Blijft 32 namen lang geldig. */
     const char* ItemName(const char* actor, int effect = -1);
+    bool OtherLanguage();
 
     /* Speldraad : het gewone tekstvenster van het spel met eigen tekst (minigame_signs), buiten een gebeurtenis om ; het gaat na A
        vanzelf dicht. `text` moet blijven bestaan tot het venster dicht is. false : kan nu niet. */

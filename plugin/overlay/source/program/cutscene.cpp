@@ -137,6 +137,7 @@ namespace coop::cutscene {
          *    et le rejeu attend 1,5 s pour laisser le jeu local la demander de lui-meme.
          * Durees choisies, pas mesurees.
          */
+        constexpr std::uint64_t LateWindowMs = 600000; /* zo lang geleden kan een filmpje begonnen zijn dat nu pas zijn vlag zet */
         constexpr std::uint64_t SettleMs = 30000, RecentMs = 120000, ReplayDelayMs = 1500;
         struct Recent {
             char m_Event[48];
@@ -192,7 +193,7 @@ namespace coop::cutscene {
             std::uint64_t m_Ms = 0; /* begin, daarna einde van het filmpje */
         };
         GoBack s_GoBack;
-        constexpr std::uint64_t EventStartMs = 10000, EventEndMs = 2000;
+        constexpr std::uint64_t EventStartMs = 10000, EventEndMs = 2000, NextFilmMs = 30000;
 
         void StartGoBack(const Pending& p, std::uint64_t now) {
             if (!p.m_HaveFrom)
@@ -218,9 +219,9 @@ namespace coop::cutscene {
             }
             if (now - s_GoBack.m_Ms < (s_GoBack.m_Seen ? EventEndMs : EventStartMs))
                 return;
-            /* Staat er nog een filmpje klaar, dan daarna pas terug. */
+            /* Staat er nog een filmpje klaar, dan daarna pas terug ; niet als dat zelf nog lang moet wachten. */
             for (const Pending& p : s_Pending)
-                if (p.m_DueMs != 0)
+                if (p.m_DueMs != 0 && now - s_GoBack.m_Ms < NextFilmMs)
                     return;
             s_GoBack.m_Active = false;
             coop::warp::RequestReturn(s_GoBack.m_Pos);
@@ -231,11 +232,18 @@ namespace coop::cutscene {
             return v < 0 ? -1 : v & 1;
         }
 
+        /* Kan een filmpje hier niet spelen, terwijl de wereld zonder zijn vlag niet klopt : dan toch die vlag. */
+        void SkipFilm(const char* event) {
+            if (const LateFilm* film = FindLateFilm(event); film != nullptr && film->m_World)
+                Logging.Log("[botw-coop] cutscene : %s speelt hier niet, de wereld krijgt het gevolg wel : %s", event,
+                    coop::flags::MarkFilmSeen(event) ? "goed" : "GEWEIGERD");
+        }
+
         /* Het spel zet IsPlayed_<gebeurtenis> aan het einde ervan (gemeten 24-12-2026) ; die vlaggen worden niet gedeeld. */
         bool SeenHere(const char* event) {
             char name[64];
             std::snprintf(name, sizeof(name), "IsPlayed_%s", event);
-            return Flag(name) == 1;
+            return Flag(name) == 1 && !coop::flags::WasMarkedForPartner(coop::flags::Crc32(name));
         }
 
         /* entry : ClearRemainsWind, ...Water, ...Fire, ...Electric. */
@@ -265,11 +273,13 @@ namespace coop::cutscene {
         }
 
         /* Zonder zweefdoek blijft Link op het Grote Plateau, ook voor een filmpje. */
-        bool MayTravel() {
+        bool MayTravel(const float* spot) {
             char stage[64];
             const int glider = coop::flags::Query(coop::flags::Crc32("IsGet_PlayerStole2"));
             if ((glider >= 0 && (glider & 1) != 0) || !coop::game::ReadStageKey(stage) || std::strcmp(stage, "MainField") != 0)
                 return true;
+            if (spot != nullptr)
+                return OnGreatPlateau(spot[0], spot[1], spot[2]);
             coop::session::Sample prev, last;
             std::uint64_t updates = 0;
             return coop::session::g_Remote.Snapshot(prev, last, updates)
@@ -413,6 +423,16 @@ namespace coop::cutscene {
             return static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz));
         }
 
+        /* Hoe ver staat de partner van deze plek ; -1 : niet te zien. */
+        float PartnerFrom(const float (&spot)[3]) {
+            coop::session::Sample prev, last;
+            std::uint64_t updates = 0;
+            if (!coop::session::g_Remote.Snapshot(prev, last, updates))
+                return -1.0f;
+            const float dx = last.m_Mtx[3] - spot[0], dy = last.m_Mtx[7] - spot[1], dz = last.m_Mtx[11] - spot[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
         int SpotDistance(const float (&spot)[3]) {
             coop::game::PlayerState st;
             if (!coop::game::ReadPlayer(st))
@@ -451,6 +471,35 @@ namespace coop::cutscene {
 
     bool PlayedLocallySinceMs(const char* event, std::uint64_t sinceMs) {
         return PlayedLocallySince(event, sinceMs);
+    }
+
+    bool IsPending(const char* event) {
+        for (const Pending& p : s_Pending)
+            if (p.m_DueMs != 0 && std::strcmp(p.m_Demo.m_Event, event) == 0)
+                return true;
+        return false;
+    }
+
+    void OnFlagSet(std::uint32_t hash) {
+        for (const LateFilm& film : LateFilms) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "IsPlayed_%s", film.m_Event.data());
+            if (coop::flags::Crc32(name) != hash)
+                continue;
+            const auto now = coop::clock::NowMs();
+            if (!coop::config::g_Cutscene || PlayedLocallySince(film.m_Event.data(), now > LateWindowMs ? now - LateWindowMs : 0))
+                return; /* al gemeld toen het begon, of het was een herhaling van de partner */
+            RememberLocal(film.m_Event.data());
+            Demo d;
+            film.m_Event.copy(d.m_Event, sizeof(d.m_Event) - 1);
+            film.m_Event.copy(d.m_Entry, sizeof(d.m_Entry) - 1);
+            d.m_Ms = now;
+            while (s_PushLock.test_and_set(std::memory_order_acquire)) { }
+            const bool pushed = g_Outgoing.Push(d);
+            s_PushLock.clear(std::memory_order_release);
+            Logging.Log("[botw-coop] cutscene : %s hier net gezien, %s", d.m_Event, pushed ? "gemeld aan de partner" : "niet gemeld (wachtrij vol)");
+            return;
+        }
     }
 
     void NoteWorldChange(bool byPartner) {
@@ -534,6 +583,12 @@ namespace coop::cutscene {
                 Logging.Log("[botw-coop] cutscene van J%d : %s hier al gespeeld, geen herhaling", in.m_From, in.m_Event);
                 continue;
             }
+            /* Deze filmpjes horen allemaal buiten ; in een heiligdom gestart bleef Link in een zwart beeld onder de kaart hangen (test 28-12-2026). */
+            if (char stage[64] = {}; FindLateFilm(in.m_Event) != nullptr && in.m_From == coop::session::g_Remote.Id()
+                && coop::session::g_Remote.RemoteStage(stage) && std::strcmp(stage, "MainField") != 0) {
+                Logging.Log("[botw-coop] cutscene van J%d : %s genegeerd (de partner is niet buiten)", in.m_From, in.m_Event);
+                continue;
+            }
             for (Pending& p : s_Pending)
                 if (p.m_DueMs == 0) {
                     p.m_Demo = in;
@@ -541,7 +596,7 @@ namespace coop::cutscene {
                     p.m_WaitUntilMs = now + QuietWaitMs;
                     if (!coop::session::g_Remote.RemoteStage(p.m_Stage))
                         p.m_Stage[0] = '\0';
-                    p.m_HaveSpot = std::strcmp(p.m_Stage, "MainField") == 0 && coop::warp::PartnerGround(p.m_Spot);
+                    p.m_HaveSpot = in.m_From == coop::session::g_Remote.Id() && std::strcmp(p.m_Stage, "MainField") == 0 && coop::warp::PartnerGround(p.m_Spot);
                     break;
                 }
         }
@@ -568,12 +623,14 @@ namespace coop::cutscene {
                 && std::strcmp(here, p.m_Stage) == 0 && coop::session::g_Remote.RemoteStage(there) && std::strcmp(there, p.m_Stage) == 0)
                 p.m_Demo.m_Scope = coop::session::g_Remote.ScopeInStage(coop::game::ReadLoadedStage());
             const bool moving = coop::warp::IsBusy();
-            /* Hij ging ondertussen een Divine Beast of schrijn in : dan spelen wij het op de plek waar hij toen stond. */
-            const bool left = p.m_HaveSpot && ready && p.m_Demo.m_From == coop::session::g_Remote.Id()
-                && coop::session::g_Remote.RemoteStage(there) && std::strcmp(there, p.m_Stage) != 0;
+            /* Hij ging ondertussen een Divine Beast of schrijn in, is weg of is niet meer onze maat (3 of 4 spelers) : dan spelen wij het op
+               de plek waar hij toen stond. */
+            const bool mate = p.m_Demo.m_From == coop::session::g_Remote.Id();
+            const bool left = p.m_HaveSpot && ready && (!mate || !coop::session::g_Remote.RemoteStage(there)
+                || std::strcmp(there, p.m_Stage) != 0 || PartnerFrom(p.m_Spot) > SpotRangeM); /* of hij liep er zelf al ver vandaan */
             const bool atSpot = left && coop::game::ReadStageKey(here) && std::strcmp(here, p.m_Stage) == 0;
             if (!(joining && moving) && !PlayedLocallySince(p.m_Demo.m_Event, queuedMs)
-                && p.m_Demo.m_From == coop::session::g_Remote.Id()) {
+                && (mate || left)) {
                 const bool elsewhere = p.m_Demo.m_Scope.m_PeerTrack == 0 && p.m_Stage[0] != '\0'
                     && coop::session::g_Remote.RemoteStage(there) && std::strcmp(there, p.m_Stage) == 0;
                 const char* why = WhyNotNow(ready);
@@ -588,6 +645,7 @@ namespace coop::cutscene {
                         coop::net_probe::Name(p.m_Demo.m_From).c);
                     coop::notify::Post(msg, coop::notify::TagExtra);
                     s_Announced++;
+                    SkipFilm(p.m_Demo.m_Event);
                     StartGoBack(p, now);
                     p = Pending {};
                     continue;
@@ -616,7 +674,7 @@ namespace coop::cutscene {
                                      : coop::session::SpatialScope {};
             const bool canReplay = atSpot || (d.m_From == coop::session::g_Remote.Id()
                 && CanReplayForVisit(d.m_Scope.Matches(scope), d.m_Scope.m_PeerTrack, scope.m_PeerTrack, joining));
-            if (d.m_From != coop::session::g_Remote.Id() ||
+            if ((!mate && !atSpot) ||
                 (ready && d.m_Scope.m_PeerTrack != 0 && !canReplay && (!joining || !coop::warp::IsBusy()))) {
                 Logging.Log("[botw-coop] cutscene van J%d : %s vervalt (de partner is weg of in een andere kaart)", d.m_From, d.m_Event);
                 if (coop::players::Info who; d.m_From != coop::session::g_Remote.Id() && coop::players::Many()
@@ -625,6 +683,7 @@ namespace coop::cutscene {
                     std::snprintf(told, sizeof(told), Tr("%s kijkt een filmpje", "%s is watching a cutscene"), coop::net_probe::Name(d.m_From).c);
                     coop::notify::Post(told, coop::notify::TagExtra);
                 }
+                SkipFilm(d.m_Event);
                 StartGoBack(p, now);
                 p = Pending {};
                 continue;
@@ -639,7 +698,7 @@ namespace coop::cutscene {
              * Sans pose dans la carte locale, seul le bandeau est affiche. Un voyage
              * deja lance peut cependant rendre la pose indisponible pendant le chargement.
              */
-            const bool mayTravel = joining || near || MayTravel();
+            const bool mayTravel = joining || near || MayTravel(atSpot ? p.m_Spot : nullptr);
             if (!mayTravel)
                 Logging.Log("[botw-coop] cutscene van J%d : %s, partner buiten het Grote Plateau en wij zonder zweefdoek", d.m_From, d.m_Event);
             if (!near && mayTravel && coop::config::g_CutsceneTeleport && (joining || (!localEvent && dist >= 0))) {
@@ -688,6 +747,10 @@ namespace coop::cutscene {
             p = Pending {};
             if (near && !localEvent) {
                 const bool ok = PlayLocally(d.m_Event, d.m_Entry, true);
+                if (ok)
+                    RememberLocal(d.m_Event); /* van een derde speler niet nog een keer, en zijn IsPlayed-vlag is geen nieuws */
+                else
+                    SkipFilm(d.m_Event);
                 s_Played++;
                 Logging.Log("[botw-coop] cutscene van J%d : %s / %s hier herhaald (partner op %d m) -> %s, nr.%u", d.m_From, d.m_Event,
                     d.m_Entry, dist, ok ? "geaccepteerd" : "geweigerd", s_Played);
@@ -697,6 +760,7 @@ namespace coop::cutscene {
                 }
             } else {
                 s_Announced++;
+                SkipFilm(d.m_Event);
                 Logging.Log("[botw-coop] cutscene van J%d : %s / %s, partner op %d m : alleen banner%s, nr.%u",
                     d.m_From, d.m_Event, d.m_Entry, dist, localEvent ? " (eigen gebeurtenis bezig)" : "", s_Announced);
                 std::snprintf(msg, sizeof(msg), Tr("%s kijkt een filmpje", "%s is watching a cutscene"), coop::net_probe::Name(d.m_From).c);

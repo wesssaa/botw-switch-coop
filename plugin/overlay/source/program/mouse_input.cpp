@@ -12,6 +12,7 @@
 #include "notify.hpp"
 #include "rune_share.hpp"
 #include "seqvalue.hpp"
+#include "tilt.hpp"
 #include "vehicle.hpp"
 
 #include "lib.hpp"
@@ -307,11 +308,12 @@ namespace coop::mouse_input {
 
         /*
          * Kantelpuzzel : zolang Link het bord vasthoudt vraagt DungeonRotateGyro::calc_ (0x634490) elk beeld de stand van de
-         * controller. Met de muis krijgt hij de onze. Snelheid, vloeiend volgen en de botsingen blijven van het spel, en de partner
-         * krijgt de stand van het blad gewoon via gyro.cpp.
+         * controller. Met de muis krijgt hij de onze, en de linkerstick (tilt.cpp) komt er bovenop. Snelheid, vloeiend volgen en de
+         * botsingen blijven van het spel, en de partner krijgt de stand van het blad gewoon via gyro.cpp. Zonder sensor staan er bij
+         * het spel alleen nullen : dan komt de hele stand van ons, ook recht, anders klapt het blad om.
          */
         constexpr std::uintptr_t SensorSite = 0x6344ec, Sensor = 0xcf6e5c;
-        constexpr std::uint16_t Action_Actor = 0x08, Action_Grip = 0x98, Action_Link = 0xbc, Actor_Matrix = 0x3d0, Sensor_Matrix = 0x38;
+        constexpr std::uint16_t Action_Actor = 0x08, Action_Grip = 0x98, Action_Link = 0xbc, Action_Board = 0x74, Actor_Matrix = 0x3d0, Sensor_Matrix = 0x38;
         constexpr std::uint64_t LeanMs = 250;   /* zo lang na de laatste vraag is de muis nog van het blad */
 
         std::atomic<std::int32_t> s_LeanRight { 0 }, s_LeanForward { 0 }, s_LeanSpin { 0 };   /* in 1/100000 graad */
@@ -326,19 +328,21 @@ namespace coop::mouse_input {
         void* OnSensor(std::uintptr_t action) {
             using namespace coop::mouse;
             void* const real = reinterpret_cast<void* (*)()>(s_Base + Sensor)();
-            if (!s_Mouse.load(std::memory_order_relaxed)) {
-                s_LeanUntil.store(0, std::memory_order_relaxed);
-                return real;
-            }
+            const bool mouse = s_Mouse.load(std::memory_order_relaxed);
             const std::uint64_t now = coop::clock::NowMs();
             const bool fresh = now >= s_LeanUntil.load(std::memory_order_relaxed) || action != s_LeanAction;
-            if (fresh) {   /* net vastgepakt : het blad begint recht, zoals met een controller */
+            const auto actor = *reinterpret_cast<const std::uintptr_t*>(action + Action_Actor);
+            static auto s_Kind = coop::tilt::Kind::Board;
+            if (fresh)
+                s_Kind = coop::tilt::KindOf(coop::game::GetActorName(actor));
+            if (fresh || !mouse) {   /* net vastgepakt : het blad begint recht, zoals met een controller */
                 s_LeanAction = action;
                 s_LeanRight.store(0, std::memory_order_relaxed);
                 s_LeanForward.store(0, std::memory_order_relaxed);
                 s_LeanSpin.store(0, std::memory_order_relaxed);
             }
             s_LeanUntil.store(now + LeanMs, std::memory_order_relaxed);
+            const Lean stick = coop::tilt::HeldStick(now, fresh, s_Kind);
             static float s_X = 0.0f, s_Z = 0.0f;
             if (float x = 0.0f, z = 0.0f; coop::game::ReadCameraHeading(x, z)) {
                 s_X = x;
@@ -348,29 +352,42 @@ namespace coop::mouse_input {
                 s_Z = At(action, Action_Link + 32);
             }
             Matrix board, link, grip;
-            const auto actor = *reinterpret_cast<const std::uintptr_t*>(action + Action_Actor);
             for (std::uint16_t i = 0; i < 9; i++) {
                 board.m[i] = At(actor, static_cast<std::uint16_t>(Actor_Matrix + i / 3 * 16 + i % 3 * 4));
                 link.m[i] = At(action, static_cast<std::uint16_t>(Action_Link + i * 4));
                 grip.m[i] = At(action, static_cast<std::uint16_t>(Action_Grip + i * 4));
             }
-            const Lean lean { static_cast<float>(s_LeanRight.load(std::memory_order_relaxed)) / Units,
-                static_cast<float>(s_LeanForward.load(std::memory_order_relaxed)) / Units, static_cast<float>(s_LeanSpin.load(std::memory_order_relaxed)) / Units };
-            const Matrix sensor = SensorFor(lean, s_X, s_Z, board, link, grip);
+            Matrix measured;
+            for (std::uint16_t i = 0; real != nullptr && i < 9; i++)
+                measured.m[i] = At(reinterpret_cast<std::uintptr_t>(real), static_cast<std::uint16_t>(Sensor_Matrix + i * 4));
+            const auto watch = coop::tilt::Sensor(now);
+            const bool senses = real != nullptr && watch != coop::tilt::SensorWatch::State::Missing && coop::tilt::IsRotation(measured);
+            if (!coop::tilt::IsRotation(grip)) {   /* bij het vastpakken stonden er alleen nullen ; het spel vergelijkt hier straks mee */
+                grip = senses ? measured : Matrix {};
+                for (std::uint16_t i = 0; i < 9; i++)
+                    *reinterpret_cast<float*>(action + Action_Grip + i * 4) = grip.m[i];
+            }
+            const Lean lean = coop::tilt::Toward({ stick.m_Right + static_cast<float>(s_LeanRight.load(std::memory_order_relaxed)) / Units,
+                stick.m_Forward + static_cast<float>(s_LeanForward.load(std::memory_order_relaxed)) / Units, static_cast<float>(s_LeanSpin.load(std::memory_order_relaxed)) / Units }, s_Kind);
+            static int s_Logs = 0;
+            static std::uint64_t s_LogMs = 0;
+            if ((fresh || now - s_LogMs > 1000) && s_Logs < 300) {
+                s_Logs++;
+                s_LogMs = now;
+                const float up = Clamp(At(action, Action_Board + 16), -1.0f, 1.0f);
+                Logging.Log("[botw-coop] kantelen : %s%s (gevraagd %.1f opzij, %.1f naar voren, %.1f rond ; staat nu %.1f graden scheef ; sensor %s%s)",
+                    coop::tilt::Names[static_cast<int>(s_Kind)], fresh ? " net vastgepakt" : "", static_cast<double>(lean.m_Right), static_cast<double>(lean.m_Forward),
+                    static_cast<double>(lean.m_Spin), static_cast<double>(std::acos(up) * 57.29578f), senses ? "doet mee" : "ontbreekt", mouse ? ", muis" : "");
+            }
+            if (!mouse && senses && coop::tilt::Still(lean))
+                return real;   /* een echte sensor en niemand aan de stick : precies het spel zelf */
+            const Matrix sensor = coop::tilt::SensorWith(lean, s_X, s_Z, board, link, grip, mouse || !senses ? grip : measured);
             for (const float v : sensor.m)
                 if (!std::isfinite(v))
                     return real;
             /* Het spel leest hier alleen de negen getallen uit, meteen hierna. */
             alignas(16) static std::uint8_t s_Sensor[0xa0] = {};
             std::memcpy(s_Sensor + Sensor_Matrix, sensor.m, sizeof(sensor.m));
-            static int s_Logs = 0;
-            static std::uint64_t s_LogMs = 0;
-            if ((fresh || now - s_LogMs > 2000) && s_Logs < 60) {
-                s_Logs++;
-                s_LogMs = now;
-                Logging.Log("[botw-coop] muis : kantelt het blad%s (%.1f opzij, %.1f naar voren, %.1f rond)", fresh ? ", net vastgepakt" : "",
-                    static_cast<double>(lean.m_Right), static_cast<double>(lean.m_Forward), static_cast<double>(lean.m_Spin));
-            }
             return s_Sensor;
         }
 
@@ -438,12 +455,12 @@ namespace coop::mouse_input {
             const auto distance = static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&coop_mouse_sensor)) - static_cast<std::int64_t>(s_Base + SensorSite);
             if (*reinterpret_cast<const std::uint32_t*>(s_Base + SensorSite) != BranchLink(static_cast<std::int64_t>(Sensor) - static_cast<std::int64_t>(SensorSite))
                 || distance >= 0x8000000 || distance < -0x8000000) {
-                Logging.Log("[botw-coop] muis : kantelpuzzels niet verlegd (afstand %ld)", static_cast<long>(distance));
+                Logging.Log("[botw-coop] kantelen : puzzels niet verlegd (afstand %ld)", static_cast<long>(distance));
                 return;
             }
             exl::patch::CodePatcher patcher(SensorSite);
             patcher.Write<std::uint32_t>(BranchLink(distance));
-            Logging.Log("[botw-coop] muis : kantelpuzzels klaar voor de muis");
+            Logging.Log("[botw-coop] kantelen : puzzels klaar voor de stick en de muis");
         }
 
     }
@@ -500,6 +517,7 @@ namespace coop::mouse_input {
     }
 
     int TakeBowPlaces() { return s_BowPlaces.exchange(0, std::memory_order_relaxed); }
+    bool MouseActive() { return s_Mouse.load(std::memory_order_relaxed); }
     bool WhistleHeld() { return s_Whistle.load(std::memory_order_relaxed); }
 
     coop::mouse::Screen InView() { return s_InView.load(std::memory_order_relaxed); }

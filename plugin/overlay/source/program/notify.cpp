@@ -9,6 +9,7 @@
 #include "host_wait.hpp"
 #include "key_icons.hpp"
 #include "log_budget.hpp"
+#include "tilt.hpp"
 #include "tpa.hpp"
 #ifdef COOP_DIALOGUE_TRACE
 #include "cutscene.hpp"
@@ -381,6 +382,20 @@ namespace coop::notify {
                     return 0;
                 }
                 const int result = Orig(file, label, out);
+                /* « Bewegen » onderin beeld bij een kantelbord : er zijn drie zulke regels, allemaal met dezelfde tekst. */
+                if (result == 0 && out != nullptr && Is(file, "LayoutMsg/SousaGuide_00") && (Is(label, "0011") || Is(label, "0023") || Is(label, "0028"))) {
+                    static char16_t s_Guide[2][64];
+                    static std::atomic<int> s_GuideNow { 0 };
+                    char text[96];
+                    if (coop::tilt::GuideText(text, sizeof(text))) {
+                        char16_t* to = s_Guide[s_GuideNow.fetch_add(1, std::memory_order_relaxed) & 1];
+                        out->m_Length = ToUtf16(text, to, 64);
+                        out->m_Text = to;
+                        static coop::log_budget::Budget s_Logs { 10 };
+                        if (s_Logs.Allow())
+                            Logging.Log("[botw-coop] kantelen : regel %s onderin beeld is nu \"%s\"", label->m_Str, text);
+                    }
+                }
 #ifdef COOP_TEST_RUTA
                 /* Correlater les recherches qui aboutissent avec la boite effectivement visible.
                    Deux appels du meme libelle par des chemins distincts restent observables. */
@@ -562,6 +577,16 @@ namespace coop::notify {
         return std::strstr(actor, "Arrow") != nullptr ? Tr("pijl", "arrow") : Tr("voorwerp", "item");
     }
 
+    /* Staat het spel in een andere taal dan de mod ? Dan geen namen uit het spel in onze zinnen : anders twee talen door elkaar. */
+    bool OtherLanguage() {
+        static int s_Same = -1;
+        if (char move[32]; s_Same < 0 && LookupMessage("LayoutMsg/AppHome_00", "0005", move, sizeof(move))) {
+            s_Same = std::strcmp(move, coop::config::Tr("Bewegen", "Move")) == 0;
+            Logging.Log("[botw-coop] berichten : mod in het %s, spel in %s taal", coop::config::Tr("Nederlands", "Engels"), s_Same ? "dezelfde" : "een andere");
+        }
+        return s_Same == 0;
+    }
+
     const char* ItemName(const char* actor, int effect) {
         struct Known {
             char m_Actor[48];
@@ -576,6 +601,8 @@ namespace coop::notify {
             if (k.m_Effect == effect && std::strcmp(k.m_Actor, actor) == 0)
                 return k.m_Name;
         char name[sizeof(Known::m_Name)];
+        if (const char* listed = OtherLanguage() ? coop::config::ItemNameFor(coop::flags::Crc32(actor)) : nullptr; listed != nullptr)
+            return listed;
         if (!GameItemName(actor, effect, name, sizeof(name))) {
             const char* listed = coop::config::ItemNameFor(coop::flags::Crc32(actor));
             static coop::log_budget::Budget s_Logs { 20 }; /* een open vraag vraagt de naam elk beeld */

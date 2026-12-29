@@ -287,6 +287,25 @@ static class Performance
         };
     }
 
+    const string LanguageKey = "system_language";
+
+    /// <summary>De taal waarin Zelda zelf praat (de Switch-taal van Ryujinx). De meldingen van de mod volgen de launcher.</summary>
+    static Item GameLanguage(JsonObject o) => Text(o, LanguageKey, L.T("Taal van Zelda", "Zelda's language"),
+        L.T("Gelijk aan de launcher: dan staat alles in één taal.", "Same as the launcher: then everything is in one language."),
+        [("Dutch", "Nederlands"), ("AmericanEnglish", "English")], L.En ? "AmericanEnglish" : "Dutch");
+
+    /// <summary>
+    /// Staat Zelda in een andere taal dan de launcher (en dus de mod)? Geeft de instelling, de keuze die past en de waarde van nu.
+    /// Null = gelijk, of niet te lezen. De launcher vraagt het dan één keer; zonder ja verandert er niets.
+    /// </summary>
+    public static (Item Item, int Option, string Now)? OtherLanguage(string exe, string dataDir)
+    {
+        var item = Load(exe, dataDir)?.SelectMany(g => g.Items).FirstOrDefault(i => i.Keys[0] == LanguageKey);
+        if (item == null || item.Current == item.Recommended || (L.En && Raw(item.Options[item.Current].Value) == "BritishEnglish"))
+            return null;
+        return (item, item.Recommended, Raw(item.Options[item.Current].Value));
+    }
+
     static List<Group> Groups(JsonObject o)
     {
         bool igpu = (Str(o, "preferred_gpu") ?? "").StartsWith("0x8086", StringComparison.OrdinalIgnoreCase);
@@ -343,6 +362,7 @@ static class Performance
 
         var memory = new List<Item>
         {
+            GameLanguage(o),
             Text(o, "memory_manager_mode", L.T("Geheugenbeheer", "Memory manager"),
                 L.T("Snel is het snelst, Software het traagst.", "Fast is fastest, Software is slowest."),
                 [("HostMappedUnsafe", L.T("Snel", "Fast")), ("HostMapped", "Host"), ("SoftwarePageTable", "Software")], "HostMappedUnsafe"),

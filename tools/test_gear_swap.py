@@ -22,6 +22,7 @@ namespace exl::patch { struct CodePatcher { std::uintptr_t m_At; explicit CodePa
 #include "clock.hpp"
 #include "anim_state.hpp"
 #include "config.hpp"
+#include "cutscene.hpp"
 #include "flags.hpp"
 #include "game.hpp"
 #include "notify.hpp"
@@ -80,6 +81,7 @@ static std::map<std::uint32_t, std::string> g_Names;
 namespace coop::config { const char* GearActorFor(std::uint32_t h) { auto it = g_Names.find(h); return it == g_Names.end() ? nullptr : it->second.c_str(); } }
 namespace coop::anim_state { const char* RunningOn(std::uintptr_t a, int) { return g_Acts[a].seq.c_str(); } }
 namespace coop::warp_look { void Dissolve(std::uintptr_t, float) {} }
+namespace coop::cutscene { bool IsEventActive() { return false; } }
 namespace coop::game {
     bool RequestCreateActor(const char* n, const float*, ActorHandle& h, bool) { h.m_Unit = g_Next += 16; g_Queue.push_back({ h.m_Unit, n, g_LoadFrames }); g_Requests++; return true; }
     int GetHandleStatus(const ActorHandle& h) { return g_Ready.count(h.m_Unit) ? 2 : 1; }
@@ -89,6 +91,9 @@ namespace coop::game {
     bool DeleteActor(std::uintptr_t a) { return g_Acts.erase(a) != 0; }
     bool KeepCalculating(std::uintptr_t, bool*) { return true; }
     void AllowPause(std::uintptr_t) {}
+    std::uint32_t PauseReasons() { return 0; }
+    int SelectedRune() { return 0; }   /* er is al een rune gekozen : niets te doen */
+    int SelectFirstRune() { return -1; }
     bool IsActorListed(std::uintptr_t a) { return g_Acts.count(a) != 0; }
     int GetActorState(std::uintptr_t) { return 1; }
     std::uint32_t GetActorId(std::uintptr_t a) { return At<std::uint32_t>(a, 0x60); }

@@ -41,6 +41,8 @@ namespace coop::mouse_input {
     int TakeBowPlaces();
     bool WhistleHeld();
 
+    /* Elke draad : de muis van deze speler bestuurt nu het spel. */
+    bool MouseActive();
     /* Elke draad : deze speler heeft toetsenbord en muis, en dit zijn zijn toetsen. false : tekst van de controller. */
     bool ReadKeys(coop::mouse::Keys& out);
     /* Elke draad : wat er in beeld is, voor de knopplaatjes. None ook als er geen muis is. */

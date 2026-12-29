@@ -6,7 +6,8 @@
 /*
  * Labyrinthes gyroscopiques partages (NOTES 6.31). Le plateau d'un sanctuaire a inclinaison (acteur
  * DungeonRotateTagGyro, terminal SwitchGyroTilt) ne bougeait que chez celui qui tenait le terminal.
- * Les clubs du sanctuaire 013 (DungeonRotateTagGyroPutter) utilisent la meme action DungeonRotateGyro.
+ * Les clubs du sanctuaire 013 (DungeonRotateTagGyroPutter) et le marteau du 040 (DungeonRotateTagGyroHammer) utilisent la
+ * meme action DungeonRotateGyro. Sans capteur de mouvement, le stick gauche incline le plateau (tilt.hpp).
  *
  * - celui qui tient le terminal (action DungeonRotateGyro courante chez lui) envoie la rotation du plateau toutes les
  *   2 images quand elle change : GYRO <HashId> <9 floats, lignes> ;

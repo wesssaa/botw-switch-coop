@@ -44,9 +44,10 @@ namespace coop::warp_look {
             Call(SetActor, actor, level);
     }
 
-    void Threads::Out(std::uintptr_t actor) {
+    void Threads::Out(std::uintptr_t actor, std::uint64_t now, std::uint64_t ms) {
         Stop();
         fx::Emit(actor, "Demo005_0_warp", fx::Visual, m_Pair);
+        m_Until = now + ms + LingerMs;
     }
 
     void Threads::In(std::uintptr_t actor, std::uint64_t now, bool sound) {
@@ -84,7 +85,7 @@ namespace coop::warp_look {
             return;
         m_LandAt = 0;
         m_Vanishing = false;
-        m_Threads.Out(actor);
+        m_Threads.Out(actor, now, ms);
         Logging.Log("[botw-coop] teleportbeeld : pop lost op (%lu ms)", ms);
     }
 
@@ -170,7 +171,7 @@ namespace coop::warp_look {
         s_Own.m_AskedAt = now;
         if (s_Own.m_Fader.Leave(now, OutMs)) {
             s_Own.m_Moved = false;
-            s_Own.m_Threads.Out(st.m_PlayerActor);
+            s_Own.m_Threads.Out(st.m_PlayerActor, now, OutMs);
             coop::anim_state::NoteLocalAction(coop::anim_state::ActWarpOut);
             Logging.Log("[botw-coop] teleportbeeld : Link lost op");
         }

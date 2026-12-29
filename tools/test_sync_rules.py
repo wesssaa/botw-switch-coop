@@ -275,6 +275,7 @@ class QuestSteps(unittest.TestCase):
 
     def test_temporary_steps_stay_local(self):
         self.assertFalse(self._step("Wind_Relic", "Wind_Relic_BattlePlaying", once="False"))
+        self.assertTrue(self._step("Electric_Relic", "Electric_Relic_Invasion", once="False"))  # uitzondering, zie QUEST_STEP_EXTRA
         self.assertFalse(self._step("Wind_Relic", "Wind_Relic_ParashawlFailed", save="False", once="False"))
         self.assertFalse(self._step("FirstOhenro", "FirstOhenro_Step1", save="False", reset="2"))
 
@@ -288,15 +289,22 @@ class QuestSteps(unittest.TestCase):
 
 @unittest.skipUnless(os.path.isfile(os.path.join(GAMEDATA, "quest-steps.tsv")), "quest-steps.tsv niet in build/")
 class RelicSteps(unittest.TestCase):
-    def test_plugin_holds_every_shared_middle_step(self):
-        """flags.cpp houdt alle gedeelde tussenstappen van de vier Beesten tegen, en geen begin of einde."""
+    def test_plugin_knows_every_shared_middle_step(self):
+        """relic_steps.hpp kent elke gedeelde tussenstap van de vier Beesten (als rij, of bewust niet los), en alle bijvlaggen bestaan."""
         with open(os.path.join(GAMEDATA, "flags.tsv"), encoding="utf-8") as source:
             rows = {r["name"]: r for r in csv.DictReader(source, delimiter="\t")}
         steps = bsf.load_quest_steps(os.path.join(GAMEDATA, "quest-steps.tsv"), rows)
+        # Dungeon, Step5 en Defeat volgen vanzelf uit Clear_Remains* (StepDependencyFlags van de quest).
+        late = {"Wind_Relic_Dungeon", "Water_Relic_Step5", "Fire_Relic_Dungeon", "Electric_Relic_Defeat"}
         want = {n for n in steps if re.match(r"(Wind|Water|Fire|Electric)_Relic_", n) and not n.endswith(("_Activated", "_Finished"))}
-        with open(os.path.join(os.path.dirname(INC), "flags.cpp"), encoding="utf-8") as source:
-            table = re.search(r"RelicSteps\[\] = \{(.*?)\n        \};", source.read(), re.S)[1]
-        self.assertEqual(set(re.findall(r'Crc32\("(\w+)"\)', table)), want)
+        with open(os.path.join(os.path.dirname(INC), "relic_steps.hpp"), encoding="utf-8") as source:
+            text = source.read()
+        have = re.findall(r'\{ Hash\("(\w+)"\), \d,', text)
+        alone = re.findall(r'"(\w+)"', re.search(r"Alone\[\] = \{(.*?)\};", text)[1])
+        self.assertEqual(sorted(have + alone + sorted(late)), sorted(want))
+        for name in re.findall(r'(?:Hash|On|Off)\("(\w+)"\)', text):
+            self.assertIn(name, rows)
+            self.assertEqual(rows[name]["type"], "bool_data", name)
 
 
 def inc_hashes(name="QuestLocalFlags"):

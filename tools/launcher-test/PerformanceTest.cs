@@ -63,6 +63,28 @@ static class PerformanceTest
         check("Zelda krijgt eigen instellingen met de keuze", (int)made["res_scale"] == 2 && (string)made["system_language"] == "Dutch" && (bool)made["enable_vsync"]);
         check("andere spellen veranderen niet", File.ReadAllText(general) == closed.ToJsonString());
 
+        // Taal van Zelda : gelijk aan de launcher, of een vraag met de goede keuze.
+        var speech = Performance.OtherLanguage(exe, data);
+        check("Zelda op Nederlands: alleen een vraag bij een Engelse launcher", L.En ? speech is { Now: "Dutch" } q && q.Item.Options[q.Option].Text == "English" : speech == null);
+        foreach (var (value, english, dutch) in new[] { ("AmericanEnglish", true, false), ("BritishEnglish", true, false), ("German", false, false) })
+        {
+            var spoken = Path.Combine(dir, "taal-" + value);
+            Directory.CreateDirectory(spoken);
+            var c = Config(1);
+            c["system_language"] = value;
+            File.WriteAllText(Path.Combine(spoken, "Config.json"), c.ToJsonString());
+            var differs = Performance.OtherLanguage(Path.Combine(dir, "ergens", "Ryujinx.exe"), spoken);
+            check($"Zelda op {value}: {((L.En ? english : dutch) ? "geen vraag" : "vraag")}", (differs == null) == (L.En ? english : dutch) && (differs == null || differs.Value.Now == value));
+            if (differs is not { } ask)
+                continue;
+            Performance.Choose(Path.Combine(dir, "ergens", "Ryujinx.exe"), spoken, ask.Item, ask.Option);
+            var after = Performance.OtherLanguage(Path.Combine(dir, "ergens", "Ryujinx.exe"), spoken);
+            var applied = Performance.ApplyPending("", null);
+            check($"Zelda op {value}: na ja gelijk, alleen voor Zelda", after == null && applied
+                && (string)Read(Path.Combine(spoken, "games", Setup.TitleId, "Config.json"))["system_language"] == (L.En ? "AmericanEnglish" : "Dutch")
+                && (string)Read(Path.Combine(spoken, "Config.json"))["system_language"] == value);
+        }
+
         // Zelda heeft nu eigen instellingen : reservekopie, en de rest blijft van Ryujinx.
         var first = File.ReadAllText(game);
         RyujinxProfiles.RunningForTest = true;

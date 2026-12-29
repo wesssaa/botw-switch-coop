@@ -10,6 +10,7 @@
 #include "minigame_menu.hpp"
 #include "mouse_input.hpp"
 #include "mouse_moves.hpp"
+#include "tilt.hpp"
 #include "net_probe.hpp"
 #include "notify.hpp"
 #include "partner_ui_text.hpp"
@@ -340,7 +341,7 @@ namespace coop::partner_ui {
                     std::snprintf(out, sizeof(out), "%s", Tr("Linkerstick in = ja", "Press left stick = yes"));
                 return;
             }
-            if (coop::mouse_moves::BowText(out, sizeof(out)))
+            if (coop::mouse_moves::BowText(out, sizeof(out)) || coop::tilt::HintText(out, sizeof(out)))
                 return;
             char parts[2][128] = {};
             char clocks[2][24] = {};

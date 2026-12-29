@@ -128,7 +128,7 @@ static class Probe
         var fake = Path.Combine(Path.GetTempPath(), "botwcoop-render-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(fake, "system"));
         File.WriteAllText(Path.Combine(fake, "system", "Profiles.json"), """{"profiles":[{"user_id":"00000000000000010000000000000000","name":"RyuPlayer"},{"user_id":"00000000000000020000000000000000","name":"Zelda co-op"}],"last_opened":"00000000000000010000000000000000"}""");
-        File.WriteAllText(Path.Combine(fake, "Config.json"), """{"version":73,"res_scale":1,"max_anisotropy":-1,"graphics_backend":"Vulkan","anti_aliasing":"None","scaling_filter":"Bilinear","enable_vsync":true,"vsync_mode":"Switch","enable_shader_cache":true,"enable_ptc":true,"enable_low_power_ptc":false,"backend_threading":"Auto","memory_manager_mode":"HostMappedUnchecked","dram_size":"MemoryConfiguration4GiB","enable_texture_recompression":false,"enable_macro_hle":true,"input_config":[]}""");
+        File.WriteAllText(Path.Combine(fake, "Config.json"), """{"version":73,"res_scale":1,"max_anisotropy":-1,"graphics_backend":"Vulkan","anti_aliasing":"None","scaling_filter":"Bilinear","enable_vsync":true,"vsync_mode":"Switch","enable_shader_cache":true,"enable_ptc":true,"enable_low_power_ptc":false,"backend_threading":"Auto","memory_manager_mode":"HostMappedUnsafe","system_language":"AmericanEnglish","dram_size":"MemoryConfiguration4GiB","enable_texture_recompression":false,"enable_macro_hle":true,"input_config":[]}""");
         // --alleen besturing : alleen de pagina Besturing en het overzicht in het spel.
         if (Array.IndexOf(args, "--alleen") is >= 0 and var just && just + 1 < args.Length && args[just + 1] == "besturing")
         {

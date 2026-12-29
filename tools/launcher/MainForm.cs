@@ -2201,11 +2201,11 @@ public sealed partial class MainForm : Form
     {
         var items = new (string File, string Caption)[]
         {
-            ("2026-11-13_pantin-link_J2-voit-J1-grimper.png", "De andere speler is een bewegende Link"),
-            ("2026-11-14_equipement_deux-instances_J2-voit-J1-equipe.png", "Met eigen harnas en wapens"),
-            ("2026-11-15_ennemi-anime-par-J1_vu-par-J2_eb3.png", "Vijanden worden gedeeld"),
-            ("2026-11-15_teinture-vue-par-J2_zoom_dy5.png", "Geverfde kleding ook"),
-            ("2026-11-11_phaseC_J1-ramasse-le-champignon.png", "Opgepakt? Dan weg bij de ander"),
+            ("2026-11-13_pantin-link_J2-voit-J1-grimper.png", L.T("De andere speler is een bewegende Link", "The other player is a moving Link")),
+            ("2026-11-14_equipement_deux-instances_J2-voit-J1-equipe.png", L.T("Met eigen harnas en wapens", "With their own armor and weapons")),
+            ("2026-11-15_ennemi-anime-par-J1_vu-par-J2_eb3.png", L.T("Vijanden worden gedeeld", "Enemies are shared")),
+            ("2026-11-15_teinture-vue-par-J2_zoom_dy5.png", L.T("Geverfde kleding ook", "Dyed clothes too")),
+            ("2026-11-11_phaseC_J1-ramasse-le-champignon.png", L.T("Opgepakt? Dan weg bij de ander", "Picked up? Then gone for the other player too")),
         };
         foreach (var (file, caption) in items)
         {
@@ -2483,6 +2483,33 @@ public sealed partial class MainForm : Form
         Log(L.T($"Uitgezet in Ryujinx: {names}. Kopie van de oude instellingen: {backup}", $"Turned off in Ryujinx: {names}. Copy of the old settings: {backup}"));
     }
 
+    /// <summary>
+    /// Zelda in een andere taal dan de launcher: dan staan er in het spel twee talen door elkaar (28-12-2026). Eén keer vragen, en
+    /// alleen na Ja verandert de taal, alleen voor Zelda. Een update verandert dit dus nooit vanzelf.
+    /// </summary>
+    void OfferGameLanguage()
+    {
+        var dataDir = _s.RyujinxDataDir(_dataDirOverride);
+        if (Performance.OtherLanguage(_s.RyujinxExe, dataDir) is not { } other)
+            return;
+        var asked = $"{(L.En ? "en" : "nl")}|{other.Now}";
+        if (_s.GameLanguageAsked == asked)
+            return;
+        var yes = Ask.Show(this,
+            L.T("De launcher en de mod staan op Nederlands, maar Zelda zelf staat op een andere taal. Dan zie je in het spel twee talen door elkaar.\n\n" +
+                "Zal ik Zelda ook op Nederlands zetten? Je andere spellen blijven zoals ze zijn. Later wijzigen kan bij « Instellingen > Prestaties ».",
+                "The launcher and the mod are in English, but Zelda itself is in another language. In the game you then see two languages mixed.\n\n" +
+                "Shall I set Zelda to English too? Your other games stay as they are. You can change it later under « Settings > Performance »."),
+            L.T("BOTW Coop - taal van Zelda", "BOTW Coop - Zelda's language"), MessageBoxIcon.Question) == DialogResult.Yes;
+        if (yes)
+        {
+            Performance.Choose(_s.RyujinxExe, dataDir, other.Item, other.Option);
+            Performance.ApplyPending(_s.RyujinxExe, Log);
+        }
+        _s.GameLanguageAsked = asked;
+        _s.Save();
+    }
+
     async Task PlayAsync(bool openGui)
     {
         RequireGameClosed();
@@ -2523,6 +2550,7 @@ public sealed partial class MainForm : Form
             if (!await _controls.BeforePlayAsync(openGui))
                 return;
             CheckControllers();
+            OfferGameLanguage();
         }
         else if ((!_s.EdenProfileExplained && !AskProfile()) || !ConfirmEdenProfile())
         {
